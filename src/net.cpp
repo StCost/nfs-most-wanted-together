@@ -501,6 +501,13 @@ namespace {
         case PKT_CARHIT: {
             if (len < (int)sizeof(CarHitPacket)) return;
             const CarHitPacket* p = (const CarHitPacket*)buf;
+            if (p->pad & CARHIT_WRECKED) {   // its own repeats: not mixed into the hits' (a hit between two copies of one)
+                static uint32_t lastWreck = 0;
+                if (p->hitSeq == lastWreck) return;
+                lastWreck = p->hitSeq;
+                if (Net::OnCarWreck) Net::OnCarWreck(p->id);
+                break;
+            }
             static uint32_t lastCarHit = 0;
             if (p->hitSeq == lastCarHit) return;
             lastCarHit = p->hitSeq;
@@ -1181,6 +1188,16 @@ void Net::SendCarHit(uint16_t id, const float* dv) {
     FillHeader(p.h, PKT_CARHIT);
     p.hitSeq = ++seq; p.id = id; memcpy(p.dv, dv, sizeof(p.dv));
     for (int i = 0; i < 2; ++i) SendRaw(&p, sizeof(p));
+}
+
+void (*Net::OnCarWreck)(uint16_t) = nullptr;
+void Net::SendCarWreck(uint16_t id) {
+    if (!g_stats.connected) return;
+    static uint32_t seq = GetTickCount() ^ 0x5A5A0000u;
+    CarHitPacket p{};
+    FillHeader(p.h, PKT_CARHIT);
+    p.hitSeq = ++seq; p.id = id; p.pad = CARHIT_WRECKED;
+    for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));
 }
 
 void (*Net::OnCarHold)(const CarHoldPacket&) = nullptr;

@@ -102,18 +102,22 @@ namespace {
                 float speed = m.value > 0.f && m.value < 200.f ? m.value : *(const float*)(e + 0xC);
                 ((void(__thiscall*)(void*, float))SpeedTrapComplete)(e, speed);
                 *stateAfter = *(const uint16_t*)e;
-                // the camera photo, as if we had been caught too: what the trap trigger (0x60A7B0) does in
-                // free roam after completing it - 0x605730(speed m/s, the trap's 0x5E56C0 value) sets the
-                // photo's numbers and pushes InGamePhotoMaster.fng, then 0x605140 posts its message
-                // only over the plain driving HUD: pushed over a menu (pause, map, Blacklist...) or with F1's
-                // hidden HUD, the photo left the player without any HUD after it closed
-                bool plain = PlainHudOnly() && !g_hudHidden;
-                if (!plain) LOG("Milestones: no speed trap photo for the other player's trap - a menu is open here (%s)", FEScreens::Current());
-                if (plain && SM::SpeedTrapDone((uint16_t)*stateAfter)) {
-                    float x = ((float(__thiscall*)(void*))0x5E56C0)(e);
-                    ((void(__cdecl*)(float, float))0x605730)(speed, x);
-                    ((void(__cdecl*)())0x605140)();
-                    LOG("Milestones: the speed trap photo shown for the other player's trap (%.0f km/h)", speed * 3.6f);
+                // what the trap trigger (0x60A7B0) does in free roam after completing it: the camera photo,
+                // 0x605730 FE_ShowSpeedTrapScreen(speed m/s, the trap's 0x5E56C0 bounty), then 0x605140
+                // Game_ChallengeCompleted (MNotifyChallengePassed: the career checks the rival race unlock -
+                // a milestone's award sends it itself, 0x6016DD).
+                // The photo only over the plain driving HUD: pushed over a menu (pause, map, Blacklist...) or with
+                // F1's hidden HUD, it left the player without any HUD after it closed. The message always: skipped
+                // with the photo, the other player's last trap left the rival race locked here (Grikus' log: the
+                // partner's trap applied with the map open, "the other player's rival race waits for us" for good)
+                if (SM::SpeedTrapDone((uint16_t)*stateAfter)) {
+                    bool plain = PlainHudOnly() && !g_hudHidden;
+                    if (plain) {
+                        float x = ((float(__thiscall*)(void*))0x5E56C0)(e);
+                        ((void(__cdecl*)(float, float))0x605730)(speed, x);
+                        LOG("Milestones: the speed trap photo shown for the other player's trap (%.0f km/h)", speed * 3.6f);
+                    } else LOG("Milestones: no speed trap photo for the other player's trap - a menu is open here (%s)", FEScreens::Current());
+                    ((void(__cdecl*)())0x605140)();                             // Game_ChallengeCompleted
                 }
             }
             return v;

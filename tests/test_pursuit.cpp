@@ -161,10 +161,13 @@ TEST(pursuit_evade_bar_full_is_local) {
 }
 
 TEST(pursuit_full_evade_bar_waits_for_the_other_player) {
-    // A's bar is full, B is still seen: A waits at the evade limit, B is vanilla
+    // A's bar is full, B is still seen: A waits at the evade limit, B too (its game would start the cooldown
+    // at 2.5 s unseen, before B's bar is full, and pull A in - 1.9.7 PC log)
     View a = V(true, false, false, 0, true), b = V(true, true, false, 0, false);
     CHECK(DecideCooldown(a, b).what == Cool::HoldEvade);
-    CHECK(DecideCooldown(b, a).what == Cool::Free);
+    CHECK(DecideCooldown(b, a).what == Cool::HoldEvade);
+    View bUnseen = V(true, false, false, 0, false);      // B lost its cops, its bar still filling
+    CHECK(DecideCooldown(bUnseen, a).what == Cool::HoldEvade);
     // B's bar fills too: both may enter the cooldown
     b.seen = false; b.ready = true;
     CHECK(DecideCooldown(a, b).what == Cool::Free);
@@ -180,7 +183,7 @@ TEST(pursuit_full_evade_bar_waits_for_the_other_player) {
     // we are seen ourselves: still held (our "seen" is looser than the game's cooldown start: it went in alone)
     View seenMe = V(true, true, false, 0, false);
     CHECK(DecideCooldown(seenMe, V(true, true, false, 0, false)).what == Cool::HoldEvade);
-    CHECK(DecideCooldown(seenMe, V(true, false, false, 0, true)).what == Cool::Free);   // theirs is full: vanilla
+    CHECK(DecideCooldown(seenMe, V(true, false, false, 0, true)).what == Cool::HoldEvade);   // theirs is full, ours not
 }
 
 TEST(pursuit_partner_cop_fills_the_bust_meter) {
@@ -278,7 +281,7 @@ TEST(pursuit_cooldown_walkthrough_both_roles) {
     CHECK(DecideCooldown(a, b).what == Cool::HoldEvade);                 // neither full: both held
     a.seen = false; a.ready = true;                                     // A's bar fills
     CHECK(DecideCooldown(a, b).what == Cool::HoldEvade);
-    CHECK(DecideCooldown(b, a).what == Cool::Free);                      // B: A is full, B vanilla
+    CHECK(DecideCooldown(b, a).what == Cool::HoldEvade);                 // B: A is full, B not yet - held too
     b.seen = false; b.ready = true;                                     // B's too
     CHECK(DecideCooldown(a, b).what == Cool::Free);
     a.cooling = true; b.cooling = true;                                 // both in cooldown
@@ -474,7 +477,7 @@ TEST(pursuit_old_escape_signal_does_not_end_a_later_pursuit) {
 TEST(pursuit_event_cooldown_waits_for_both_then_escapes_together) {
     View client = V(true, false, false, 0, true), host = V(true, true, false, 30, false);
     CHECK(DecideCooldown(client, host, true).what == Cool::HoldEvade);      // no cooldown alone
-    CHECK(DecideCooldown(host, client, true).what == Cool::Free);           // host still chased: vanilla
+    CHECK(DecideCooldown(host, client, true).what == Cool::HoldEvade);      // host still chased: held, not alone
     host.seen = false; host.ready = true;
     client.cooling = true; client.left = 30; host.cooling = true; host.left = 30;
     CHECK(DecideCooldown(client, host, true).what == Cool::Free);           // both cooling: both run

@@ -47,6 +47,10 @@ namespace PB {
     constexpr float kFollowRate = 12.f;
     constexpr uint32_t kLabelPanel = 0xBAE10529, kLabelBusted = 0x6BF5C681, kLabelEvade = 0x0B3DF9DF;
     const char* const kPkgName = "HUD_SingleRace.fng";
+    // The partner's strip: their car colour (the map blip's) in place of green / red, and under our own meter thinner
+    // and dimmer than it (the user: a name label didn't fit the game's style)
+    constexpr float kThin = 0.5f, kDim = 0.6f;
+    constexpr int kStripMax = 32;
 
     struct State {
         void* pkg = nullptr;
@@ -67,6 +71,10 @@ namespace PB {
         DWORD deadAt = 0; int deadTries = 0;                    // failures in a row for this package
         void* recopiedPkg = nullptr; void* recopiedChase = nullptr;   // copied a second time here once already
         bool forced = false; int forceKind = 0, forceValue = 0; // test: DebugPeerBar
+        bool plateHidden = false;                               // we hid the game's empty backup plate
+        void* strip[kStripMax] = {}; int stripN = 0;            // in cChase: every image of the strip (track, segments, ticks)
+        float stripH[kStripMax] = {}; int stripA[kStripMax] = {};   // their own height and alpha
+        bool thin = false;                                      // applied now: thinner and dimmer
     } g;
 
     inline uint8_t* B(void* o) { return (uint8_t*)o; }
@@ -152,6 +160,14 @@ namespace PB {
             if (g.hideN < 2) g.hide[g.hideN++] = copy;
             if (g.backupN < 2) g.backup[g.backupN++] = orig;
             break;
+        }
+        switch (Hash(orig)) {
+        case kLabelPanel: case kLabelBusted: case kLabelEvade: case kBackupPanel: case kBackupText: return;
+        }
+        if (Type(orig) == 1 && g.stripN < kStripMax) {
+            float sx = 0, sy = 0;
+            ((void(__cdecl*)(void*, float*, float*))0x515520)(orig, &sx, &sy);              // FEngGetSize
+            g.strip[g.stripN] = copy; g.stripH[g.stripN] = sy; g.stripA[g.stripN] = *(int*)(Data(orig) + 0x0C); ++g.stripN;
         }
     }
     // make the copy a full, silent twin of the original (SameShape checked first)
@@ -272,6 +288,32 @@ namespace PB {
         Want(g.seg[4], f.evadeAlert ? sAlert : sInit);
         Want(g.seg[2], f.midPulse ? sPulse : sShow);
     }
+    bool IsSeg(void* o) { return o == g.seg[0] || o == g.seg[1] || o == g.seg[3] || o == g.seg[4]; }
+    void SetHeight(void* o, float h) {          // the top edge stays: the gap under our own meter as it was (the user)
+        float x = 0, y = 0, nx = 0, ny = 0, sx = 0, sy = 0;
+        ((void(__cdecl*)(void*, float*, float*))0x515520)(o, &sx, &sy);
+        if (sy == h) return;
+        ((void(__cdecl*)(void*, float*, float*))0x514FD0)(o, &x, &y);                    // FEngGetTopLeft
+        ((void(__cdecl*)(void*, float, float))0x5155E0)(o, sx, h);                       // FEngSetSize
+        ((void(__cdecl*)(void*, float*, float*))0x514FD0)(o, &nx, &ny);
+        ((void(__cdecl*)(void*, float, float))0x524CC0)(o, nx, y);                       // FEngSetTopLeft
+    }
+    // every frame: the segments in the partner's car colour (the game's own with none yet); under our meter
+    // (thin) every part at half height and 60% of its alpha
+    void Tint(bool thin) {
+        uint32_t col = Game::PeerBlipColor() & 0xFFFFFF;
+        static uint32_t said = 0xFFFFFFFF;
+        if (col != said) { said = col; LOG("Pursuit: partner bar - their car colour %06X%s", col, col ? "" : " (none yet: the game's own)"); }
+        for (int i = 0; i < g.stripN; ++i) {
+            void* o = g.strip[i];
+            if (thin || g.thin) SetHeight(o, thin ? g.stripH[i] * kThin : g.stripH[i]);
+            // (our own alpha only when thin or just back: the scripts' fades and pulses are left alone otherwise)
+            int a = thin ? (int)(g.stripA[i] * kDim) : g.thin ? g.stripA[i] : *(int*)(Data(o) + 0x0C);
+            if (col && IsSeg(o)) ((void(__cdecl*)(void*, uint32_t))0x5157E0)(o, ((uint32_t)a << 24) | col);   // FEngSetColor
+            else if (*(int*)(Data(o) + 0x0C) != a) { *(int*)(Data(o) + 0x0C) = a; Dirty(o); }
+        }
+        g.thin = thin;
+    }
     void ShowGroup(void* grp, bool show) {
         if (show) { if (!ScriptIs(grp, sFadeIn)) SetScript(grp, sFadeIn); }
         else if (ScriptIs(grp, sFadeIn)) SetScript(grp, sFadeOut);
@@ -302,6 +344,23 @@ namespace PB {
             uint32_t want = show ? ((f & ~1u) | 0x2400000) : (f | 0x2400001);
             if (f != want) f = want;
         }
+    }
+
+    // The game's backup plate (0x8C20A763) is up through the whole chase, empty when no backup timer runs (vanilla
+    // too). Under the two strips it read as a gap (the user): hidden then (its own invisible flag, as ShowLabels),
+    // put back as soon as a timer runs or the partner's strip goes.
+    void* BackupOrig(uint32_t hash) { for (int i = 0; i < g.backupN; ++i) if (Hash(g.backup[i]) == hash) return g.backup[i]; return nullptr; }
+    bool BackupRunning() {
+        void* t = BackupOrig(kBackupText);
+        return !t || *(int*)(Data(t) + 0x0C) != 0;      // its text faded in (alpha): a timer runs
+    }
+    void HidePlate(bool hide) {
+        void* p = BackupOrig(kBackupPanel);
+        if (!p || (!hide && !g.plateHidden)) return;       // hidden: every frame (the game may show it again)
+        uint32_t& f = *(uint32_t*)(B(p) + 0x1C);
+        uint32_t want = hide ? (f | 0x2400001) : ((f & ~1u) | 0x2400000);
+        if (f != want) f = want;
+        g.plateHidden = hide;
     }
 
     // kind 0 hides, 1 their chase (value -100 busted .. +100 evade). own: our own meter, 0 none, 1 the chase,
@@ -346,6 +405,7 @@ namespace PB {
         ShowGroup(g.cChase, show);
         // the partner's strip right under ours: our backup timer goes under both
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.upBackup[i], show && ownUp ? -kStripDown : 0.f);
+        HidePlate(show && ownUp && !BackupRunning());
         if (!show) { g.shownAt = 0; return 0; }
         MoveTo(g.cChase, g.upChase, ownUp ? -kStripDown : 0.f);
         MakeVisible(g.cChase, 0);
@@ -358,6 +418,7 @@ namespace PB {
         g.shownV = step ? target : SharedPursuit::FollowValue(g.shownV, target, (now - g.shownAt) / 1000.f, kFollowRate);
         g.shownAt = now;
         FillChase(g.shownV);
+        Tint(ownUp);
         return 1;
     }
     // test: "peerbar dump" - every object of the meter and of the copy, to the log
@@ -377,6 +438,7 @@ namespace PB {
     void DumpGuarded() { __try { Dump(g.chase, 0, "orig"); Dump(g.cChase, 0, "copy"); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("peerbar dump: exception"); } }
     void BackupHome() {   // our backup timer back in place
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.upBackup[i], 0.f);
+        HidePlate(false);
     }
     void CleanUp() {
         if (!g.ready) return;

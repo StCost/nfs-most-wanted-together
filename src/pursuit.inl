@@ -270,6 +270,10 @@ namespace {
         void*    peerBustPursuit = nullptr;  // the pursuit peerBust belongs to (a new one starts empty)
         void*    backHoldPursuit = nullptr; // left the cooldown for the partner: back at full evade, not the middle
         float    backHoldSince = 0.f; DWORD backHoldUntil = 0;
+        void*    stalePursuit = nullptr;  // the wait was undone: P_CoolLeft still holds the old value until the game's task runs
+        float    staleLeft = -1.f;
+        uint32_t staleUntil = 0;
+        bool     boardHoldEvade = false;  // our evade bar is held full for the other player (no cooldown yet): the HUD too
         bool     holdValid = false;       // waited at the evade limit: the progress then, put back at the cooldown (UndoEvadeWait)
         float    holdProgress = 0.f;
         void*    holdPursuit = nullptr;   // the pursuit that snapshot belongs to
@@ -326,19 +330,39 @@ namespace {
     // write [this+9] / [this+0xC]; a time > 0 shows the cooldown meter's HIDDEN backing. While the other player
     // hides for both of us our cooldown runs at the hiding-spot speed, so our board says HIDDEN too.
     constexpr uintptr_t BoardVtable = 0x8A2428, BoardSetIsHidingFn = 0x568C90, BoardSetTimeUntilHiddenFn = 0x568CA0;
+    // The game sets the time only while it hides us itself: the 1 we forced stayed on the board after the shared
+    // hiding spot ended, and the next cooldown (a new pursuit) showed the HIDDEN backing with no word (reported, 1.9.7).
+    uint8_t* g_forcedBoard = nullptr;   // the board we forced HIDDEN on (put back by UnforceBoardHidden)
     void __fastcall hk_BoardSetIsHiding(uint8_t* self, void*, bool hiding) {
-        if (g_sp.sharedHidePerp) hiding = true;
+        if (g_sp.sharedHidePerp) { hiding = true; g_forcedBoard = self; }
         self[9] = hiding ? 1 : 0;
     }
     void __fastcall hk_BoardSetTimeUntilHidden(uint8_t* self, void*, float t) {
-        if (g_sp.sharedHidePerp && !(t > 0.f)) t = 1.f;
+        if (g_sp.sharedHidePerp && !(t > 0.f)) { t = 1.f; g_forcedBoard = self; }
         *(float*)(self + 0xC) = t;
     }
+    void UnforceBoardHidden() {
+        uint8_t* b = g_forcedBoard;
+        g_forcedBoard = nullptr;
+        uintptr_t vt = 0;
+        if (!b || !Mem::Read((uintptr_t)b, vt) || vt != BoardVtable || !Mem::IsReadable(b, 0x10)) return;   // the HUD was rebuilt
+        b[9] = 0; *(float*)(b + 0xC) = 0.f;   // our own hiding spot sets them again on its next update
+        LOG("Pursuit: HIDDEN on the HUD put back (the shared hiding spot is over)");
+    }
+    // slot 4 SetTimeUntilBusted(float v, bool): v +1 busted .. -1 evaded; at -1 the board turns into the COOLDOWN
+    // meter (PursuitBoard::Update 0x57AF9C). While we wait at a full evade bar for the other player there is no
+    // cooldown yet (the user: a cooldown only for both at once), so the board stays the chase meter, evade full.
+    constexpr uintptr_t BoardSetTimeUntilBustedFn = 0x595A40;
+    void __fastcall hk_BoardSetTimeUntilBusted(void* self, void*, float v, bool flag) {
+        if (g_sp.boardHoldEvade && !flag && v <= -1.f) v = -0.999f;
+        ((void(__thiscall*)(void*, float, bool))BoardSetTimeUntilBustedFn)(self, v, flag);
+    }
     bool PatchBoardHidden() {
-        uintptr_t s2 = BoardVtable + 2 * 4, s3 = BoardVtable + 3 * 4, c2 = 0, c3 = 0;
-        if (!Mem::Read(s2, c2) || !Mem::Read(s3, c3)) return false;
-        if (c2 != BoardSetIsHidingFn || c3 != BoardSetTimeUntilHiddenFn) return false;
-        return Mem::PatchPointer((void*)s2, (void*)&hk_BoardSetIsHiding) && Mem::PatchPointer((void*)s3, (void*)&hk_BoardSetTimeUntilHidden);
+        uintptr_t s2 = BoardVtable + 2 * 4, s3 = BoardVtable + 3 * 4, s4 = BoardVtable + 4 * 4, c2 = 0, c3 = 0, c4 = 0;
+        if (!Mem::Read(s2, c2) || !Mem::Read(s3, c3) || !Mem::Read(s4, c4)) return false;
+        if (c2 != BoardSetIsHidingFn || c3 != BoardSetTimeUntilHiddenFn || c4 != BoardSetTimeUntilBustedFn) return false;
+        return Mem::PatchPointer((void*)s2, (void*)&hk_BoardSetIsHiding) && Mem::PatchPointer((void*)s3, (void*)&hk_BoardSetTimeUntilHidden) &&
+               Mem::PatchPointer((void*)s4, (void*)&hk_BoardSetTimeUntilBusted);
     }
     // slot 10 SetNumCopsInPursuit(int) / slot 13 SetTotalNumCopsInvolved(int): the board shows the sum of both
     // chases while both are on (each game has its own cops and backup; the partner's are only mirrors here,
@@ -425,7 +449,8 @@ namespace {
     bool IsPeerCop(const Mirror& m, bool inPursuitOnly) {
         if (!m.used || !m.iv || !m.n || m.racer || m.bound) return false;
         uint16_t f = m.s[m.n - 1].e.flags;
-        return (f & 1) && !(f & TE_WRECKED) && (!inPursuitOnly || (f & 4)) && IsVehicle(m.iv);   // a wreck there is no cop here
+        return (f & 1) && !(f & TE_WRECKED) && (!inPursuitOnly || (f & 4)) && IsVehicle(m.iv) &&   // a wreck there is no cop here
+               !(m.wreckSent && VCall<bool(__thiscall*)(void*)>(m.iv, 31)(m.iv));                   // nor one we wrecked here (until theirs says so)
     }
     // a copy of their cops that can see or bust us: still a live cop there (sent in the last 1.2 s - a car the
     // other game removed, e.g. a wreck left from an older pursuit, is no longer sent) and not a wreck here either
@@ -881,6 +906,13 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         bailed = PRead<uint8_t>(pursuit, P_Bailed) != 0;
         status = PRead<int>(pursuit, P_Status);
         left = PRead<float>(pursuit, P_CoolLeft);
+        // after the undone wait P_CoolLeft keeps the finished meter (0) until the game's pursuit task runs: it
+        // went out as "finished" and the partner's cooldown caught up to 0 - an instant escape (two-game test)
+        // (for 1.5 s, not only while it still reads the old value: the next run of it went on to "finished" too)
+        if (g_sp.stalePursuit == pursuit && status == PS_COOLDOWN && (left == g_sp.staleLeft || (int)(GetTickCount() - g_sp.staleUntil) < 0)) {
+            float l = PRead<float>(pursuit, P_CoolNeed) - (PRead<float>(pursuit, P_Search) + PRead<float>(pursuit, P_SinceSeen));
+            left = l > 0.f ? l : 0.f;
+        } else g_sp.stalePursuit = nullptr;
         if (!busted && !bailed && status != PS_BUSTED && status != PS_EVADED) {
             g_sp.flags |= PURSUIT_ACTIVE;
             {   // AIPursuit::GetNumCops 0x433C90 / GetTotalNumCopsInvolved 0x4339D0
@@ -992,6 +1024,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         g_sp.heat = {}; g_sp.bust = {}; g_sp.pendingBustUntil = 0; g_sp.lastCool = -1; g_sp.peerCopsEngage = false;
         g_sp.holdValid = false; g_sp.coolPrevLeft = -1.f; g_sp.coolPerTick = 0.f; g_sp.coolSkipRate = false;
         g_sp.sentEvaded = false;
+        if (g_sp.sharedHidePerp) UnforceBoardHidden();
         g_sp.sharedHidePerp = nullptr;
         g_sp.peerCopHitAt = 0; g_sp.peerSpotting = false;
         ForgetPeerCopsSawUs();
@@ -1095,6 +1128,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         PWrite<float>(pursuit, P_SinceSeen, since);
         undidWait = true; g_sp.coolSkipRate = true;
         float before = left;
+        g_sp.stalePursuit = pursuit; g_sp.staleLeft = left; g_sp.staleUntil = GetTickCount() + 1500;
         // what is left now, here and on the wire: the old value still held the wait (a finished meter, sent as 0)
         left = need0 - (search + since);
         if (left < 0.f) left = 0.f;
@@ -1192,7 +1226,8 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
             if (ShareHidingSpot(mine, theirs, true) && me) hidePerp = Find(me, IPerpetratorHandle);
         } else { g_sp.catchUpLogged = 0.f; g_sp.catchUpLeftSeen = -1.f; }
         if (coolNow != g_sp.lastCool) {
-            if (d.what == Cool::HoldEvade) LOG("Pursuit: the other player's evade bar is not full - ours stops at the evade limit, no cooldown until both are full");
+            if (d.what == Cool::HoldEvade) LOG("Pursuit: %s evade bar is not full - no cooldown until both are full",
+                                               theirsIn.ready ? "our" : "the other player's");
             else if (d.what == Cool::BackToChase) LOG("Pursuit: the other player is not in the cooldown (spotted) - we leave it too, back to the chase%s",
                                                        mine.hiding ? " (from a hiding spot)" : "");
             else if (d.what == Cool::HoldEscape) LOG("Pursuit: our cooldown is finished - waiting for the other player to finish before we escape");
@@ -1201,12 +1236,14 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                                            theirs.seen ? "seen" : (theirs.cooling ? "in cooldown" : "hiding"));
         }
     }
+    g_sp.boardHoldEvade = coolNow == (int)Cool::HoldEvade && pursuit && status != PS_COOLDOWN;
     g_sp.lastCool = coolNow;
     if (hidePerp != g_sp.sharedHidePerp) {
         if (hidePerp) LOG("Pursuit: the other player is in a hiding spot - our cooldown runs at the hiding-spot speed too (HUD: HIDDEN)");
         else if (g_sp.sharedHidePerp) LOG("Pursuit: hiding spot no longer shared (%s)",
                                          !theirs.hiding ? "they left it" : mine.hiding ? "we are in one ourselves" : "not both in cooldown");
         g_sp.sharedHidePerp = hidePerp;
+        if (!hidePerp) UnforceBoardHidden();
     }
 
     // ---- 7. cost to state / bounty: what either of you earned counts for both ----

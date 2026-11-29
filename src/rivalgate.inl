@@ -153,7 +153,10 @@ namespace {
             if (!btn || !n) return;
             g_rgStrN = 0;
             for (int i = 0; i < n; ++i) { g_rgStr[i] = cur[i]; g_rgLabel[i] = 0; Mem::Read((uintptr_t)cur[i] + 0x60, g_rgLabel[i]); ++g_rgStrN; }
-            std::string text = RgPeerName() + " not ready";
+            // the button fits ~15 characters: "StGrikus not ready" showed as "StGrikus not re" (reported, 1.9.7)
+            std::string who = RgPeerName();
+            if (who.size() > 9) who = who.substr(0, 8) + ".";
+            std::string text = "Wait: " + who;
             ((int(__cdecl*)(const char*, uint32_t, const char*, ...))0x5252D0)(pkg, RgChallengeButton, "%s", text.c_str());   // FEPrintf
             ((void(__cdecl*)(void*))0x514CC0)(btn);                                     // FEngSetVisible
             LOG("Rival: Blacklist - Challenge Rival off, \"%s\"", text.c_str());
@@ -241,6 +244,23 @@ namespace {
                     toldGatedBin = g_rgBin; toldGatedAt = now;
                     Game::QueueNotice(RgPeerName() + " is not ready for the rival race yet - Challenge Rival waits for them", true);
                 }
+            }
+            // A career left stuck by an older build (the other player's last speed trap applied here without the
+            // career's "challenge passed" message - see milestone.inl): its rival race never opened. With the
+            // other player waiting and all our challenges done, that message once more (per rival, per run);
+            // it only makes the career check the unlock again (the counts are made by the trap itself, 0x6010E0).
+            static DWORD waitsSince = 0; static int repairedBin = 0;
+            if (!waits) waitsSince = 0;
+            else if (!waitsSince) waitsSince = now ? now : 1;
+            if (waits && waitsSince && now - waitsSince >= 3000 && repairedBin != g_rgBin && MsFreeRoam() && Game::GameFlowState() == 6) {
+                repairedBin = g_rgBin;
+                void* rb = ((void*(__thiscall*)(void*, int))0x5E3980)(RgDb(), g_rgBin);            // GRaceBin
+                int need = rb ? ((int(__thiscall*)(void*))0x5DD180)(rb) : -1;                    // GetRequiredChallenges
+                int done = rb ? *(uint16_t*)((char*)rb + 0x18) : -1;                              // GetCompletedChallenges
+                if (rb && need >= 0 && done >= need) {
+                    ((void(__cdecl*)())0x605140)();                                              // Game_ChallengeCompleted
+                    LOG("Rival: the other player waits and our challenges are done (%d of %d) - the career checks the rival race again", done, need);
+                } else LOG("Rival: the other player waits - our challenges %d of %d", done, need);
             }
             if (waits != lastWaits) {
                 lastWaits = waits;

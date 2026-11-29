@@ -284,8 +284,10 @@ namespace SharedPursuit {
             // together). Not only once ours counts as full: the game went from backup (or a long step) straight
             // into the cooldown, past the "full" point, and we flapped in and out (1.9.3 PC log: 30+ times).
             // Not only while our own "seen" is off either: that one counts any cop that saw us in the last 7 s,
-            // the game's cooldown start doesn't - it went in alone while ours said "seen" (1.9.6 PC log)
-            if (!peer.ready) return { Cool::HoldEvade };
+            // the game's cooldown start doesn't - it went in alone while ours said "seen" (1.9.6 PC log).
+            // Ours not full yet either: the game starts the cooldown at 2.5 s unseen, before our bar (7 s since
+            // seen) counts as full - with theirs full it went in alone and pulled them in (1.9.7 PC log)
+            if (!peer.ready || !me.ready) return { Cool::HoldEvade };
             return { Cool::Free };
         }
         if (me.seen) return { Cool::Free };       // we were spotted: vanilla drops us

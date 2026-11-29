@@ -254,11 +254,12 @@ struct HitPacket {
     uint32_t hitSeq;       // the copies of one hit carry the same number
     float    dv[3];        // velocity the sender's car lost in the impact (m/s, world axes)
 };
+constexpr uint16_t CARHIT_WRECKED = 1;
 struct CarHitPacket {
     PacketHeader h;
     uint32_t hitSeq;
     uint16_t id;           // TrafficEntry id of the car that was hit (owned by the receiver)
-    uint16_t pad;
+    uint16_t pad;          // bit0: CARHIT_WRECKED - "our hit wrecked your cop here": wreck it there too (older builds ignore it)
     float    dv[3];
 };
 struct CarHoldPacket {
@@ -400,6 +401,8 @@ namespace Net {
     void SendNisSkip(uint32_t sceneHash);
     void SendCarHit(uint16_t id, const float* dv);
     extern void (*OnCarHit)(uint16_t id, const float* dv);
+    void SendCarWreck(uint16_t id);
+    extern void (*OnCarWreck)(uint16_t id);
     void SendCarHold(uint16_t id, bool last, const float* pos, const float* rot, const float* vel, const float* av);
     extern void (*OnCarHold)(const CarHoldPacket& p);
     void SendBreaker(const float* pos, float radius);          // sent 3 times (hiding an icon twice is harmless)

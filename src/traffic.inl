@@ -158,6 +158,8 @@ namespace {
         bool     trailerSnap = false; // just spawned: put our trailer at the hitch once the truck is in place
         bool     trailerLogged = false;
         DWORD    trailerFixAt = 0;    // last re-hitch / put-back (at most every 2 s)
+        DWORD    hitByUsAt = 0;       // we last hit it (a cop of theirs wrecked here right after: CheckPeerCopWrecks)
+        bool     wreckSent = false;   // "wrecked here" sent to the owner
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
     bool   g_trafficNear = false;
@@ -797,6 +799,7 @@ namespace {
 }
 
 static void OnCarHitImpl(uint16_t id, const float* dv);
+static void OnCarWreckImpl(uint16_t id);
 static void OnCarHoldImpl(const CarHoldPacket& p);
 static void SharedPursuitCopHit(uint16_t mirrorId, void* mirrorIv);   // pursuit.inl
 static bool CopRammed(void* iv);                       // pursuit.inl: IPursuitAI DamagedByPerp
@@ -840,6 +843,7 @@ bool Game::InstallTrafficHooks() {
     Net::OnTrailers = [](const TrailerEntry* e, int count, double sendMs) { if (g_coopLinked) OnTrailerPacket(e, count, sendMs); };
     Net::OnRacerName = &OnRacerName;
     Net::OnCarHit = [](uint16_t id, const float* dv) { if (!g_coopLinked) return; __try { OnCarHitImpl(id, dv); } __except (EXCEPTION_EXECUTE_HANDLER) {} };
+    Net::OnCarWreck = [](uint16_t id) { if (!g_coopLinked) return; __try { OnCarWreckImpl(id); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Cops: exception wrecking our cop %u", (unsigned)id); } };
     Net::OnCarHold = [](const CarHoldPacket& p) { if (!g_coopLinked) return; __try { OnCarHoldImpl(p); } __except (EXCEPTION_EXECUTE_HANDLER) {} };
     LOG("Traffic: hooked ComputeDensity call (client can suppress its own traffic)");
     return true;
@@ -1799,6 +1803,7 @@ static void MirrorHitTick() {
             Net::SendCarHit(target, dv);
             LOG("Collision: hit the other player's car %u, lost %.0f km/h - sent to them", (unsigned)target, mag * 3.6f);
             Mirror* m = FindMirror(target);
+            if (m) m->hitByUsAt = now ? now : 1;
             if (m && m->n && (m->s[m->n - 1].e.flags & 1) && !(m->s[m->n - 1].e.flags & TE_WRECKED)) SharedPursuitCopHit(target, m->iv);   // one of their cops
         }
     }
@@ -1912,6 +1917,39 @@ static void ApplyCarPushes() {
     }
 }
 
+// A cop of theirs our hit wrecked here (our game's damage on the copy) is still a live cop in their game: no
+// takedown, no bounty, still on both maps (reported, 1.9.7). Tell the owner: its game wrecks the real one.
+constexpr DWORD kWreckAfterHitMs = 6000;
+static void CheckPeerCopWrecks(DWORD now) {
+    for (auto& m : g_mirrors) {
+        if (!m.used || !m.iv || !m.n || m.racer || m.bound || m.wreckSent || !m.hitByUsAt) continue;
+        uint16_t f = m.s[m.n - 1].e.flags;
+        if (!(f & 1) || (f & TE_WRECKED)) continue;
+        if (now - m.hitByUsAt > kWreckAfterHitMs) { m.hitByUsAt = 0; continue; }
+        if (!IsVehicle(m.iv) || !VCall<bool(__thiscall*)(void*)>(m.iv, 31)(m.iv)) continue;   // IVehicle IsDestroyed
+        m.wreckSent = true;
+        Net::SendCarWreck(m.id);
+        LOG("Cops: our hit wrecked the other player's cop %u here - sent to them (their game wrecks it: takedown, off the map)", (unsigned)m.id);
+    }
+}
+// owner side: the other player's hit wrecked our cop on their screen - wreck it here too, by the game's own
+// IDamageable::Destroy (DamageVehicle vtable 0x8AD2A0 slot 7, 0x69C540: zones full, health 1, the destroyed event)
+static void OnCarWreckImpl(uint16_t id) {
+    for (auto& h : g_hostIds) {
+        if (!h.iv || NetUtil::TrafficWireId(h.id, g_cfg.isHost) != id) continue;
+        if (!ListContains(-1, h.iv) || !IsVehicle(h.iv)) return;
+        if (!Find(h.iv, 0x4038E0)) { LOG("Cops: the other player wrecked our car %u - not a cop here, left alone", (unsigned)id); return; }
+        if (VCall<bool(__thiscall*)(void*)>(h.iv, 31)(h.iv)) return;   // already a wreck
+        void* dmg = Find(h.iv, 0x405000);
+        if (!dmg) return;
+        if (!CopRammed(h.iv)) MarkCopRammed(h.iv, true);   // counted once, as their ram
+        VCall<void(__thiscall*)(void*)>(dmg, 7)(dmg);
+        LOG("Cops: the other player wrecked our cop %u (%s) on their screen - wrecked here too (%s)", (unsigned)id, VehName(h.iv),
+            VCall<bool(__thiscall*)(void*)>(h.iv, 31)(h.iv) ? "ok" : "still not destroyed");
+        return;
+    }
+}
+
 static void OnCarHitImpl(uint16_t id, const float* dv) {
     for (auto& h : g_hostIds) {
         if (!h.iv || NetUtil::TrafficWireId(h.id, g_cfg.isHost) != id) continue;
@@ -1941,7 +1979,7 @@ void Game::TrafficTick(bool connected, const Net::Snapshot& peer) {
         // the partner's cops they (or we) already rammed: marked here too, so neither of us counts one twice
         for (auto& m : g_mirrors)
             if (m.used && m.iv && m.n && (m.s[m.n - 1].e.flags & 1) && (m.s[m.n - 1].e.flags & TE_RAMMED) && !CopRammed(m.iv)) MarkCopRammed(m.iv, true);
-        if (connected && GameFlowState() == 6) { MirrorHitTick(); ApplyCarPushes(); }
+        if (connected && GameFlowState() == 6) { MirrorHitTick(); ApplyCarPushes(); CheckPeerCopWrecks(GetTickCount()); }
         else if (GameFlowState() == 6) ApplyCarPushes();
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Traffic: exception"); }
