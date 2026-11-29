@@ -449,6 +449,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                          : !phaseOk ? (g_inPrologue ? "off - you are in the prologue, the other player is past it" : "off - the other player is in the prologue") : "";
         }
         { Perf::Scope perfGhost(Perf::Ghost);
+        if (g_netOk && g_gameOk) Game::UpdateExtras();
         if (g_netOk && g_gameOk && linked) {
             ghostStatus = Game::UpdateGhost(Net::Latest(), Net::Previous(), g_ghostOn && g_cfg.ghostEnabled);
             {   // the log says why the other car isn't there (the overlay may be hidden)

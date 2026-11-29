@@ -54,6 +54,11 @@ namespace {
     }
 
     const char* g_usedSpare = nullptr;   // which spare FEng object shows the remote player
+    // 3+ players: the cop icons below it show the others (g_spareOwner: the Net slot of the player)
+    constexpr int kSpares = 7;
+    const char* const kSpareNames[kSpares] = { "MMICON_COPCAR_7", "MMICON_COPCAR_6", "MMICON_COPCAR_5", "MMICON_COPCAR_4",
+                                               "MMICON_COPCAR_3", "MMICON_COPCAR_2", "MMICON_COPCAR_1" };
+    int g_spareOwner[kSpares] = {};      // 0 free, else the player's slot
 
     // The map only positions icons from a base screen position stored when they were added; with the
     // world running while the map is open, refresh it (and the heading) for both players every frame.
@@ -94,6 +99,11 @@ namespace {
             if (type != 1) continue;
             if (obj == myObj && mySim) UpdateMapItem(map, item, mySim);
             else if (obj == otherObj && otherSim) UpdateMapItem(map, item, otherSim);
+            else for (int i = 0; i < kSpares; ++i) {
+                int k = g_spareOwner[i];
+                if (!k || !IsVehicle(g_xg[k].iv) || obj != FindMapObject(map, kSpareNames[i])) continue;
+                if (void* xs = VCall<void* (__thiscall*)(void*)>(g_xg[k].iv, 1)(g_xg[k].iv)) UpdateMapItem(map, item, xs);
+            }
         }
     }
     using MapNotifyFn = void(__thiscall*)(void*, uint32_t, void*, uint32_t, uint32_t);
@@ -116,7 +126,7 @@ namespace {
             void* cands[8] = {}; int n = 0;
             if (IsVehicle(g_ghost)) cands[n++] = g_ghost;
             if (IsVehicle(g_debugFriend) && g_debugFriend != g_ghost) cands[n++] = g_debugFriend;
-            { void** b = nullptr; int r = ListSize(7 /*REMOTE*/, &b); for (int i = 0; i < r && n < 8; ++i) if (void* v = ListGet(7, i)) if (v != g_ghost && v != g_debugFriend) cands[n++] = v; }
+            { void** b = nullptr; int r = ListSize(7 /*REMOTE*/, &b); for (int i = 0; i < r && n < 8; ++i) if (void* v = ListGet(7, i)) if (v != g_ghost && v != g_debugFriend && !IsExtraGhost(v)) cands[n++] = v; }
             int used = 0;
             if (!n) LOG("World map: the other player's car isn't here - no icon");
             for (int i = 0; i < n && used < 1; ++i) {
@@ -144,6 +154,22 @@ namespace {
                     }
                 }
                 if (!used) LOG("World map: no spare icon object found in the map package");
+            }
+            // the other players (3+): the next free cop icons, each in that player's colour
+            for (int& o : g_spareOwner) o = 0;
+            int next = 0;
+            for (int i = 0; i < kSpares; ++i) if (g_usedSpare && !strcmp(kSpareNames[i], g_usedSpare)) next = i + 1;
+            for (int k = 1; k < MAX_PLAYERS && next < kSpares; ++k) {
+                void* iv = g_xg[k].iv;
+                if (!IsVehicle(iv)) continue;
+                void* sim = VCall<void* (__thiscall*)(void*)>(iv, 1)(iv);
+                void* obj = sim ? FindMapObject(map, kSpareNames[next]) : nullptr;
+                if (!obj) continue;
+                AddMapIcon(map, obj, sim);
+                ((void(__cdecl*)(void*, uint32_t))0x5157E0)(obj, ExtraColor(k));
+                g_spareOwner[next] = k;
+                LOG("World map: player %d (%s) on %s", k, Net::ExtraName(k), kSpareNames[next]);
+                ++next;
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             LOG("World map: exception adding remote player icon");

@@ -5,7 +5,7 @@
 
 // Wire protocol. Little-endian, both peers are x86 so we send structs raw.
 #pragma pack(push, 1)
-enum PacketType : uint16_t {
+enum PacketType : uint8_t {
     PKT_HELLO = 1,   // client -> host, host -> client (reply)
     PKT_STATE = 2,   // car state snapshot
     PKT_PING  = 3,
@@ -42,7 +42,9 @@ enum PacketType : uint16_t {
 struct PacketHeader {
     uint32_t magic;    // 'MWCO'
     uint16_t version;
-    uint16_t type;
+    uint8_t  type;     // PacketType
+    uint8_t  from;     // the player slot the packet comes from: 0 the host, 1..7 its clients (the host relays
+                       // its clients' states / cars / names / byes to the other clients with their slot here)
     uint32_t seq;
     uint32_t timeMs;   // sender's GetTickCount()
 };
@@ -50,7 +52,11 @@ struct PacketHeader {
 struct HelloPacket {
     PacketHeader h;
     char name[24];
+    uint8_t slot;          // host -> client: the slot the host gave the receiver (1..7); client -> host: its own (0 unknown)
+    uint8_t maxPlayers;    // host: the most players it lets in (MaxPlayers), counting itself
+    uint8_t pad[2];
 };
+constexpr int MAX_PLAYERS = 8;   // the host and up to 7 clients
 
 struct PingPacket {
     PacketHeader h;
@@ -327,13 +333,14 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 23;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 24;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
                                         // 22: hits on the partner's cars (PKT_CARHOLD), a race loss is shared
                                         // 23: CarState copsNow / copsInvolved (summed cop counts on the pursuit board),
                                         //     TrafficEntry flag TE_WRECKED, PKT_BREAKER
+                                        // 24: up to 8 players - PacketHeader.from, HelloPacket slot / maxPlayers
 
 struct NetStats {
     bool        connected = false;
@@ -425,6 +432,23 @@ namespace Net {
     // normalized-lerp on rotation). Extrapolates up to 250 ms when packets are late.
     // Returns false if there is no data. *extrapolatedMs = how far past the newest packet we are.
     bool SampleRemote(double delayMs, CarState& out, double* extrapolatedMs = nullptr);
+
+    // ---- more than two players ----
+    // The partner above (Latest / PeerCar / Stats / SampleRemote ...) is the "primary" one: on a client the
+    // host (slot 0), on the host its first client (slot 1). Every other player is an "extra" one, by slot
+    // (1..7; never our own slot nor the primary's). On a client they come relayed by the host.
+    int  SelfSlot();              // host 0; client: the slot the host gave us (0 until it told us)
+    int  PrimarySlot();           // host 1, client 0
+    int  MaxPlayers();            // host: its MaxPlayers; client: what the host told us (8 before that)
+    int  PlayerCount();           // connected players counting us
+    bool ExtraConnected(int slot);
+    const char* ExtraName(int slot);                  // "" if none
+    const CarInfo* ExtraCar(int slot);                // nullptr until it told us its car
+    const Snapshot& ExtraLatest(int slot);
+    bool SampleExtra(int slot, double delayMs, CarState& out, double* extrapolatedMs = nullptr);
+    // host: its traffic / trailers for one extra client (around that player; SendTraffic goes to the primary)
+    void SendTrafficTo(int slot, const TrafficEntry* e, int count, float simTime);
+    void SendTrailersTo(int slot, const TrailerEntry* e, int count, float simTime);
     // The other player's race % now (their newest one moved on by their recent rate, see
     // NetUtil::RacePctAt; `aheadMs` = how far past our clock mapping to look, e.g. half the ping).
     // False if there is no data.
@@ -437,6 +461,7 @@ namespace Net {
     void Test_HandlePacket(const void* buf, int len, uint32_t fromIp, uint16_t fromPort); // as if received (host byte order)
     void Test_SetTick(bool on, uint32_t ms = 0);          // replace GetTickCount() inside net.cpp
     void Test_SetCapture(void (*fn)(const void* data, int len)); // receive what would be sent (no socket needed)
+    void Test_SetCaptureTo(void (*fn)(uint32_t ip, uint16_t port, const void* data, int len)); // the same with the address
     void Test_SetPeer(uint32_t ip, uint16_t port);        // what Init does for a client (host byte order)
     struct TestState { bool havePeer; uint32_t peerIp; uint16_t peerPort; uint32_t lastStateSeq; int ringCount; bool leaving; bool socketOpen; };
     TestState Test_GetState();

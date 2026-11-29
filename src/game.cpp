@@ -91,6 +91,8 @@ enum DriverClassE { DRV_HUMAN = 0, DRV_TRAFFIC = 1, DRV_COP = 2, DRV_RACER = 3, 
 // IRBVehicle slots
 enum IRBV { IRBV_EnableObjectCollisions = 3 };
 
+static bool IsExtraGhost(void* iv);   // extras.inl: the cars of the players beyond the partner
+
 namespace {
     bool g_ok = false;
     bool g_coopLinked = true;   // co-op is active right now: connected, and both players are past the prologue
@@ -855,6 +857,7 @@ namespace {
         // while an event we join builds its racers, the game may take our copy of their car for room
         bool yield = g_ghostYieldUntil && (int)(GetTickCount() - g_ghostYieldUntil) < 0;
         if (iv && iv == g_ghost && !yield) return 0;   // want
+        if (IsExtraGhost(iv)) return 0;                // the other players' cars too
         // a copy of the other player's traffic / cop close to us stays: taking it for room made cops vanish
         // in front of the player (and come back 3 s later, taking another car - over and over in pursuits)
         if (iv && g_keepMirror && g_keepMirror(iv)) return 0;
@@ -1412,6 +1415,7 @@ bool Game::ReadLocalCarInfo(CarInfo& out) {
 }
 
 #include "traffic.inl"
+#include "extras.inl"
 #include "budget.inl"
 #include "event.inl"
 #include "paint.inl"
@@ -2101,6 +2105,8 @@ static void GhostModelCheck() {
         firstType = type;
     }
 }
+
+void Game::UpdateExtras() { if (g_ok) ExtrasTick(); }
 
 std::string Game::UpdateGhost(const Net::Snapshot& latest, const Net::Snapshot& prev, bool enabled) {
     if (!g_ok) return "game not recognised";

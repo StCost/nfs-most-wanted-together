@@ -859,7 +859,7 @@ static int WantTrailer(const Mirror& m) {
 // The other player's own car (ghost, or the racer built as their model) must never be bound as a
 // traffic or opponent mirror, and must not be sent as one of our own racers.
 static bool IsPeerReservedCar(void* iv) {
-    return iv && (iv == g_ghost || iv == g_replacedRacer);
+    return iv && (iv == g_ghost || iv == g_replacedRacer || IsExtraGhost(iv));
 }
 
 // A host traffic car shown during a race (client, SharedInRaces): not a cop, not a racer.
@@ -1498,6 +1498,30 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
             if (!noCarSince) noCarSince = now;
             if (now - noCarSince < 120000) return;
         } else noCarSince = 0;
+    }
+    // host, 3+ players: each of the other clients gets the host's cars around itself (20 Hz, within
+    // 450 m of us - farther away its own game drives its own traffic, as the partner's does)
+    if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb && Game::CurrentEventHash() == 0) {
+        static double nextExtra = 0;
+        static int turn[MAX_PLAYERS] = {};
+        if (nextExtra - now > 1000) nextExtra = now;
+        if (now >= nextExtra) {
+            nextExtra = now + 50;
+            const float* hp = RB_GetVec(myRb, RB_GetPosition);
+            for (int k = 2; k < MAX_PLAYERS; ++k) {
+                if (!Net::ExtraConnected(k)) continue;
+                const Net::Snapshot& xs = Net::ExtraLatest(k);
+                if (!xs.valid || !xs.s.hasCar || xs.s.gameFlowState != 6 || Dist(hp, xs.s.pos) > 450.f) continue;
+                TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
+                void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
+                int n = CollectOwned({ VL_AICOPS, VL_AITRAFFIC }, xs.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k]);
+                float simT = Game::SimTimeSec();
+                Net::SendTrafficTo(k, out, n, simT);
+                TrailerEntry trl[MAX_TRAILERS_PER_PACKET];
+                int nt = CollectTrailers(outIv, out, n, trl, MAX_TRAILERS_PER_PACKET);
+                Net::SendTrailersTo(k, trl, nt, simT);
+            }
+        }
     }
     if (Game::GameFlowState() != 6 || !myRb || !connected || !peer.valid || !peer.s.hasCar) {
         // not in a shared world: clean up and hand traffic back to the game

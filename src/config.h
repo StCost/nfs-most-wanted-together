@@ -8,6 +8,7 @@ struct Config {
                                       // so firewalls on both sides see the traffic as a reply
     int         port = 47555;         // [Network] Port (both sides bind it)
     int         sendRateHz = 60;      // [Network] SendRate
+    int         maxPlayers = 8;       // [Network] MaxPlayers (host): 2..8 players counting the host
     std::string playerName = "Player";// the name we go by: our career profile's alias (TogetherUtil::PlayerName)
     std::string legacyName;           // [Player] Name of an older ini: only a stand-in before any profile is known
     bool        autoStart = false;     // [AutoStart] Enabled - dev builds only; release ignores this section

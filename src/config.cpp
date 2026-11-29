@@ -24,6 +24,7 @@ void Config::Load(const char* ini) {
     clientIp     = ReadStr(ini, "Network", "ClientIP", "");
     port         = ReadInt(ini, "Network", "Port", 47555);
     sendRateHz   = ReadInt(ini, "Network", "SendRate", 60);
+    maxPlayers   = ReadInt(ini, "Network", "MaxPlayers", 8);
     legacyName   = ReadStr(ini, "Player", "Name", "");      // (no longer written: the profile alias is the name)
     autoStartDelayMs    = ReadInt(ini, "AutoStart", "DelayMs", 2500);
     autoStartIntervalMs = ReadInt(ini, "AutoStart", "IntervalMs", 1500);
@@ -138,6 +139,8 @@ void Config::Load(const char* ini) {
     // [Ghost] SafeDistance in older inis is ignored: collisions resume when the boxes no longer overlap.
     if (sendRateHz < 1) sendRateHz = 1;
     if (sendRateHz > 120) sendRateHz = 120;
+    if (maxPlayers < 2) maxPlayers = 2;
+    if (maxPlayers > 8) maxPlayers = 8;
     if (port < 1 || port > 65535) port = 47555;        // would wrap when cast to a 16-bit port
     if (interpDelayMs < 0) interpDelayMs = 0;          // negative = showing the future (all extrapolation)
     if (interpDelayMs > 1000) interpDelayMs = 1000;

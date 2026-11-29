@@ -301,6 +301,9 @@ namespace {
         else sprintf_s(b, "Joining %s:%d - no answer yet", g_cfg.peerIp.c_str(), g_cfg.port);
         std::string s = b;
         if (st.connected && st.pingMs >= 0) s += " (" + std::to_string(st.pingMs) + " ms)";
+        int n = Net::PlayerCount();
+        if (n > 2 || (g_cfg.isHost && st.connected))
+            s += " - " + std::to_string(n) + " of " + std::to_string(Net::MaxPlayers()) + " players";
         return s;
     }
 }

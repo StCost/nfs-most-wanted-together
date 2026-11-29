@@ -27,14 +27,14 @@ namespace th {
         const uint8_t* b = (const uint8_t*)d;
         g_sent.emplace_back(b, b + len);
     }
-    inline int SentOfType(uint16_t type) {
+    inline int SentOfType(uint8_t type) {
         int n = 0;
         for (auto& p : g_sent)
             if (p.size() >= sizeof(PacketHeader) && ((const PacketHeader*)p.data())->type == type) ++n;
         return n;
     }
     // first captured packet of that type, or null
-    template <class T> const T* FirstSent(uint16_t type) {
+    template <class T> const T* FirstSent(uint8_t type) {
         for (auto& p : g_sent)
             if (p.size() >= sizeof(PacketHeader) && ((const PacketHeader*)p.data())->type == type)
                 return p.size() >= sizeof(T) ? (const T*)p.data() : nullptr;
@@ -61,9 +61,9 @@ namespace th {
         void Advance(uint32_t ms) { SetTick(tick + ms); }
     };
 
-    inline PacketHeader Hdr(uint16_t type, uint32_t seq, uint32_t timeMs = 0) {
+    inline PacketHeader Hdr(uint8_t type, uint32_t seq, uint32_t timeMs = 0, uint8_t from = 0) {
         PacketHeader h{};
-        h.magic = COOP_MAGIC; h.version = COOP_VERSION; h.type = type; h.seq = seq; h.timeMs = timeMs;
+        h.magic = COOP_MAGIC; h.version = COOP_VERSION; h.type = type; h.from = from; h.seq = seq; h.timeMs = timeMs;
         return h;
     }
     inline void InjectRaw(const void* p, int len, uint32_t ip = PEER_IP, uint16_t port = PEER_PORT) {

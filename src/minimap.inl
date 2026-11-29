@@ -18,14 +18,14 @@ namespace {
     // slot's own colour back. The local player's icons are Minimap+0x8C / +0x90
     // (PLAYERCARINDICATOR / PLAYERCARINDICATOR2), drawn just before this hook.
     void* g_slotIcon[8] = {}; uint32_t g_slotOrig[8] = {};
-    void PaintSlot(int slot, void* icon, bool isPeer) {
+    void PaintSlot(int slot, void* icon, bool isPeer, uint32_t extraColor = 0) {
         if (g_slotIcon[slot] != icon) {                     // first sight of this icon: remember its colour
             int c[4] = {};
             ((int* (__cdecl*)(int*, void*))0x515830)(c, icon);                      // FEngGetColor
             g_slotOrig[slot] = ((uint32_t(__thiscall*)(int*))0x5B2D80)(c);         // FEColor -> ARGB
             g_slotIcon[slot] = icon;
         }
-        uint32_t want = (isPeer && Game::PeerBlipColor()) ? Game::PeerBlipColor() : g_slotOrig[slot];
+        uint32_t want = extraColor ? extraColor : (isPeer && Game::PeerBlipColor()) ? Game::PeerBlipColor() : g_slotOrig[slot];
         ((void(__cdecl*)(void*, uint32_t))0x5157E0)(icon, want);                    // FEngSetColor
     }
     uint32_t FEngNameHash(const char* s) { uint32_t h = 0xFFFFFFFF; for (; *s; ++s) h = h * 33 + (uint8_t)*s; return h; }
@@ -78,7 +78,8 @@ namespace {
                 void* icon = *(void**)((uint8_t*)minimap + 0xF0 + slot * 4);
                 if (!icon) continue;
                 ((void(__thiscall*)(void*, float*, float*, void*, bool))0x5675D0)(minimap, pos, dir, icon, list == 7);
-                PaintSlot(slot, icon, IsFriendVehicle(iv));
+                int xk = 0; for (int k = 1; k < MAX_PLAYERS; ++k) if (g_xg[k].iv == iv) xk = k;
+                PaintSlot(slot, icon, IsFriendVehicle(iv), xk ? ExtraColor(xk) : 0);
                 ++slot;
             }
         }

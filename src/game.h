@@ -13,6 +13,7 @@ namespace Game {
     // Drive the "ghost" car to the remote player's state. Called every frame while connected.
     // Returns a short status string for the overlay.
     std::string UpdateGhost(const Net::Snapshot& latest, const Net::Snapshot& prev, bool enabled);
+    void UpdateExtras();   // the cars of the players beyond the partner (3+ players)
 
     // Called when the peer disconnects / ghost disabled, to give the car back to the game.
     void ReleaseGhost();
