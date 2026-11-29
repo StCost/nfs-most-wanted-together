@@ -26,6 +26,8 @@
 // data is undone by the scripts. FEObject::SetPosition (0x5B8190, thiscall(const float[3], bool relative))
 // shifts the data AND that track in every script of the object - used to put the copy under our strip.
 // Shown / hidden with the groups' own fade scripts 0x5079C8F8 / 0x33113AC, as PursuitBoard does.
+#include "fecopy.h"
+
 namespace {
 namespace PB {
     constexpr uint32_t kChase = 0x7B422BA3;
@@ -34,7 +36,6 @@ namespace PB {
     // script names (FEHashUpper): INIT, SHOW, HIDE, PULSE, ALERT; the two fades are not in the exe by name
     constexpr uint32_t sInit = 0x1744B3, sShow = 0x1CA7C0, sHide = 0x16A259, sPulse = 0x3826A28, sAlert = 0x26DED57,
                        sFadeIn = 0x5079C8F8, sFadeOut = 0x33113AC, sFlipIn = 0x13F51124;
-    constexpr uintptr_t kFEGroupVtbl = 0x8A2E24, kFEGroupClone = 0x5C49C0;
     // Stacked under ours: only the moving strip (and its ticks), kStripDown below our strip; the label panel
     // stays ours alone. Our backup timer moves down by as much, under both strips (it overlapped the partner's
     // strip). With no chase meter of our own up, the copy shows whole, in our meter's place.
@@ -76,14 +77,11 @@ namespace PB {
         bool thin = false;                                      // applied now: thinner and dimmer
     } g;
 
-    inline uint8_t* B(void* o) { return (uint8_t*)o; }
-    inline int   Type(void* o)  { return *(int*)(B(o) + 0x18); }
-    inline uint32_t Hash(void* o) { return *(uint32_t*)(B(o) + 0x10); }
-    inline uint8_t* Data(void* o) { return *(uint8_t**)(B(o) + 0x2C); }
-    inline void* Next(void* o)  { return *(void**)(B(o) + 4); }
-    inline void* FirstChild(void* grp) { return *(void**)(B(grp) + 0x64); }
-    inline int   ChildCount(void* grp) { return *(int*)(B(grp) + 0x60); }
-    inline bool  Sane(void* o, size_t len = 0x60) { return (uintptr_t)o >= 0x10000 && Mem::IsReadable(o, len); }
+    // the shared helpers (fecopy.h): object fields, lists, the copy's shape
+    using FECopy::B; using FECopy::Type; using FECopy::Hash; using FECopy::Data; using FECopy::Next;
+    using FECopy::FirstChild; using FECopy::ChildCount; using FECopy::Sane; using FECopy::InList;
+    using FECopy::IsChild; using FECopy::FindParent; using FECopy::Dirty; using FECopy::SameShape;
+    using FECopy::CloneGroup;
 
     void* Package() {
         void* fe = nullptr;
@@ -94,29 +92,10 @@ namespace PB {
         void* o = ((void*(__thiscall*)(void*, uint32_t))0x5B8550)(pkg, hash);             // FEPackage::FindObjectByHash
         return (o && Sane(o) && Type(o) == type && Sane(Data(o), 0x44)) ? o : nullptr;
     }
-    bool InList(void* first, void* what) {
-        int n = 0;
-        for (void* o = first; o && n < 600; o = Next(o), ++n) if (o == what) return true;   // (under __try: no per-node VirtualQuery)
-        return false;
-    }
-    bool IsChild(void* pkg, void* parent, void* what) {
-        return InList(parent ? FirstChild(parent) : *(void**)(B(pkg) + 0x4C), what);
-    }
-    // the group that holds `what` (found = true, *parent null when it is in the package's own list)
-    bool FindParent(void* first, void* holder, void* what, void** parent, int depth) {
-        int n = 0;
-        for (void* o = first; o && n < 600; o = Next(o), ++n) {
-            if (!Sane(o)) return false;
-            if (o == what) { *parent = holder; return true; }
-            if (Type(o) == 5 && depth < 10 && FindParent(FirstChild(o), o, what, parent, depth + 1)) return true;
-        }
-        return false;
-    }
 
     bool ScriptIs(void* o, uint32_t hash) { return ((bool(__cdecl*)(void*, uint32_t))0x514DA0)(o, hash); }          // FEngIsScriptSet
     void SetScript(void* o, uint32_t hash) { ((void(__cdecl*)(void*, uint32_t, bool))0x514D10)(o, hash, true); }    // FEngSetScript (from its start)
     void Want(void* o, uint32_t hash) { if (o && !ScriptIs(o, hash)) SetScript(o, hash); }
-    void Dirty(void* o) { *(uint32_t*)(B(o) + 0x1C) |= 0x400000; }
     void SetPos(void* o, const float* v, bool relative) {
         ((void(__thiscall*)(void*, const float*, bool))0x5B8190)(o, v, relative);         // FEObject::SetPosition
     }
@@ -132,20 +111,6 @@ namespace PB {
         Dirty(o);
     }
 
-    // the two trees have the same shape and data sizes (nothing is written)
-    bool SameShape(void* a, void* b, int depth, int* count) {
-        if (!Sane(a) || !Sane(b) || Type(a) != Type(b)) return false;
-        uint32_t sa = *(uint32_t*)(B(a) + 0x30), sb = *(uint32_t*)(B(b) + 0x30);
-        if (sa != sb || sa < 0x44 || sa > 0x400 || !Sane(Data(a), sa) || !Sane(Data(b), sb)) return false;
-        if (++*count > 400) return false;
-        if (Type(a) != 5) return true;
-        if (depth > 8 || ChildCount(a) != ChildCount(b)) return false;
-        void* ca = FirstChild(a); void* cb = FirstChild(b);
-        for (int i = 0, n = ChildCount(a); i < n; ++i, ca = Next(ca), cb = Next(cb)) {
-            if (!ca || !cb || !SameShape(ca, cb, depth + 1, count)) return false;
-        }
-        return true;
-    }
     void Note(void* orig, void* copy) {
         switch (Hash(orig)) {
         case kBustFar: g.seg[0] = copy; break;      case kBustNear: g.seg[1] = copy; break;
@@ -197,11 +162,6 @@ namespace PB {
                 if ((int8_t)t[7] == 7 && t[1] == 0x0C) { memcpy(out, t + 0x18, 12); return true; }
         }
         return false;
-    }
-    void* CloneGroup(void* grp) {
-        void** vt = *(void***)grp;
-        if ((uintptr_t)vt != kFEGroupVtbl || (uintptr_t)vt[1] != kFEGroupClone) return nullptr;
-        return ((void*(__thiscall*)(void*, bool))vt[1])(grp, false);
     }
     void Add(void* pkg, void* parent, void* obj) {
         if (parent) ((void(__thiscall*)(void*, void*))0x5B5420)(parent, obj);           // FEGroup::AddObject

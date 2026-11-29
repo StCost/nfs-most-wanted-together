@@ -30,6 +30,20 @@ namespace FECopy {
         for (void* o = first; o && n < 600; o = Next(o), ++n) if (o == what) return true;
         return false;
     }
+    // `what` is in the group's children (no parent: the package's own list)
+    inline bool IsChild(void* pkg, void* parent, void* what) {
+        return InList(parent ? FirstChild(parent) : TopLevel(pkg), what);
+    }
+    // the group that holds `what` (found = true, *parent null when it is in the package's own list)
+    inline bool FindParent(void* first, void* holder, void* what, void** parent, int depth) {
+        int n = 0;
+        for (void* o = first; o && n < 600; o = Next(o), ++n) {
+            if (!Sane(o)) return false;
+            if (o == what) { *parent = holder; return true; }
+            if (Type(o) == 5 && depth < 10 && FindParent(FirstChild(o), o, what, parent, depth + 1)) return true;
+        }
+        return false;
+    }
     // the two trees have the same shape and sane data blocks (nothing is written)
     inline bool SameShape(void* a, void* b, int depth, int* count) {
         if (!Sane(a) || !Sane(b) || Type(a) != Type(b)) return false;
@@ -69,6 +83,11 @@ namespace FECopy {
     inline void AddTopLevel(void* pkg, void* obj) {
         ((void(__thiscall*)(void*, void*))0x50DB90)(pkg, obj);                          // FEPackage::AddObject
     }
+    // next to the original: in its group, or the package's own list
+    inline void AddTo(void* pkg, void* parent, void* obj) {
+        if (parent) ((void(__thiscall*)(void*, void*))0x5B5420)(parent, obj);           // FEGroup::AddObject
+        else AddTopLevel(pkg, obj);
+    }
     // moves the object and the position track of each of its scripts (FEObject::SetPosition, relative)
     inline void MoveBy(void* o, float dx, float dy) {
         float v[3] = { dx, dy, 0.f };
@@ -86,6 +105,18 @@ namespace FECopy {
     inline void SetVisible(void* o, bool on) {
         if (on) ((void(__cdecl*)(void*))0x514CC0)(o);                                   // FEngSetVisible
         else ((void(__cdecl*)(void*))0x514C70)(o);                                      // FEngSetInvisible
+    }
+    // FEngSetVisible shows every child: the ones the original keeps hidden (+0x1C bit 0) are hidden in the copy again
+    inline void MatchHidden(void* orig, void* copy, int depth = 0) {
+        if (Type(orig) != 5 || depth > 8) return;
+        void* co = FirstChild(orig); void* cc = FirstChild(copy);
+        for (int i = 0, c = ChildCount(orig); i < c && co && cc && i < 64; ++i, co = Next(co), cc = Next(cc)) {
+            uint32_t& f = *(uint32_t*)(B(cc) + 0x1C);
+            bool hide = (*(uint32_t*)(B(co) + 0x1C) & 1) != 0;
+            uint32_t want = hide ? (f | 0x2400001) : f;
+            if (f != want) f = want;
+            MatchHidden(co, cc, depth + 1);
+        }
     }
     inline int PrintfString(void* str, const char* text) {
         return ((int(__cdecl*)(void*, const char*, ...))0x515D70)(str, "%s", text);    // FEPrintf(FEString*, fmt, ...)

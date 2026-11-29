@@ -113,7 +113,7 @@ TEST(native_clean_text) {
 
 TEST(native_menu_name) {
     CHECK_STR(MenuName("StCost").c_str(), "StCost");
-    CHECK_STR(MenuName(" FrÃ©nd ").c_str(), "Frnd");
+    CHECK_STR(MenuName(" Fr\xC3\xA9" "nd ").c_str(), "Frnd");
     CHECK_STR(MenuName("  ").c_str(), "");
     CHECK_STR(MenuName("12345678901234567890").c_str(), "123456789012345");
 }
@@ -324,7 +324,7 @@ TEST(logo_dds_parse) {
 
 TEST(native_name_stack_lists_the_other_players) {
     // connected: every other player's name, in order, cleaned; empty ones left out
-    auto n = OtherMenuNames({ "StGrikus", "  ", "FrÃ©nd" }, true);
+    auto n = OtherMenuNames({ "StGrikus", "  ", "Fr\xC3\xA9" "nd" }, true);
     CHECK(n.size() == 2);
     CHECK_STR(n[0].c_str(), "StGrikus");
     CHECK_STR(n[1].c_str(), "Frnd");

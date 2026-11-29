@@ -945,7 +945,6 @@ namespace {
     }
 
     // ---- install ----
-    constexpr uintptr_t kFEPrintf = 0x5252D0;
     // dev: the object tree of a package in the log (FETREE lines)
     void DumpWalk(void* o, int depth, float px, float py, int& count) {
         for (int n = 0; o && n < 400 && count < 1500; o = *(void**)((uint8_t*)o + 4), ++n, ++count) {
@@ -967,22 +966,43 @@ namespace {
         return "tree logged";
     }
     // ---- the main menu: the other players' names stacked above our profile box, each in a copy of it ----
+    // the box (a top-level group) and its name string: UIMain::UpdateProfileData prints into PROFILE_NAME, the group
+    // in the box that holds this string (FETREE: FB80CDAC > B514E2D8 > EB406FEC)
     constexpr uint32_t kProfileBox = 0xFB80CDAC, kProfileText = 0xEB406FEC;
     constexpr float kStackStep = 40.f;    // one box up: its panel and header are 34.5 high
+    constexpr DWORD kStackRetryMs = 10000;
+    constexpr int kStackMaxTries = 3;     // then not for this menu any more (a failure that repeats isn't transient)
     std::vector<std::string> g_fakePeers; // dev: pretend players for screenshots
     struct NameStack {
-        void* pkg = nullptr; void* box = nullptr;
+        void* pkg = nullptr; void* box = nullptr; void* parent = nullptr;   // parent: the box's group (null: top level)
         void* copy[NativeUtil::kMaxOtherNames] = {}; void* text[NativeUtil::kMaxOtherNames] = {};
         std::string shown[NativeUtil::kMaxOtherNames]; bool on[NativeUtil::kMaxOtherNames] = {};
-        int made = 0; bool failed = false;
+        int made = 0;
     } g_stack;
-    // our copies are still in this package's list (it is freed and made again, often at the same address)
+    struct StackFail { void* pkg = nullptr; void* box = nullptr; DWORD at = 0; int tries = 0; };
+    StackFail g_stackDead;                // copying failed for this menu: tried again kStackRetryMs later
+    StackFail g_stackRecopied;            // pkg/box: copied a second time here already
+    void StackMarkDead(void* pkg, void* box) {
+        bool same = pkg == g_stackDead.pkg && box == g_stackDead.box;
+        g_stackDead.tries = same ? g_stackDead.tries + 1 : 1;
+        g_stackDead.pkg = pkg; g_stackDead.box = box; g_stackDead.at = GetTickCount();
+    }
+    bool StackDead(void* pkg, void* box) {
+        return pkg == g_stackDead.pkg && box == g_stackDead.box &&
+               (g_stackDead.tries >= kStackMaxTries || GetTickCount() - g_stackDead.at < kStackRetryMs);
+    }
+    // our copies are still in this package's tree (it is freed and made again, often at the same address)
     bool StackValid(void* pkg, void* box) {
         if (pkg != g_stack.pkg || box != g_stack.box) return false;
-        void* top = FECopy::TopLevel(pkg);
         for (int i = 0; i < g_stack.made; ++i)
-            if (!FECopy::InList(top, g_stack.copy[i]) || FECopy::Hash(g_stack.copy[i]) != 0) return false;
+            if (!FECopy::IsChild(pkg, g_stack.parent, g_stack.copy[i]) || FECopy::Hash(g_stack.copy[i]) != 0) return false;
         return true;
+    }
+    // before copying again in the same package: the old copies still in it are hidden (the package frees them)
+    void StackHideOld(void* pkg) {
+        for (int i = 0; i < g_stack.made; ++i)
+            if (FECopy::IsChild(pkg, g_stack.parent, g_stack.copy[i]) && FECopy::Hash(g_stack.copy[i]) == 0)
+                FECopy::SetVisible(g_stack.copy[i], false);
     }
     // one more copy of the box, moved up a step per copy, hidden until it has a name
     bool StackGrow(void* pkg) {
@@ -995,27 +1015,52 @@ namespace {
         void* t = FECopy::FindTwin(g_stack.box, c, kProfileText);
         FECopy::MoveBy(c, 0.f, -kStackStep * (i + 1));
         FECopy::SetVisible(c, false);
-        FECopy::AddTopLevel(pkg, c);                                           // (the package frees it)
+        FECopy::AddTo(pkg, g_stack.parent, c);                                 // next to the box (the package frees it)
         if (!t || FECopy::Type(t) != 2) return false;
         g_stack.copy[i] = c; g_stack.text[i] = t; g_stack.on[i] = false; g_stack.shown[i].clear();
         g_stack.made = i + 1;
         return true;
     }
-    void StackShow(void* pkg, const std::vector<std::string>& names) {
+    // null, or why the names can't be shown in this menu (said once per failure)
+    const char* StackShow(void* pkg, const std::vector<std::string>& names) {
         void* box = FECopy::FindByHash(pkg, kProfileBox);
-        if (!box || !FECopy::Sane(box)) return;
-        if (!StackValid(pkg, box)) { g_stack = NameStack{}; g_stack.pkg = pkg; g_stack.box = box; }
+        if (!box || !FECopy::Sane(box) || StackDead(pkg, box)) return nullptr;
+        if (StackValid(pkg, box)) {
+            if (g_stack.made) g_stackRecopied = StackFail{};   // a later reload may copy again
+        } else {
+            // the menu was made again (often at the same address): copy again, but at most twice in a row here
+            if (pkg == g_stack.pkg && box == g_stack.box && g_stack.made) {
+                StackHideOld(pkg);
+                bool again = g_stackRecopied.pkg == pkg && g_stackRecopied.box == box;
+                if (again) { g_stack = NameStack{}; StackMarkDead(pkg, box); return "the copies went missing again"; }
+                g_stackRecopied.pkg = pkg; g_stackRecopied.box = box;
+            }
+            g_stack = NameStack{}; g_stack.pkg = pkg; g_stack.box = box;
+            if (!FECopy::FindParent(FECopy::TopLevel(pkg), nullptr, box, &g_stack.parent, 0)) {
+                g_stack = NameStack{}; StackMarkDead(pkg, box); return "the profile box is not in the menu's tree";
+            }
+        }
+        while (g_stack.made < (int)names.size())
+            if (!StackGrow(pkg)) { StackMarkDead(pkg, box); return "the profile box could not be copied"; }
+        if (g_stack.made && g_stackDead.pkg == pkg) g_stackDead = StackFail{};   // a good copy: earlier failures were passing
         bool boxShown = !(*(uint32_t*)(FECopy::B(box) + 0x1C) & 1);
-        while (!g_stack.failed && g_stack.made < (int)names.size())
-            if (!StackGrow(pkg)) { g_stack.failed = true; LOG("Native: the main menu's profile box could not be copied - the other players' names are not shown"); }
         for (int i = 0; i < g_stack.made; ++i) {
             bool want = boxShown && i < (int)names.size();
             if (want && g_stack.shown[i] != names[i]) { FECopy::PrintfString(g_stack.text[i], names[i].c_str()); g_stack.shown[i] = names[i]; }
             if (want != g_stack.on[i]) { FECopy::SetVisible(g_stack.copy[i], want); g_stack.on[i] = want; }
+            if (want) FECopy::MatchHidden(box, g_stack.copy[i]);   // (FEngSetVisible shows every child)
         }
+        return nullptr;
     }
-    bool StackGuarded(void* pkg, const std::vector<std::string>& names) {
-        __try { StackShow(pkg, names); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    void StackDrop(void* pkg) {
+        void* box = g_stack.box;
+        g_stack = NameStack{};
+        StackMarkDead(pkg, box);
+    }
+    const char* StackGuarded(void* pkg, const std::vector<std::string>& names) {
+        __try { return StackShow(pkg, names); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        StackDrop(pkg);
+        return "exception";
     }
 
     void ProfileTick() {
@@ -1026,19 +1071,20 @@ namespace {
         void* fe = FE();
         if (!fe || !IsPackagePushed(fe, kMainMenuFng)) return;
         void* pkg = FindPackage(fe, kMainMenuFng);
-        if (!pkg || g_stack.failed && pkg == g_stack.pkg) return;
+        if (!pkg) return;
+        // every other player: the primary one (Stats) and the extra ones, whichever of them is connected
         std::vector<std::string> raw;
-        bool connected = Together::Connected();
-        if (connected) {
-            raw.push_back(Net::Stats().peerName);
-            for (int s = 0; s < MAX_PLAYERS; ++s)
-                if (s != Net::SelfSlot() && s != Net::PrimarySlot() && Net::ExtraConnected(s)) raw.push_back(Net::ExtraName(s));
+        bool connected = false;
+        for (int s = 0; s < MAX_PLAYERS; ++s) {
+            if (s == Net::SelfSlot()) continue;
+            if (s == Net::PrimarySlot()) {
+                if (Together::Connected()) { raw.push_back(Net::Stats().peerName); connected = true; }
+            } else if (Net::ExtraConnected(s)) { raw.push_back(Net::ExtraName(s)); connected = true; }
         }
         if (!g_fakePeers.empty()) { connected = true; raw = g_fakePeers; }
-        if (!StackGuarded(pkg, NativeUtil::OtherMenuNames(raw, connected))) {
-            g_stack.failed = true;
-            LOG("Native: exception in the main menu's name stack - turned off for this menu");
-        }
+        if (const char* why = StackGuarded(pkg, NativeUtil::OtherMenuNames(raw, connected)))
+            LOG("Native: the other players' names in the main menu: %s - %s", why,
+                g_stackDead.tries >= kStackMaxTries ? "not shown in this menu" : "trying again in 10 s");
     }
 
     // The game's own widgets can call FEngBeginTextInput (0x5865E0) on our screen (a mouse click
@@ -1194,10 +1240,6 @@ bool NativeUI::Install() {
            && SlotHolds(kSlotOptionsMainNotify, kOrigOptionsMainNotify) && SlotHolds(kSlotMainNotify, kOrigMainNotify)
            && SlotHolds(kVtGODamage, 0x5286D0) && SlotHolds(kVtGODamage + 4, 0x510050) && SlotHolds(kVtGODamage + 12, 0x51C180)
            && SlotHolds(0x89B8C8, 0x51A500);
-    // the main menu's profile box (UIMain::UpdateProfileData: FEPrintf(pkg, 0xB514E2D8, "%s", profile name))
-    uint8_t nameHash[5] = {};
-    ok = ok && CallTargets(0x528D27, kFEPrintf) && Mem::SafeRead((const void*)0x528D21, nameHash, 5)
-            && nameHash[0] == 0x68 && *(uint32_t*)(nameHash + 1) == PROFILE_NAME;
     uint8_t ctorHead[3] = {}, qmHead[6] = {};
     ok = ok && Mem::SafeRead((const void*)0x586FA0, ctorHead, 3) && ctorHead[0] == 0x8B && ctorHead[1] == 0x54;   // IconOption ctor
     ok = ok && Mem::SafeRead((const void*)kQueueMessageAddr, qmHead, 6) && memcmp(qmHead, kQueueMessageHead, 6) == 0;
