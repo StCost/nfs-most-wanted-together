@@ -77,6 +77,7 @@ namespace {
             int players = linked ? Net::PlayerCount() : 1;
             int helpers = helper ? (players > 2 ? players - 1 : 1) : 0;
             if (helpers > 10 - n - players) helpers = 10 - n - players;
+            if (helpers < 0) helpers = 0;
             if (helper && helpers < 1) helpers = 1;
             if (!rs || !Mem::Read((uintptr_t)rs + 0x1958, have) || have < 0) return n;
             while (helpers > 1 && have + n + helpers + (partner ? 1 : 0) > 16) --helpers;

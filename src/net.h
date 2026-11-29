@@ -356,7 +356,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 24;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 25;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -364,6 +364,7 @@ constexpr uint16_t COOP_VERSION = 24;   // 18: shared pursuits (CarState heat100
                                         // 23: CarState copsNow / copsInvolved (summed cop counts on the pursuit board),
                                         //     TrafficEntry flag TE_WRECKED, PKT_BREAKER
                                         // 24: up to 8 players - PacketHeader.from, HelloPacket slot / maxPlayers
+                                        // 25: players' racers after the AI ones, traffic bubbles, any player starts races
 
 struct NetStats {
     bool        connected = false;
@@ -409,7 +410,8 @@ namespace Net {
     void   SendTrailers(const TrailerEntry* e, int count, float simTime);
     extern void (*OnTrailers)(const TrailerEntry* e, int count, double sendMs);
     void SendEvent(uint32_t eventHash, const char* eventId, int context = -1);   // context: GRaceStatus race context (-1 = not sent)
-    int  LastEventFrom();      // the Net slot of the player who sent it
+    int  LastEventFrom();      // the Net slot of the player who sent the last event
+    int  LastRosterFrom();     // ... and the last roster packet
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)
     extern void (*OnEvent)(uint32_t eventHash, const char* eventId);
     void SendRoster(const RosterPacket& p);                 // header is filled in here; sent 3x
@@ -483,8 +485,8 @@ namespace Net {
     bool BubbleCapable(int slot);                                 // host: that client does bubbles (said so lately)
     int  BubbleSource();                                          // client: whose traffic we show (-1: no word lately - the old rule)
     uint16_t BubbleMembers();                                     // client: the slots that show our traffic
-    int  TrafficFrom();
-    bool ExtraClockOffsetMs(int k, double& out);   // our clock minus player k's (from its relayed states)                                           // the slot the traffic / trailer packet being handled comes from
+    int  TrafficFrom();                                           // the slot the traffic / trailer packet being handled comes from
+    bool ExtraClockOffsetMs(int k, double& out);                  // our clock minus player k's (from its relayed states)
     // client: our traffic / trailers for another client of our bubble (through the host)
     void SendTrafficVia(int slot, const TrafficEntry* e, int count, float simTime);
     void SendTrailersVia(int slot, const TrailerEntry* e, int count, float simTime);

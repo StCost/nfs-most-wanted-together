@@ -264,6 +264,7 @@ namespace {
     int      g_inviteCtx = -1;
     // the other player's invitation we're still working towards (results -> free roam -> main menu -> load)
     JoinUtil::Pending g_pending; char g_pendingId[41] = ""; int g_pendingFrom = 0;   // (the Net slot that started it)
+    uint32_t g_ownStartHash = 0; DWORD g_ownStartAt = 0;   // the event we started last (a client: the host passes it back)
     void SendInvite() {
         for (int i = 0; i < g_inviteN; ++i) {
             RosterPacket rp{};
@@ -334,6 +335,7 @@ static void EventTickImpl(bool connected) {
                 g_inviteN = g_localRosterN;
                 for (int i = 0; i < g_inviteN; ++i) g_inviteRoster[i] = g_localRoster[i];
                 g_inviteHash = h; strncpy_s(g_inviteId, id, _TRUNCATE); g_inviteCtx = ctx;
+                g_ownStartHash = h; g_ownStartAt = GetTickCount();
                 g_inviteUntil = GetTickCount() + 12000; g_inviteNext = GetTickCount() + 1500;   // long enough for a partner to leave a results screen
                 SendInvite();
                 LOG("Event: sent %d opponent(s) to peer", g_inviteN);
@@ -402,7 +404,11 @@ bool Game::InstallEventSync() {
     Net::OnRoster = [](const RosterPacket& p) {
         if (!g_coopLinked || p.index >= 8 || p.count > 8) return;
         // a new roster only after a pause: repeats of the same invitation must not reset it mid-build
-        if (GetTickCount() - g_peerRosterAt > 3000 && !g_usePeerRoster) g_peerRosterN = 0;
+        // (and a roster from another player than the last one: two players starting at once never mix)
+        static int rosterFrom = -1;
+        int from = Net::LastRosterFrom();
+        if ((GetTickCount() - g_peerRosterAt > 3000 || from != rosterFrom) && !g_usePeerRoster) g_peerRosterN = 0;
+        rosterFrom = from;
         RosterEntry& r = g_peerRoster[p.index];
         r.key = p.carKey; r.hasCustom = p.hasCustom != 0;
         r.role = CoopRace::DecodeRosterRole(p.role);
@@ -414,6 +420,11 @@ bool Game::InstallEventSync() {
     Net::OnEvent = [](uint32_t hash, const char* id) {
         if (!g_coopLinked) return;     // one of us is in the prologue and the other past it: no shared events
         if (Prologue::IsPrologueEvent(id) || Game::PrologueNow().inPrologue) { LOG("Event: %s from the other player ignored - in the prologue each game runs its own chain", id); return; }
+        if (!g_cfg.isHost && Net::PlayerCount() >= 3 && hash == g_ownStartHash && GetTickCount() - g_ownStartAt < 30000) {
+            static DWORD lastLog = 0;
+            if (GetTickCount() - lastLog > 10000) { lastLog = GetTickCount(); LOG("Event: %s passed back by the host - we started it, not joined again", id); }
+            return;
+        }
         int ctx = Net::LastEventContext();
         bool keep = false;
         __try { keep = OnEventPacket(hash, id, true, ctx); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Event: exception handling peer event"); }
@@ -925,6 +936,9 @@ bool Game::InstallRestartSync() {
                     return;
                 }
             }
+            // the start hold freezes our grid (or the intro runs): an ERestartRace queued then crashed both
+            // games (0x4E7D40, the intro's sound stream) - the peer is on its own new grid, our hold waits for it
+            if (g_holding || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
             g_restartFromPeer = true; g_restartFromPeerAt = 0;
             if (!TriggerRestart()) { g_restartFromPeer = false; LOG("Race: restart failed"); return; }
             LOG("Race: peer restarted the race - restarting here too");
@@ -938,6 +952,7 @@ static const char* DebugRestartSafe() {
         int mode = 0; CurrentParms(&mode);
         if (Game::GameFlowState() != 6 || mode != 1) return "not racing";
         if (LocalBustedThisRun()) return "busted - the race-over menu is up, use its Restart (a queued restart crashes there)";
+        if (g_holding || NisActive()) return "on the held grid / intro - a restart now crashes (0x4E7D40)";
         return TriggerRestart() ? "restarting the race" : "restart failed";
     } __except (EXCEPTION_EXECUTE_HANDLER) { return "exception"; }
 }

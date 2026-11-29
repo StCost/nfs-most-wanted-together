@@ -1692,11 +1692,12 @@ static void HostExtraSlotsTick() {
     static uint32_t forEvent = 0; static uint8_t lastRestart = 0; static DWORD evSince = 0;
     static uint32_t slotEv[MAX_PLAYERS] = {}; static float slot[MAX_PLAYERS][3] = {};
     static DWORD sendUntil[MAX_PLAYERS] = {}, nextSend[MAX_PLAYERS] = {};
+    static uint32_t standEv = 0; static DWORD standSince = 0;
     if (!g_cfg.isHost || !g_cfg.separateGridSlots) return;
     uint32_t ev = Game::CurrentEventHash();
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     DWORD now = GetTickCount();
-    if (ev != forEvent) { forEvent = ev; evSince = now ? now : 1; memset(slotEv, 0, sizeof(slotEv)); memset(sendUntil, 0, sizeof(sendUntil)); }
+    if (ev != forEvent) { forEvent = ev; evSince = now ? now : 1; standEv = 0; memset(slotEv, 0, sizeof(slotEv)); memset(sendUntil, 0, sizeof(sendUntil)); }
     if (restart && !lastRestart)
         for (int k = 2; k < MAX_PLAYERS; ++k) if (ev && slotEv[k] == ev) { sendUntil[k] = now + 60000; nextSend[k] = 0; }
     lastRestart = restart;
@@ -1717,7 +1718,6 @@ static void HostExtraSlotsTick() {
     if (!lp || !lv || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f)) return;
     // the client's slot first: up to 8 s from the moment the grid stands still (counted from the event's
     // start it ran out during a long load, and two players got the same slot)
-    static uint32_t standEv = 0; static DWORD standSince = 0;
     if (standEv != ev) { standEv = ev; standSince = now ? now : 1; }
     const Net::Snapshot& prim = Net::Latest();
     bool primRacing = prim.valid && prim.s.inRace && prim.s.eventHash == ev;

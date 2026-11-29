@@ -20,9 +20,10 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
-    int         g_lastEventContext = -1;
+    int         g_lastEventContext = -1;    // race context of the last PKT_EVENT (-1 = not sent)
     int         g_lastEventFrom = 0;        // the Net slot of the player who sent it
-    int         g_extraFrom = 0;            // host: the extra player whose packet Dispatch handles (0 = slot 1)   // race context of the last PKT_EVENT (-1 = not sent)
+    int         g_lastRosterFrom = 0;       // ... and of the last PKT_ROSTER
+    int         g_extraFrom = 0;            // host: the extra player whose packet Dispatch handles (0 = slot 1)
     SOCKET      g_sock = INVALID_SOCKET;
     sockaddr_in g_peer{};
     bool        g_havePeer = false;     // host: learned from first packet; client: from config
@@ -774,6 +775,7 @@ namespace {
         }
         case PKT_ROSTER: {
             if (len < (int)sizeof(RosterPacket)) return;
+            g_lastRosterFrom = g_cfg.isHost ? (g_extraFrom ? g_extraFrom : 1) : 0;
             if (Net::OnRoster) Net::OnRoster(*(const RosterPacket*)buf);
             break;
         }
@@ -1320,6 +1322,7 @@ void Net::SendEvent(uint32_t eventHash, const char* eventId, int context) {
 }
 int Net::LastEventContext() { return g_lastEventContext; }
 int Net::LastEventFrom() { return g_lastEventFrom; }
+int Net::LastRosterFrom() { return g_lastRosterFrom; }
 
 // Clock mapping (our ms - peer ms). The raw estimate (fastest packet in the last ~0.5 s) jumps by a
 // few ms whenever that packet ages out, which would make remote cars jump. So we glide the estimate
