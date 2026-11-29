@@ -2,9 +2,9 @@
 
 ![NFS MW Together](docs/mwt-logo.png)
 
-Play the Most Wanted career with a friend. 2 players, over LAN, a VPN or the internet.
+Play the Most Wanted career with friends. Up to 8 players, over LAN, a VPN or the internet.
 
-A **co-op mod for Need for Speed: Most Wanted 2005** (PC, v1.3). Two players go through the
+A **co-op mod for Need for Speed: Most Wanted 2005** (PC, v1.3). Up to 8 players go through the
 **career together**: free roam with traffic, races against the AI, the Blacklist, police chases,
 each in their own car. Works over LAN, a VPN (Hamachi, Radmin VPN, ZeroTier), or directly over the internet to the host's public IP.
 The mod aims for the best vanilla experience in co-op: the game's own menus, screens and career, played together.
@@ -42,7 +42,7 @@ You can play the prologue (the opening BMW races) together too: start a new care
 
 - Need for Speed: Most Wanted (2005) for PC, patched to **v1.3**. No game files are included, bring your own copy.
 - [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases), the x86/Win32 `dinput8.dll` next to `speed.exe` (v10.0.4 is the build we tested).
-- The same version of the mod on both PCs.
+- The same version of the mod on every PC.
 - A LAN, a VPN (Hamachi, Radmin VPN, ZeroTier), or a direct connection over the internet.
 - If you want to play over a **direct public IP, no VPN**: the host needs a public IP, **UDP port 47555** forwarded to their PC on the router, and UDP 47555 allowed for `speed.exe` in the firewall. The other player joins with the host's public IP. If the host's ISP uses CGNAT (the router's WAN address differs from the IP that sites like whatismyip show), port forwarding won't work; use a VPN instead.
 - If one of you can't see the other, a firewall or another VPN (Surfshark, say) is blocking it. Allow UDP 47555 for `speed.exe` on that PC or pause the VPN. The game tells you when only one side gets through.
@@ -88,11 +88,11 @@ Things we know about but can't fix yet:
 
 <details><summary><b>Connecting</b></summary>
 
-- [x] Direct connection between two PCs (one hosts, one joins), ping in the overlay
+- [x] Direct connection between up to 8 PCs (one hosts, the others join), ping in the overlay
 - [x] Quitting (Alt+F4 too) tells the other side right away; a game that just disappears times out
 - [x] Stays connected while paused, minimized or alt-tabbed, and the game keeps running in the background
 - [x] Status overlay on F8 (remembers if you hid it)
-- [x] **Together** in the game's own menus: one screen from Main menu > Together, the pause menu, and Options > Together (Connection, Connect to IP when joining, Reconnect on launch, Start Host / Connect); the main menu's profile box shows both profile names (yours and your partner's) while connected. If this `speed.exe` differs, the menus stay as they are and the page below is used
+- [x] **Together** in the game's own menus: one screen from Main menu > Together, the pause menu, and Options > Together (Connection, Connect to IP when joining, Reconnect on launch, Start Host / Connect); the main menu's profile box shows your profile name and, stacked above it, the name of every other connected player. If this `speed.exe` differs, the menus stay as they are and the page below is used
 - [x] Main menu logo from `scripts\MWTogether-logo.dds` if it is there (no game files changed); the logo object is made taller so the original lettering stays the same size
 - [x] In-game **Together** overlay page (hold BACK on a pad in the menus): host or join, host IP, remaining menu options, your IP address and the connection state. Saving reconnects right away when needed
 - [x] Join / leave notices, even with the overlay hidden
