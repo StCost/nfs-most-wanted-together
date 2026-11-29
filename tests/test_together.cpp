@@ -111,13 +111,11 @@ TEST(native_clean_text) {
     CHECK_STR(CleanText(Field::Host, std::string(80, '1')).c_str(), std::string(63, '1').c_str());
 }
 
-TEST(native_profile_label) {
-    CHECK_STR(ProfileLabel("StCost", "Friend", true).c_str(), "StCost & Friend");
-    CHECK_STR(ProfileLabel("StCost", "Friend", false).c_str(), "StCost");
-    CHECK_STR(ProfileLabel("StCost", "", true).c_str(), "StCost");
-    CHECK_STR(ProfileLabel("StCost", " Fr\xC3\xA9nd ", true).c_str(), "StCost & Frnd");
-    CHECK_STR(ProfileLabel("", "Friend", true).c_str(), "Friend");
-    CHECK_STR(ProfileLabel("StCost", "12345678901234567890", true).c_str(), "StCost & 123456789012345");
+TEST(native_menu_name) {
+    CHECK_STR(MenuName("StCost").c_str(), "StCost");
+    CHECK_STR(MenuName(" FrÃ©nd ").c_str(), "Frnd");
+    CHECK_STR(MenuName("  ").c_str(), "");
+    CHECK_STR(MenuName("12345678901234567890").c_str(), "123456789012345");
 }
 
 TEST(native_start_plan) {
@@ -324,13 +322,16 @@ TEST(logo_dds_parse) {
     CHECK(!DdsUtil::Parse(nullptr, 0, i, err));
 }
 
-TEST(native_profile_box_uses_the_profile_names) {
-    // connected: our career profile & theirs (each player goes by their profile's alias)
-    CHECK_STR(ProfileBoxText("StCost", "StGrikus", true).c_str(), "StCost & StGrikus");
-    // not connected / no partner name yet: the game's own profile name
-    CHECK_STR(ProfileBoxText("StCost", "StGrikus", false).c_str(), "StCost");
-    CHECK_STR(ProfileBoxText("StCost", "", true).c_str(), "StCost");
-    CHECK_STR(ProfileBoxText("StCost", "  ", true).c_str(), "StCost");
+TEST(native_name_stack_lists_the_other_players) {
+    // connected: every other player's name, in order, cleaned; empty ones left out
+    auto n = OtherMenuNames({ "StGrikus", "  ", "FrÃ©nd" }, true);
+    CHECK(n.size() == 2);
+    CHECK_STR(n[0].c_str(), "StGrikus");
+    CHECK_STR(n[1].c_str(), "Frnd");
+    // not connected: none (our own box shows only our profile)
+    CHECK(OtherMenuNames({ "StGrikus" }, false).empty());
+    // at most 7 (an 8-player game)
+    CHECK((int)OtherMenuNames({ "a", "b", "c", "d", "e", "f", "g", "h", "i" }, true).size() == kMaxOtherNames);
 }
 
 // ---- the name we go by (1.7.6): our career profile's alias ----

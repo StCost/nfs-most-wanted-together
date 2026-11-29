@@ -45,25 +45,27 @@ inline StartPlan PlanStart(bool setupDone, bool autoConnect, bool nativeMenus) {
     return { ask && nativeMenus, ask && !nativeMenus, !ask };
 }
 
-// The main menu's profile box: "Me & Friend" while connected, else just the profile name.
-// Only characters the menu font has (printable ASCII); each name at most 15.
-inline std::string ProfileLabel(const std::string& me, const std::string& peer, bool connected) {
-    auto clean = [](const std::string& in) {
-        std::string o;
-        for (unsigned char c : in) if (c >= 0x20 && c < 0x7F && o.size() < 15) o += (char)c;
-        while (!o.empty() && o.back() == ' ') o.pop_back();
-        size_t a = o.find_first_not_of(' ');
-        return a == std::string::npos ? std::string() : o.substr(a);
-    };
-    std::string m = clean(me), f = clean(peer);
-    if (!connected || f.empty()) return m;
-    return m.empty() ? f : m + " & " + f;
+// A name as the main menu's profile box can show it: only characters the menu font has (printable
+// ASCII), at most 15, no spaces around it.
+inline std::string MenuName(const std::string& in) {
+    std::string o;
+    for (unsigned char c : in) if (c >= 0x20 && c < 0x7F && o.size() < 15) o += (char)c;
+    while (!o.empty() && o.back() == ' ') o.pop_back();
+    size_t a = o.find_first_not_of(' ');
+    return a == std::string::npos ? std::string() : o.substr(a);
 }
-// The main menu's profile box: our career profile name on its own; while connected, ours & theirs (the
-// name each player goes by is the alias of the career profile they play).
-inline std::string ProfileBoxText(const std::string& profile, const std::string& peer, bool connected) {
-    if (!connected || ProfileLabel(peer, "", false).empty()) return ProfileLabel(profile, "", false);
-    return ProfileLabel(profile, peer, true);
+// The main menu's name stack: our profile name stays in the game's own box; while connected, the other
+// players' names (the alias of the career profile each plays) go in copies of that box stacked above it,
+// the nearest first. Empty names are left out; at most kMaxOtherNames (7 others in an 8-player game).
+constexpr int kMaxOtherNames = 7;
+inline std::vector<std::string> OtherMenuNames(const std::vector<std::string>& others, bool connected) {
+    std::vector<std::string> out;
+    if (!connected) return out;
+    for (const std::string& n : others) {
+        std::string c = MenuName(n);
+        if (!c.empty() && (int)out.size() < kMaxOtherNames) out.push_back(c);
+    }
+    return out;
 }
 
 // One Together screen (main menu Together, pause Together, and Options > Together):

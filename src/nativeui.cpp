@@ -15,6 +15,7 @@
 #include "log.h"
 #include "mem.h"
 #include "overlay.h"
+#include "fecopy.h"
 
 using namespace TogetherUtil;
 using NativeUtil::StringRec;
@@ -944,11 +945,78 @@ namespace {
     }
 
     // ---- install ----
-    // ---- the main menu's profile box: "<our profile> & <theirs>" while connected ----
     constexpr uintptr_t kFEPrintf = 0x5252D0;
-    typedef int(__cdecl* FEPrintf_t)(const char* pkg, uint32_t hash, const char* fmt, ...);
-    std::string g_profileShown;           // what we last put there ("" = the game's own text)
-    std::string g_fakePeer;               // dev: a pretend friend for screenshots
+    // dev: the object tree of a package in the log (FETREE lines)
+    void DumpWalk(void* o, int depth, float px, float py, int& count) {
+        for (int n = 0; o && n < 400 && count < 1500; o = *(void**)((uint8_t*)o + 4), ++n, ++count) {
+            if (!Mem::IsReadable(o, 0x68)) return;
+            uint8_t* b = (uint8_t*)o;
+            int type = *(int*)(b + 0x18);
+            const float* d = *(const float**)(b + 0x2C);
+            float x = 0, y = 0, sx = 0, sy = 0; int col[4] = {};
+            if ((uintptr_t)d > 0x10000 && Mem::IsReadable(d, 0x44)) { memcpy(col, d, 16); x = d[7]; y = d[8]; sx = d[14]; sy = d[15]; }
+            LOG("FETREE %*s%d h=%08X fl=%08X pos=(%.1f,%.1f) abs=(%.1f,%.1f) size=(%.1f,%.1f) col=%d,%d,%d,%d r14=%08X r20=%08X r24=%08X r28=%08X o=%p",
+                depth * 2, "", type, *(uint32_t*)(b + 0x10), *(uint32_t*)(b + 0x1C), x, y, px + x, py + y, sx, sy,
+                col[0], col[1], col[2], col[3], *(uint32_t*)(b + 0x14), *(uint32_t*)(b + 0x20), *(uint32_t*)(b + 0x24), *(uint32_t*)(b + 0x28), o);
+            if (type == 5 && depth < 10) DumpWalk(*(void**)(b + 0x64), depth + 1, px + x, py + y, count);
+        }
+    }
+    const char* DumpTree(void* pkg) {
+        int count = 0;
+        __try { DumpWalk(*(void**)((uint8_t*)pkg + 0x4C), 0, 0.f, 0.f, count); } __except (EXCEPTION_EXECUTE_HANDLER) { return "exception walking"; }
+        return "tree logged";
+    }
+    // ---- the main menu: the other players' names stacked above our profile box, each in a copy of it ----
+    constexpr uint32_t kProfileBox = 0xFB80CDAC, kProfileText = 0xEB406FEC;
+    constexpr float kStackStep = 40.f;    // one box up: its panel and header are 34.5 high
+    std::vector<std::string> g_fakePeers; // dev: pretend players for screenshots
+    struct NameStack {
+        void* pkg = nullptr; void* box = nullptr;
+        void* copy[NativeUtil::kMaxOtherNames] = {}; void* text[NativeUtil::kMaxOtherNames] = {};
+        std::string shown[NativeUtil::kMaxOtherNames]; bool on[NativeUtil::kMaxOtherNames] = {};
+        int made = 0; bool failed = false;
+    } g_stack;
+    // our copies are still in this package's list (it is freed and made again, often at the same address)
+    bool StackValid(void* pkg, void* box) {
+        if (pkg != g_stack.pkg || box != g_stack.box) return false;
+        void* top = FECopy::TopLevel(pkg);
+        for (int i = 0; i < g_stack.made; ++i)
+            if (!FECopy::InList(top, g_stack.copy[i]) || FECopy::Hash(g_stack.copy[i]) != 0) return false;
+        return true;
+    }
+    // one more copy of the box, moved up a step per copy, hidden until it has a name
+    bool StackGrow(void* pkg) {
+        int i = g_stack.made;
+        void* c = FECopy::CloneGroup(g_stack.box);
+        if (!c) return false;
+        int count = 0;
+        if (!FECopy::SameShape(g_stack.box, c, 0, &count)) return false;      // (left unattached: a few hundred bytes)
+        FECopy::Finish(g_stack.box, c);
+        void* t = FECopy::FindTwin(g_stack.box, c, kProfileText);
+        FECopy::MoveBy(c, 0.f, -kStackStep * (i + 1));
+        FECopy::SetVisible(c, false);
+        FECopy::AddTopLevel(pkg, c);                                           // (the package frees it)
+        if (!t || FECopy::Type(t) != 2) return false;
+        g_stack.copy[i] = c; g_stack.text[i] = t; g_stack.on[i] = false; g_stack.shown[i].clear();
+        g_stack.made = i + 1;
+        return true;
+    }
+    void StackShow(void* pkg, const std::vector<std::string>& names) {
+        void* box = FECopy::FindByHash(pkg, kProfileBox);
+        if (!box || !FECopy::Sane(box)) return;
+        if (!StackValid(pkg, box)) { g_stack = NameStack{}; g_stack.pkg = pkg; g_stack.box = box; }
+        bool boxShown = !(*(uint32_t*)(FECopy::B(box) + 0x1C) & 1);
+        while (!g_stack.failed && g_stack.made < (int)names.size())
+            if (!StackGrow(pkg)) { g_stack.failed = true; LOG("Native: the main menu's profile box could not be copied - the other players' names are not shown"); }
+        for (int i = 0; i < g_stack.made; ++i) {
+            bool want = boxShown && i < (int)names.size();
+            if (want && g_stack.shown[i] != names[i]) { FECopy::PrintfString(g_stack.text[i], names[i].c_str()); g_stack.shown[i] = names[i]; }
+            if (want != g_stack.on[i]) { FECopy::SetVisible(g_stack.copy[i], want); g_stack.on[i] = want; }
+        }
+    }
+    bool StackGuarded(void* pkg, const std::vector<std::string>& names) {
+        __try { StackShow(pkg, names); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
 
     void ProfileTick() {
         static DWORD last = 0;
@@ -956,20 +1024,21 @@ namespace {
         if (now - last < 250) return;
         last = now;
         void* fe = FE();
-        if (!fe || !IsPackagePushed(fe, kMainMenuFng)) { g_profileShown.clear(); return; }
-        uint8_t* db = Db();
-        const char* me = db ? *(const char**)(db + 0x10) : nullptr;   // UserProfile*: the name comes first
-        if (!me) return;
+        if (!fe || !IsPackagePushed(fe, kMainMenuFng)) return;
+        void* pkg = FindPackage(fe, kMainMenuFng);
+        if (!pkg || g_stack.failed && pkg == g_stack.pkg) return;
+        std::vector<std::string> raw;
         bool connected = Together::Connected();
-        std::string peer = connected ? Net::Stats().peerName : std::string();
-        if (!g_fakePeer.empty()) { connected = true; peer = g_fakePeer; }
-        std::string label = NativeUtil::ProfileBoxText(me, peer, connected);
-        static DWORD written = 0;
-        if (label == me && g_profileShown.empty()) return;            // the game's text is right
-        if (label == g_profileShown && now - written < 2000) return;  // (now and then again: the menu may redo it)
-        written = now;
-        ((FEPrintf_t)kFEPrintf)(kMainMenuFng, PROFILE_NAME, "%s", label.c_str());
-        g_profileShown = label == me ? std::string() : label;
+        if (connected) {
+            raw.push_back(Net::Stats().peerName);
+            for (int s = 0; s < MAX_PLAYERS; ++s)
+                if (s != Net::SelfSlot() && s != Net::PrimarySlot() && Net::ExtraConnected(s)) raw.push_back(Net::ExtraName(s));
+        }
+        if (!g_fakePeers.empty()) { connected = true; raw = g_fakePeers; }
+        if (!StackGuarded(pkg, NativeUtil::OtherMenuNames(raw, connected))) {
+            g_stack.failed = true;
+            LOG("Native: exception in the main menu's name stack - turned off for this menu");
+        }
     }
 
     // The game's own widgets can call FEngBeginTextInput (0x5865E0) on our screen (a mouse click
@@ -1251,7 +1320,24 @@ std::string NativeUI::DebugCommand(const std::string& a) {
         WidgetAct(w, nullptr, PkgName(g_screen), BUTTON_PRESSED);
         return "row activated";
     }
-    if (a.rfind("peer", 0) == 0) { g_fakePeer = a.size() > 5 ? a.substr(5) : std::string(); return g_fakePeer.empty() ? "pretend friend gone" : "pretend friend set"; }
+    if (a.rfind("tree", 0) == 0) {          // dev: log a package's object tree (default the main menu)
+        void* fe = FE(); if (!fe) return "no FE";
+        std::string name = a.size() > 5 ? a.substr(5) : std::string(kMainMenuFng);
+        void* pkg = ((void*(__thiscall*)(void*, const char*))0x516AF0)(fe, name.c_str());   // cFEng::FindPackage
+        if (!pkg) return "package not loaded";
+        return DumpTree(pkg);
+    }
+    if (a.rfind("peers", 0) == 0) {       // "peers A,B,C" (up to 7) | "peers": pretend players in the main menu
+        g_fakePeers.clear();
+        std::string l = a.size() > 6 ? a.substr(6) : std::string();
+        for (size_t p = 0; !l.empty(); ) {
+            size_t c = l.find(',', p);
+            g_fakePeers.push_back(l.substr(p, c == std::string::npos ? std::string::npos : c - p));
+            if (c == std::string::npos) break;
+            p = c + 1;
+        }
+        return g_fakePeers.empty() ? "pretend players gone" : "pretend players set";
+    }
     if (a == "state") {
         char b[200];
         sprintf_s(b, "category %d, screen %p, editing %d, capturing %d, soft %d, scroll %d/%d of %d, %s %s, auto %d",
