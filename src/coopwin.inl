@@ -639,7 +639,7 @@ static void SharedLossTickImpl(bool connected, const Net::Snapshot& peer) {
     if (g_sp.pendingBustUntil || LocalBustedThisRun()) lost = false;
     // lap knockout: one of us out still leaves the other in the race (their win counts for both) - knocking
     // us out too put both cars on the game's autopilot
-    if (lost && RaceTypeOfCurrent() == 3) {
+    if (lost && RaceTypeOfCurrent() == CoopRace::kTypeKnockout) {
         static uint32_t saidEv = 0, saidGen = 0;
         if (saidEv != ev || saidGen != g_runGen) { saidEv = ev; saidGen = g_runGen; LOG("Race: the other player is out of the knockout - we race on"); }
         lost = false;

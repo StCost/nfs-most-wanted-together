@@ -260,7 +260,7 @@ namespace CoopRace {
     // a knocked-out partner's place is not a finish (marked at 100% it ranked ahead of us, a lost screen
     // for our win)
     inline bool PeerFinishMarksRacer(int raceType, uint8_t peerFinished) {
-        return peerFinished && (raceType != 3 || peerFinished == 1);
+        return peerFinished && (raceType != kTypeKnockout || peerFinished == 1);
     }
     // their "out" counts only from a live report: received within the last second, their game in the world
     // and not loading the event (again): a report left from before a disconnect, a restart, a new event or a
