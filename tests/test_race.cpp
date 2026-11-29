@@ -607,6 +607,10 @@ TEST(race_shared_loss) {
     CHECK(!PeerReportedLoss(false, true, true, 2, 3));        // another event (they quit / left)
     CHECK(!PeerReportedLoss(true, false, true, 2, 3));        // a leftover of a run we didn't race together
     CHECK(!PeerReportedLoss(true, true, false, 2, 3));
+    CHECK(PeerFinishMarksRacer(0, 2));                        // a circuit: their place is a finish
+    CHECK(PeerFinishMarksRacer(3, 1));                        // knockout won
+    CHECK(!PeerFinishMarksRacer(3, 4));                       // knocked out: no finish here
+    CHECK(!PeerFinishMarksRacer(0, 0));
     CHECK(PeerLossReportLive(true, 50, 6, 3));
     CHECK(!PeerLossReportLive(false, 50, 6, 3));              // no report
     CHECK(!PeerLossReportLive(true, 1500, 6, 3));             // gone quiet (a disconnect)

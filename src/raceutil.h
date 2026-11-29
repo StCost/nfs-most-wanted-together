@@ -256,6 +256,12 @@ namespace CoopRace {
         if (!sameEvent || !racedTogether || !peerInRace || peerFinished == 1) return false;
         return peerFinished >= 2 || peerStage == 3;
     }
+    // their racer here is marked finished from their report - in a lap knockout (race type 3) only a win:
+    // a knocked-out partner's place is not a finish (marked at 100% it ranked ahead of us, a lost screen
+    // for our win)
+    inline bool PeerFinishMarksRacer(int raceType, uint8_t peerFinished) {
+        return peerFinished && (raceType != 3 || peerFinished == 1);
+    }
     // their "out" counts only from a live report: received within the last second, their game in the world
     // and not loading the event (again): a report left from before a disconnect, a restart, a new event or a
     // partner who quit through the pause menu never makes us lose

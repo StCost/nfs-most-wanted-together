@@ -150,15 +150,16 @@ namespace {
     }
 
     void MsApplyInbox() {
-        g_msIn.DropOld(GetTickCount());
-        if (g_msIn.items.empty() || !MsFreeRoam()) return;               // wait for free roam (not a race / cutscene)
         // A shared pursuit ends a moment apart in the two games. Wait until ours is over (plus a
         // little), so a milestone we earned in it counts as ours first and gets no "they completed" notice.
+        // Held messages don't expire however long the pursuit runs.
         static DWORD noPursuitSince = 0;
         DWORD now = GetTickCount();
-        if (g_sp.lastStatus >= 0) { noPursuitSince = 0; return; }
-        if (!noPursuitSince) noPursuitSince = now;
-        if (now - noPursuitSince < 1500) return;
+        if (g_sp.lastStatus >= 0) noPursuitSince = 0;
+        else if (!noPursuitSince) noPursuitSince = now;
+        if (!noPursuitSince || now - noPursuitSince < 1500) { for (auto& it : g_msIn.items) it.at = now; return; }
+        g_msIn.DropOld(now);
+        if (g_msIn.items.empty() || !MsFreeRoam()) return;               // wait for free roam (not a race / cutscene)
         uint8_t ourBin = MsOurBin();
         while (!g_msIn.items.empty()) {
             if (now - g_msIn.items[0].at < 1000) return;              // debounce: our own may still come in

@@ -1379,7 +1379,9 @@ static void RepairNewCops() {
         while (k < nSeen && seen[k] != c) ++k;
         bool known = k < nSeen;
         bool woke = known && p && Dist(p, seenPos[k]) < 30.f;   // asleep in place, active again
-        if (n < 48) { now[n] = c; if (p) memcpy(nowPos[n], p, 12); else if (known) memcpy(nowPos[n], seenPos[k], 12); ++n; }
+        // the place it went to sleep: an inactive car keeps its last active spot (the game may move it while asleep)
+        bool keepOld = known && (!p || !VehActive(c));
+        if (n < 48) { now[n] = c; if (keepOld) memcpy(nowPos[n], seenPos[k], 12); else if (p) memcpy(nowPos[n], p, 12); ++n; }
         if (!VehActive(c)) continue;
         bool wasActive = false;
         for (int j = 0; j < nActive && !wasActive; ++j) wasActive = active[j] == c;

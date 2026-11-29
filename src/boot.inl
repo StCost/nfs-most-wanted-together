@@ -670,9 +670,12 @@ namespace {
             uint32_t script = warn ? HudOrange : HudGreen;
             const IconDef& ic = kIcons[icon >= 0 && icon < (int)(sizeof(kIcons) / sizeof(kIcons[0])) ? icon : 0];
             uint32_t tex = ic.tex ? ((uint32_t(__cdecl*)(const char*))0x460BF0)(ic.tex) : 0;
+            // GetTextureInfo(hash, no default, loaded only) 0x503400: the speed trap icon sits in a race HUD pack
+            if (tex && !((void*(__cdecl*)(uint32_t, int, int))0x503400)(tex, 0, 0)) tex = 0;
+            uint32_t iconScript = tex ? ic.script : 0;
             bool ok = VCall<bool(__thiscall*)(void*, const char*, int, uint32_t, uint32_t, uint32_t, int)>(gm, 1)
-                (gm, g_hudText, 0, script, tex, ic.script, NoticePriority);
-            if (ok) { g_hudHoldScript = script; g_hudHoldIconScript = ic.script; }
+                (gm, g_hudText, 0, script, tex, iconScript, NoticePriority);
+            if (ok) { g_hudHoldScript = script; g_hudHoldIconScript = iconScript; }
             return ok ? 1 : 0;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
     }
@@ -684,7 +687,7 @@ namespace {
                 uint32_t want = k ? g_hudHoldIconScript : g_hudHoldScript;
                 uint8_t* obj = gm && want ? *(uint8_t**)(gm + (k ? 0x10 : 8)) : nullptr;
                 uint8_t* scr = obj ? *(uint8_t**)(obj + 0x54) : nullptr;
-                if (!scr || *(uint32_t*)(scr + 0x30) != want) continue;
+                if (!scr || *(uint32_t*)(scr + 0x30) != want) { if (!k) break; continue; }   // text replaced: the icon (shared with the game's) isn't ours either
                 uint32_t len = *(uint32_t*)(scr + 0x0C), hold = len / 2;
                 if (*(uint32_t*)(scr + 0x10) > hold) *(uint32_t*)(scr + 0x10) = hold;
             }

@@ -194,7 +194,7 @@ namespace {
 
     void RemoveMirror(Mirror& m);   // below
     int  HandToTrafficAI(void* iv); // below
-    void Retire(void* iv, bool ai); // below
+    void Retire(void* iv, bool ai, bool noColl = false); // below
     void NoteHanded(void* iv);       // below
     void OnTrafficPacket(const TrafficEntry* e, int count, double sendMs) {
         double now = Net::LocalClockMs();
@@ -706,7 +706,8 @@ namespace {
     void* g_collPending[16] = {};
     int g_collPendingNext = 0;
     void RestoreCollisions(void* iv) { if (IsVehicle(iv)) SetCollisions(iv, true); }
-    void Retire(void* iv, bool ai, bool noColl = false) {
+    void RestoreLater(void* iv) { g_collPending[g_collPendingNext] = iv; g_collPendingNext = (g_collPendingNext + 1) % 16; }
+    void Retire(void* iv, bool ai, bool noColl) {
         if (!iv || IsRetired(iv)) return;
         for (auto& r : g_retired) if (!r.iv) { r.iv = iv; r.ai = ai; r.noColl = noColl; return; }
         if (noColl) RestoreCollisions(iv);
@@ -722,15 +723,15 @@ namespace {
         Mem::Read(0x92CD24, inWorld);                  // cars in the world (budget.inl CarCountAddr)
         bool tight = inWorld >= CopyCarLimit() - 3;
         for (auto& p : g_collPending)
-            if (p && ListContains(-1, p) && !IsRetired(p) && !IsMirrorCar(p)) { RestoreCollisions(p); p = nullptr; }
+            if (p && ListContains(-1, p) && !IsRetired(p) && !IsMirrorCar(p) && !IsKeptCar(p) && p != g_ghost) { RestoreCollisions(p); p = nullptr; }
         for (auto& r : g_retired) {
             if (!r.iv) continue;
             if (WasRemovedByGame(r.iv) || !IsKeptCar(r.iv) || !ListContains(-1, r.iv)) {
-                if (r.noColl) { g_collPending[g_collPendingNext] = r.iv; g_collPendingNext = (g_collPendingNext + 1) % 16; }
+                if (r.noColl) RestoreLater(r.iv);
                 r.iv = nullptr; continue;
             }
             void* rb = RigidBodyOf(r.iv);
-            if (!rb) { r.iv = nullptr; continue; }
+            if (!rb) { if (r.noColl) RestoreLater(r.iv); r.iv = nullptr; continue; }
             float d = Dist(RB_GetVec(rb, RB_GetPosition), cam.pos);
             float on = OnScreenS(r.iv), off = OffScreenS(r.iv);
             bool go = r.ai ? (d >= NetUtil::HANDOVER_GONE_M || (on <= 0.f && off >= 3.f && d >= 120.f))
@@ -761,7 +762,7 @@ namespace {
         }
         return n;
     }
-    void ForgetRetired() { for (auto& r : g_retired) r.iv = nullptr; for (auto& h : g_handed) h.iv = nullptr; for (auto& p : g_collPending) p = nullptr; }   // the world is gone
+    void ForgetRetired() { for (auto& r : g_retired) { if (r.iv && r.noColl) RestoreLater(r.iv); r.iv = nullptr; } for (auto& h : g_handed) h.iv = nullptr; }   // the world is gone
 
     int g_handoverLogs = 0;   // per-car handover lines logged since the last switch (only the first few)
     int g_hoWaiting = 0;      // host cars waiting for a spot out of view (last MaintainMirrors)
@@ -993,7 +994,7 @@ static void NoteMirrorWreck(Mirror& m) {
     if (!m.n) return;
     const TrafficEntry& e = m.s[m.n - 1].e;
     if ((e.flags & 1) && (e.flags & TE_WRECKED)) { if (!m.wasWreck) { m.wasWreck = true; memcpy(m.wreckPos, e.pos, 12); } }
-    else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) m.wasWreck = false;
+    else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) { m.wasWreck = false; m.wreckSent = false; m.hitByUsAt = 0; }
 }
 
 // ---- smooth handover (client, free roam) ----------------------------------------------------------

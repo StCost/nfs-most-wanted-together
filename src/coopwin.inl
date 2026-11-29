@@ -705,7 +705,7 @@ static void CoopWinTickImpl(bool connected, const Net::Snapshot& peer) {
     void* gri = (connected && sameEvent && peer.s.inRace) ? GhostRacerInfo() : nullptr;
     if (!gri || !g_peerRacedHere) return;
     uint8_t fin = 0;
-    if (!peer.s.finished || !Mem::Read((uintptr_t)gri + 0x21, fin) || fin) return;
+    if (!CoopRace::PeerFinishMarksRacer(RaceTypeOfCurrent(), peer.s.finished) || !Mem::Read((uintptr_t)gri + 0x21, fin) || fin) return;
     void* rs = nullptr;
     if (!Mem::Read(0x91E000, rs) || !rs) return;
     ((void(__thiscall*)(void*))0x5E97B0)(gri);                   // finished + race timer frozen
