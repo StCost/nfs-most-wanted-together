@@ -76,6 +76,7 @@ namespace th {
         HelloPacket p{};
         p.h = Hdr(PKT_HELLO, seq);
         strncpy_s(p.name, 16, name, _TRUNCATE);
+        strcpy_s(p.modVersion, MWT_VERSION);
         uint32_t id = 0x9E3779B9u;              // each game its own instance id (as the real hello)
         for (const char* c = name; *c; ++c) id = id * 31u + (uint8_t)*c;
         memcpy(p.name + 20, &id, 4);

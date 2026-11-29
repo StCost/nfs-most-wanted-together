@@ -739,7 +739,7 @@ void Game::NoticeTick() {
     VersionWarningTick(now);
     if (g_hudHoldUntil) { if ((int)(now - g_hudHoldUntil) >= 0) g_hudHoldUntil = 0; else HudHoldRaw(); }
     // the sticky notice: up again whenever the message line is free, held while it is ours
-    if (g_stickyText[0] && g_notices.empty() && g_cfg.gameNotices && GameFlowState() == 6 && !NisActive()) {
+    if (g_stickyText[0] && g_notices.empty() && (g_cfg.gameNotices || !g_verParts.empty()) && GameFlowState() == 6 && !NisActive()) {   // the version warning also with GameNotices=0
         static DWORD nextTry = 0;
         bool ours = g_hudHoldUntil && strcmp(g_hudText, g_stickyText) == 0;
         if (ours) g_hudHoldUntil = (now + 1000) | 1;

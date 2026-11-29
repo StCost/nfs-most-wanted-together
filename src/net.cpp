@@ -384,6 +384,10 @@ namespace {
         const PacketHeader* h = (const PacketHeader*)buf;
         if (h->magic != COOP_MAGIC) return;
         if (h->version != WIRE_VERSION) { VersionRefused(buf, len, from); return; }
+        if (h->type == PKT_HELLO && (len < (int)sizeof(HelloPacket) ||   // the full version too: the wire hash can collide
+            strncmp(((const HelloPacket*)buf)->modVersion, MWT_VERSION, sizeof(HelloPacket::modVersion)) != 0)) {
+            VersionRefused(buf, len, from); return;
+        }
         // after a bye, the leaving game may still send a few packets (and the bye's copies): don't
         // reconnect to it - only a fresh HELLO (the game started again) counts
         if (g_byeRecent && !(g_cfg.isHost && !SameAddr(from, g_byePeer))) {   // host: only the one who left

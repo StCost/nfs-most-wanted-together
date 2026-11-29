@@ -48,6 +48,7 @@ TEST(net_hello_name_limits) {
         NetFixture f(false);
         HelloPacket p{};
         p.h = Hdr(PKT_HELLO, 1);
+        strcpy_s(p.modVersion, MWT_VERSION);
         memset(p.name, 'A', sizeof(p.name));
         Inject(p);
         CHECK_EQ(Net::Stats().peerName.size(), 16);           // bytes 16.. carry the colour and the instance id
@@ -97,6 +98,12 @@ TEST(net_host_refuses_another_version) {
     InjectRaw(&old, 44);
     CHECK(!Net::Stats().connected);
     CHECK(strstr(Net::VersionMismatch(), "joining player an older one") != nullptr);
+    // same wire hash, other full version (a hash collision): refused too
+    HelloPacket same = MakeHello("Eve");
+    strcpy_s(same.modVersion, "9.9.8");
+    Inject(same);
+    CHECK(!Net::Stats().connected);
+    CHECK(strstr(Net::VersionMismatch(), "joining player 9.9.8") != nullptr);
     // a matching game still gets in
     Inject(MakeHello("Alice"));
     CHECK(Net::Stats().connected);
