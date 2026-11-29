@@ -698,12 +698,18 @@ namespace {
     // the traffic AI (they coast on: removed as soon as they are off screen) and traffic cars the
     // traffic manager didn't adopt (removed the way the game culls traffic: off screen for a while and
     // not close, or very far away). They stay in our vehicle cache so we hear if the game deletes one.
-    struct RetiredCar { void* iv; bool ai; };
+    struct RetiredCar { void* iv; bool ai; bool noColl; };
     RetiredCar g_retired[32] = {};
     bool IsRetired(void* iv) { for (auto& r : g_retired) if (r.iv && r.iv == iv) return true; return false; }
-    void Retire(void* iv, bool ai) {
+    // A dropped cop has its collisions off. The game reuses car objects, so they go back on before it
+    // gets the car again: before we remove it, or once a car the game removed is back in the world.
+    void* g_collPending[16] = {};
+    int g_collPendingNext = 0;
+    void RestoreCollisions(void* iv) { if (IsVehicle(iv)) SetCollisions(iv, true); }
+    void Retire(void* iv, bool ai, bool noColl = false) {
         if (!iv || IsRetired(iv)) return;
-        for (auto& r : g_retired) if (!r.iv) { r.iv = iv; r.ai = ai; return; }
+        for (auto& r : g_retired) if (!r.iv) { r.iv = iv; r.ai = ai; r.noColl = noColl; return; }
+        if (noColl) RestoreCollisions(iv);
         if (!ai) KillVehicle(iv);    // no room to track it (never seen in practice): the old behaviour
     }
     // The world near the 40-car room (MaxCars): leftovers the other player dropped kept their place on
@@ -715,9 +721,14 @@ namespace {
         int removed = 0, inWorld = 0;
         Mem::Read(0x92CD24, inWorld);                  // cars in the world (budget.inl CarCountAddr)
         bool tight = inWorld >= CopyCarLimit() - 3;
+        for (auto& p : g_collPending)
+            if (p && ListContains(-1, p) && !IsRetired(p) && !IsMirrorCar(p)) { RestoreCollisions(p); p = nullptr; }
         for (auto& r : g_retired) {
             if (!r.iv) continue;
-            if (WasRemovedByGame(r.iv) || !IsKeptCar(r.iv) || !ListContains(-1, r.iv)) { r.iv = nullptr; continue; }
+            if (WasRemovedByGame(r.iv) || !IsKeptCar(r.iv) || !ListContains(-1, r.iv)) {
+                if (r.noColl) { g_collPending[g_collPendingNext] = r.iv; g_collPendingNext = (g_collPendingNext + 1) % 16; }
+                r.iv = nullptr; continue;
+            }
             void* rb = RigidBodyOf(r.iv);
             if (!rb) { r.iv = nullptr; continue; }
             float d = Dist(RB_GetVec(rb, RB_GetPosition), cam.pos);
@@ -725,7 +736,7 @@ namespace {
             bool go = r.ai ? (d >= NetUtil::HANDOVER_GONE_M || (on <= 0.f && off >= 3.f && d >= 120.f))
                            : NetUtil::OwnCarMayGo(on, off, d);
             if (!go && tight && d >= RETIRED_TIGHT_M && !CarShouldStay(r.iv)) go = true;
-            if (go) { KillVehicle(r.iv); r.iv = nullptr; ++removed; }
+            if (go) { if (r.noColl) RestoreCollisions(r.iv); KillVehicle(r.iv); r.iv = nullptr; ++removed; }
         }
         return removed;
     }
@@ -750,7 +761,7 @@ namespace {
         }
         return n;
     }
-    void ForgetRetired() { for (auto& r : g_retired) r.iv = nullptr; for (auto& h : g_handed) h.iv = nullptr; }   // the world is gone
+    void ForgetRetired() { for (auto& r : g_retired) r.iv = nullptr; for (auto& h : g_handed) h.iv = nullptr; for (auto& p : g_collPending) p = nullptr; }   // the world is gone
 
     int g_handoverLogs = 0;   // per-car handover lines logged since the last switch (only the first few)
     int g_hoWaiting = 0;      // host cars waiting for a spot out of view (last MaintainMirrors)
@@ -1008,7 +1019,7 @@ static void LetGoOfMirror(Mirror& m, bool keepUnseen, int& handed, int& managed,
                 (unsigned)m.id, VehName(iv), sp * 3.6f, d, keepUnseen ? "they left" : "on screen");
         }
     }
-    if (r == HAND_FAILED) { Retire(iv, false); ++coasting; }
+    if (r == HAND_FAILED) { Retire(iv, false, cop); ++coasting; }
     else {
         ++handed;
         if (r == HAND_AI_MANAGED) { ++managed; NoteHanded(iv); } else Retire(iv, true);

@@ -356,7 +356,7 @@ namespace {
     constexpr uintptr_t BoardSetTimeUntilBustedFn = 0x595A40;
     void __fastcall hk_BoardSetTimeUntilBusted(void* self, void*, float v, bool flag) {
         if (g_sp.boardHoldEvade && !flag && v <= -1.f) v = -0.999f;
-        if (!flag) v = SharedPursuit::MeterWithPeerBust(v, g_sp.peerBust);
+        if (!flag && v > -1.f && g_sp.lastStatus != PS_COOLDOWN) v = SharedPursuit::MeterWithPeerBust(v, g_sp.peerBust);   // never in the cooldown meter
         ((void(__thiscall*)(void*, float, bool))BoardSetTimeUntilBustedFn)(self, v, flag);
     }
     bool PatchBoardHidden() {
@@ -1046,7 +1046,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         g_sp.lastStatus = status;
     }
     // ---- 4. busted: count our own busts (the other game busts its player too if it shares this pursuit) ----
-    if (!(g_sp.flags & PURSUIT_ACTIVE)) ForgetPeerCopsSawUs();   // a new pursuit: their cops have to find us again
+    if (!(g_sp.flags & PURSUIT_ACTIVE)) { ForgetPeerCopsSawUs(); g_sp.peerBust = 0.f; g_sp.peerPinned = false; }   // a new pursuit: their cops have to find us again
     if (!pursuit || !busted) g_sp.lastBustedPursuit = nullptr;   // the next pursuit may get the same address
     if (pursuit && busted && pursuit != g_sp.lastBustedPursuit) {
         g_sp.lastBustedPursuit = pursuit;

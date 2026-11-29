@@ -2153,7 +2153,8 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
     // --- collisions: off at start / teleport / hitch / jump; on once the enlarged boxes no longer overlap ---
     DWORD nowTick = GetTickCount();
     {
-        static float jp[3], jv[3]; static double jt = 0; static DWORD jumpAt = 0;
+        static float jp[3], jv[3]; static double jt = 0; static DWORD jumpAt = 0; static void* jRb = nullptr;
+        if (rb != jRb) { jRb = rb; jt = 0; jumpAt = 0; }   // a new ghost car: no jump from the old one's spot
         double t0 = Net::LocalClockMs();
         if (jt > 0 && HitUtil::GhostJumped(jp, jv, (float)((t0 - jt) / 1000.0), newPos)) {
             if (g_ghostCollide && nowTick - jumpAt > 2000) LOG("Ghost: the other player's car jumped %.1f m off its path (packet gap)", Dist(jp, newPos));
