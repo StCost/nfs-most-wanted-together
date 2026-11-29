@@ -58,6 +58,7 @@ namespace {
         CarInfo     car{}; bool haveCar = false;
         CarPacket   asmP{}; uint32_t asmId = 0, asmMask = 0;
         int         pingMs = -1;
+        uint32_t    instId = 0;                 // host: the hello's game instance id (a NAT rebind keeps it)
     };
     Remote      g_rem[MAX_PLAYERS];
     int         g_selfSlot = 0;            // client: the slot the host gave us
@@ -228,6 +229,10 @@ namespace {
     bool  g_byeSent = false;
     bool  g_byeRecent = false; // the peer said bye: ignore its leftover packets for a moment
     uint32_t g_byeAt = 0;
+    uint32_t g_peerInstId = 0;      // host: the primary client's game instance id
+    // host: extras that just said bye - their packets still in flight must not make them the primary
+    struct RecentBye { sockaddr_in a{}; uint32_t at = 0; bool used = false; };
+    RecentBye g_xBye[4]; int g_xByeNext = 0;
     sockaddr_in g_byePeer{};
     constexpr uint32_t BYE_IGNORE_MS = 2000;
 
@@ -243,14 +248,15 @@ namespace {
         int r = sendto(g_sock, (const char*)data, len, 0, (const sockaddr*)&to, sizeof(to));
         if (r == len) g_stats.packetsOut++;
     }
-    // What the host sends only to its primary client: about that client's own cars (its cops, our hits on
-    // its car) and the traffic picked around it (the extra clients get theirs from SendTrafficTo).
+    // What the host sends to its extra clients too: our car, presence and the world (weather, breakers).
+    // Events, races, pursuits, milestones and hits stay between the host and its primary client (the
+    // extras get their traffic from SendTrafficTo and don't follow the host into events).
     bool PrimaryOnly(const void* data, int len) {
         if (len < (int)sizeof(PacketHeader)) return true;
         switch (((const PacketHeader*)data)->type) {
-        case PKT_TRAFFIC: case PKT_TRAILER: case PKT_CARHIT: case PKT_CARHOLD: case PKT_HIT: return true;
-        case PKT_ROADBLOCK: return len >= (int)sizeof(RoadblockPacket) && ((const RoadblockPacket*)data)->alive == Net::RB_MSG_DODGED;
-        default: return false;
+        case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
+        case PKT_WEATHER: case PKT_BREAKER: return false;
+        default: return true;
         }
     }
     // to the partner; the host sends what is for everyone to its extra clients too
@@ -269,7 +275,7 @@ namespace {
         if (slot != 1 && g_havePeer && g_stats.connected) SendTo(g_peer, copy, len);
         for (int k = 2; k < MAX_PLAYERS; ++k) if (k != slot && g_rem[k].used) SendTo(g_rem[k].addr, copy, len);
     }
-    bool Relayed(uint8_t type) { return type == PKT_HELLO || type == PKT_STATE || type == PKT_CAR || type == PKT_CARPART || type == PKT_BYE; }
+    bool Relayed(uint8_t type) { return type == PKT_HELLO || type == PKT_STATE || type == PKT_PING || type == PKT_CAR || type == PKT_CARPART || type == PKT_BYE; }
     void RelayBye(int slot) {
         PacketHeader bye{};
         bye.magic = COOP_MAGIC; bye.version = COOP_VERSION; bye.type = PKT_BYE; bye.seq = 0; bye.timeMs = NowMs32();
@@ -342,6 +348,13 @@ namespace {
         }
 
         if (g_selfBlocked && from.sin_addr.s_addr == g_selfAddr.sin_addr.s_addr && from.sin_port == g_selfAddr.sin_port) return;
+        if (g_cfg.isHost && h->type == PKT_HELLO)       // a fresh hello: that game is back
+            for (auto& b : g_xBye) { if (b.used && SameAddr(b.a, from)) b.used = false; }
+        else if (g_cfg.isHost)
+            for (auto& b : g_xBye) if (b.used) {
+                if (Tick32() - b.at >= BYE_IGNORE_MS) b.used = false;
+                else if (SameAddr(b.a, from)) return;
+            }
         if (h->type == PKT_HELLO && len >= (int)sizeof(HelloPacket)) {
             uint32_t id = 0; memcpy(&id, ((const HelloPacket*)buf)->name + 20, 4);
             if (id && id == InstanceId()) {
@@ -356,6 +369,18 @@ namespace {
             // NAT rebind). More clients get the free slots 2..7 (MaxPlayers); when the primary one is gone,
             // the next client that talks takes its place.
             bool same = g_havePeer && SameAddr(g_peer, from);
+            if (!same && h->type == PKT_HELLO && len >= (int)sizeof(HelloPacket)) {
+                uint32_t id = 0; memcpy(&id, ((const HelloPacket*)buf)->name + 20, 4);
+                if (id && g_havePeer && id == g_peerInstId) {
+                    LOG("Host: the first client moved to %s (same game)", AddrToStr(from).c_str());
+                    g_peer = from; same = true;
+                } else if (id) {
+                    for (int k = 2; k < MAX_PLAYERS; ++k) if (g_rem[k].used && g_rem[k].instId == id && !SameAddr(g_rem[k].addr, from)) {
+                        LOG("Host: player %d moved to %s (same game)", k, AddrToStr(from).c_str());
+                        g_rem[k].addr = from;
+                    }
+                }
+            }
             bool stale = g_havePeer && (Tick32() - g_stats.lastRecvTick > TIMEOUT_MS);
             int ex = same ? -1 : ExtraByAddr(from);
             bool primaryFree = !g_havePeer || stale || (!g_stats.connected && (h->type == PKT_HELLO || ex >= 0));
@@ -427,6 +452,7 @@ namespace {
             uint32_t color = (uint8_t)p->name[19] == 0xC0
                 ? 0xFF000000u | ((uint32_t)(uint8_t)p->name[16] << 16) | ((uint32_t)(uint8_t)p->name[17] << 8) | (uint8_t)p->name[18] : 0;
             if (color != g_stats.peerColor) { g_stats.peerColor = color; LOG("Peer colour: %06X%s", color & 0xFFFFFF, color ? "" : " (game colour)"); }
+            if (g_cfg.isHost) memcpy(&g_peerInstId, p->name + 20, 4);
             if (g_stats.peerName != name) {
                 g_stats.peerName = name;
                 LOG("Peer name: %s", name);
@@ -735,6 +761,7 @@ namespace {
             const HelloPacket* p = (const HelloPacket*)buf;
             char name[17]; memcpy(name, p->name, 16); name[16] = 0;
             if (r.name != name) { r.name = name; LOG("Net: player %d is %s", k, name); }
+            memcpy(&r.instId, p->name + 20, 4);
             if (g_cfg.isHost) SendHelloTo(r.addr, k);
             break;
         }
@@ -799,6 +826,7 @@ namespace {
         }
         case PKT_BYE:
             LOG("Net: player %d (%s) left", k, r.name.c_str());
+            if (g_cfg.isHost) { RecentBye& b = g_xBye[g_xByeNext++ % 4]; b.a = from; b.at = Tick32(); b.used = true; }
             r = Remote{};
             break;
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
@@ -1003,7 +1031,7 @@ void Net::Tick() {
     }
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         Remote& r = g_rem[k];
-        if (!r.used || now - r.lastRecvTick <= TIMEOUT_MS) continue;
+        if (!r.used || now - r.lastRecvTick <= (g_cfg.isHost ? TIMEOUT_MS : 4 * TIMEOUT_MS)) continue;
         LOG("Net: player %d (%s) timed out", k, r.name.c_str());
         if (g_cfg.isHost && k >= 2) RelayBye(k);
         r = Remote{};

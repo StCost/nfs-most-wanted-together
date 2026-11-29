@@ -1492,13 +1492,6 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     if (g_cfg.trafficNoSpawnNearPlayers) NoSpawnStatusTick(now);
     void* me = LocalVehicle();
     void* myRb = RigidBodyOf(me);
-    {   // their pause menu sends "no car" for a while: keep everything as it is (like the other player's car)
-        static double noCarSince = 0;
-        if (peer.valid && !peer.s.hasCar && peer.s.gameFlowState == 6 && connected && myRb && Game::GameFlowState() == 6) {
-            if (!noCarSince) noCarSince = now;
-            if (now - noCarSince < 120000) return;
-        } else noCarSince = 0;
-    }
     // host, 3+ players: each of the other clients gets the host's cars around itself (20 Hz, within
     // 450 m of us - farther away its own game drives its own traffic, as the partner's does)
     if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb && Game::CurrentEventHash() == 0) {
@@ -1522,6 +1515,13 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
                 Net::SendTrailersTo(k, trl, nt, simT);
             }
         }
+    }
+    {   // their pause menu sends "no car" for a while: keep everything as it is (like the other player's car)
+        static double noCarSince = 0;
+        if (peer.valid && !peer.s.hasCar && peer.s.gameFlowState == 6 && connected && myRb && Game::GameFlowState() == 6) {
+            if (!noCarSince) noCarSince = now;
+            if (now - noCarSince < 120000) return;
+        } else noCarSince = 0;
     }
     if (Game::GameFlowState() != 6 || !myRb || !connected || !peer.valid || !peer.s.hasCar) {
         // not in a shared world: clean up and hand traffic back to the game

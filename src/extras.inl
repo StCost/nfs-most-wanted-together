@@ -35,7 +35,7 @@ static void ReleaseExtra(int k, const char* why, bool kill = true) {
 
 static void ExtrasTickImpl() {
     bool world = Game::GameFlowState() == 6 && LocalVehicle();
-    if (!world) { for (int k = 0; k < MAX_PLAYERS; ++k) if (g_xg[k].iv) ReleaseExtra(k, "not in the world", false); return; }
+    if (!world) { for (int k = 0; k < MAX_PLAYERS; ++k) if (g_xg[k].iv) ReleaseExtra(k, "not in the world"); return; }
     bool hide = Game::CurrentEventHash() != 0 || NisActive();
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         ExtraGhost& g = g_xg[k];
@@ -96,10 +96,19 @@ static void ExtrasTickImpl() {
     }
 }
 
+static void KillExtraGuarded(void* iv) {
+    __try { if (Game::GameFlowState() == 6 && IsVehicle(iv)) KillVehicle(iv); else ForgetCar(iv); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 static void ExtrasTick() {
     __try { ExtrasTickImpl(); }
     __except (EXCEPTION_EXECUTE_HANDLER) {
-        LOG("Players: exception - letting go of the other cars");
-        for (auto& g : g_xg) { g.iv = nullptr; g.key = g.hash = 0; g.nextTry = GetTickCount() + 3000; }
+        LOG("Players: exception - removing the other cars");
+        for (auto& g : g_xg) {
+            void* iv = g.iv;
+            g.iv = nullptr; g.key = g.hash = 0; g.nextTry = GetTickCount() + 3000;
+            if (iv) KillExtraGuarded(iv);
+        }
     }
 }

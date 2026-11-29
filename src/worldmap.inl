@@ -82,7 +82,11 @@ namespace {
         void* mySim = IsVehicle(me) ? VCall<void* (__thiscall*)(void*)>(me, 1)(me) : nullptr;
         void* other = g_ghost;
         if (!IsVehicle(other)) other = g_debugFriend;
-        if (!IsVehicle(other)) { void** b = nullptr; other = ListSize(7, &b) > 0 ? ListGet(7, 0) : nullptr; }
+        if (!IsVehicle(other)) {
+            other = nullptr;
+            void** b = nullptr; int r = ListSize(7, &b);
+            for (int i = 0; i < r && !other; ++i) if (void* v = ListGet(7, i)) if (!IsExtraGhost(v)) other = v;
+        }
         void* otherSim = IsVehicle(other) ? VCall<void* (__thiscall*)(void*)>(other, 1)(other) : nullptr;
         void* myObj = FindMapObject(map, "PLAYERCARINDICATOR");
         void* otherObj = g_usedSpare ? FindMapObject(map, g_usedSpare) : nullptr;
@@ -128,6 +132,7 @@ namespace {
             if (IsVehicle(g_debugFriend) && g_debugFriend != g_ghost) cands[n++] = g_debugFriend;
             { void** b = nullptr; int r = ListSize(7 /*REMOTE*/, &b); for (int i = 0; i < r && n < 8; ++i) if (void* v = ListGet(7, i)) if (v != g_ghost && v != g_debugFriend && !IsExtraGhost(v)) cands[n++] = v; }
             int used = 0;
+            g_usedSpare = nullptr;              // (a partner icon of an earlier map: not this one's)
             if (!n) LOG("World map: the other player's car isn't here - no icon");
             for (int i = 0; i < n && used < 1; ++i) {
                 void* iv = cands[i];

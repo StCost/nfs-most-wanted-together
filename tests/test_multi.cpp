@@ -218,3 +218,49 @@ TEST(multi_sample_extra_interpolates) {
     CHECK(out.pos[0] > 4.0f && out.pos[0] < 8.0f);
     CHECK(!Net::SampleExtra(4, 100.0, out, nullptr));
 }
+
+TEST(multi_host_keeps_events_to_partner) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    g_to.clear();
+    Net::SendEvent(0x1234u, "e");
+    CHECK(CountTo(PEER_IP, PKT_EVENT) >= 1);
+    CHECK_EQ(CountTo(IP3, PKT_EVENT), 0);      // the extras don't follow the host into events
+}
+
+TEST(multi_host_rebind_same_game) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    Inject(MakeHello("A"), IP4);              // A's game from a new address: no new slot
+    CHECK_EQ(Net::PlayerCount(), 3);
+    CHECK_EQ(Net::Test_GetState().peerIp, IP4);
+    Inject(MakeHello("B"), IP5);              // the same for an extra
+    CHECK_EQ(Net::PlayerCount(), 3);
+    CHECK(Net::ExtraConnected(2));
+}
+
+TEST(multi_leaving_extra_not_promoted) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    Inject(Hdr(PKT_BYE, 9));                  // A leaves
+    Inject(Hdr(PKT_BYE, 9), IP3);             // and B
+    f.Advance(100);
+    Inject(MakeState(30, 3.0f, 1, 0), IP3);   // B's last state in flight
+    CHECK(!Net::Stats().connected);
+}
+
+TEST(multi_client_keeps_relayed_player_through_pings) {
+    Multi f(false);
+    Inject(MakeHello("Host"));
+    HelloPacket a = MakeHello("A", 2); a.h.from = 2; Inject(a);
+    for (int i = 0; i < 40; ++i) {
+        f.Advance(1000);
+        PingPacket p{}; p.h = Hdr(PKT_PING, 0, 0, 2); Inject(p);
+        PingPacket hp{}; hp.h = Hdr(PKT_PING, 0); Inject(hp);
+        Net::Tick();
+    }
+    CHECK(Net::ExtraConnected(2));
+}

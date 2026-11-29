@@ -75,7 +75,10 @@ namespace th {
     inline HelloPacket MakeHello(const char* name, uint32_t seq = 1) {
         HelloPacket p{};
         p.h = Hdr(PKT_HELLO, seq);
-        strncpy_s(p.name, name, _TRUNCATE);
+        strncpy_s(p.name, 16, name, _TRUNCATE);
+        uint32_t id = 0x9E3779B9u;              // each game its own instance id (as the real hello)
+        for (const char* c = name; *c; ++c) id = id * 31u + (uint8_t)*c;
+        memcpy(p.name + 20, &id, 4);
         return p;
     }
     // a car at x metres moving along +x at vx m/s, sender simulation clock simTime (s)
