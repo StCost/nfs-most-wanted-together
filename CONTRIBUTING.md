@@ -17,6 +17,12 @@ Thanks for helping! This is a reverse-engineering-heavy project, so a few rules 
   in the pull request: what you did on each PC and the relevant `scripts\MWTogether.log` lines.
 - **Protocol changes:** bump `COOP_VERSION` in `src/net.h` whenever a packet layout changes. Add new
   packet types at the end, with a length check in the receiver.
+- **One version only, no backward compatibility.** Players connect only when their full mod version
+  (`MWT_VERSION`, e.g. `1.10.3`) is the same. Every packet header carries `WIRE_VERSION`, made from the mod
+  version and `COOP_VERSION`, so every release changes it on its own. The host and the client both refuse
+  any other version and keep a warning on screen naming both versions until the other game quits.
+  Never add code paths for older versions or protocols; everyone updates instead. Never move
+  `PacketHeader` or `HelloPacket.modVersion` (offset 44): other versions read the version from there.
 
 ## Workflow
 1. Fork or branch from `main`: `feature/<name>` or `fix/<name>`.

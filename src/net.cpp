@@ -233,7 +233,7 @@ namespace {
 
     void FillHeader(PacketHeader& h, PacketType t) {
         h.magic = COOP_MAGIC;
-        h.version = COOP_VERSION;
+        h.version = WIRE_VERSION;
         h.type = (uint8_t)t;
         h.from = g_cfg.isHost ? 0 : (uint8_t)g_selfSlot;
         h.seq = ++g_seq;
@@ -297,7 +297,7 @@ namespace {
     bool Relayed(uint8_t type) { return type == PKT_HELLO || type == PKT_STATE || type == PKT_PING || type == PKT_CAR || type == PKT_CARPART || type == PKT_BYE; }
     void RelayBye(int slot) {
         PacketHeader bye{};
-        bye.magic = COOP_MAGIC; bye.version = COOP_VERSION; bye.type = PKT_BYE; bye.seq = 0; bye.timeMs = NowMs32();
+        bye.magic = COOP_MAGIC; bye.version = WIRE_VERSION; bye.type = PKT_BYE; bye.seq = 0; bye.timeMs = NowMs32();
         for (int i = 0; i < 2; ++i) Relay(slot, (const char*)&bye, sizeof(bye));
     }
 
@@ -321,6 +321,7 @@ namespace {
         // the game's own colour (peerColor = 0).
         p.slot = (uint8_t)slot;
         p.maxPlayers = (uint8_t)(g_cfg.isHost ? g_cfg.maxPlayers : 0);
+        strncpy_s(p.modVersion, MWT_VERSION, _TRUNCATE);
         return p;
     }
     void SendHelloTo(const sockaddr_in& to, int slot) { HelloPacket p = MakeHello(slot); SendTo(to, &p, sizeof(p)); }
@@ -337,6 +338,31 @@ namespace {
         char buf[96];
         sprintf_s(buf, "%s:%u", ip, ntohs(a.sin_port));
         return buf;
+    }
+
+    // Another mod version: refused (host and client alike), and both players keep a red warning on screen
+    // while it keeps trying (our hello back tells it our version). Its version comes from its hello.
+    char g_verWarn[160] = ""; uint32_t g_verWarnAt = 0, g_verReplyAt = 0;
+    void VersionRefused(const char* buf, int len, const sockaddr_in& from) {
+        const PacketHeader* h = (const PacketHeader*)buf;
+        if (!g_cfg.isHost && g_havePeer && from.sin_addr.s_addr != g_peer.sin_addr.s_addr) return;   // not our host
+        char theirs[17] = "";
+        if (h->type == PKT_HELLO && len >= (int)sizeof(HelloPacket)) {
+            const char* v = ((const HelloPacket*)buf)->modVersion;
+            for (int i = 0; i < 16 && v[i]; ++i) { if (v[i] < 0x20 || v[i] > 0x7E) { theirs[0] = 0; break; } theirs[i] = v[i]; theirs[i + 1] = 0; }
+        } else if (h->type == PKT_HELLO) strcpy_s(theirs, "an older one");   // the builds before 1.10.3
+        if (!theirs[0] && g_verWarn[0]) { g_verWarnAt = Tick32(); return; }   // keep what its hello said
+        if (!theirs[0]) strcpy_s(theirs, "another one");
+        char w[160];
+        sprintf_s(w, "Version mismatch: you %s, %s %s. Everyone must update to the same version.",
+                  MWT_VERSION, g_cfg.isHost ? "joining player" : "host", theirs);
+        if (strcmp(w, g_verWarn)) { strcpy_s(g_verWarn, w); LOG("Net: %s (%s refused)", w, AddrToStr(from).c_str()); }
+        strcpy_s(g_err, w);
+        g_verWarnAt = Tick32();
+        if (Tick32() - g_verReplyAt >= 1000) {   // our version back to it, so it shows the warning too
+            g_verReplyAt = Tick32();
+            SendHelloTo(from, g_cfg.isHost ? 0 : g_selfSlot);
+        }
     }
 
     void Dispatch(const char* buf, int len, const sockaddr_in& from);
@@ -357,10 +383,7 @@ namespace {
         if (len < (int)sizeof(PacketHeader)) return;
         const PacketHeader* h = (const PacketHeader*)buf;
         if (h->magic != COOP_MAGIC) return;
-        if (h->version != COOP_VERSION) {
-            sprintf_s(g_err, "peer protocol v%u != ours v%u", h->version, COOP_VERSION);
-            return;
-        }
+        if (h->version != WIRE_VERSION) { VersionRefused(buf, len, from); return; }
         // after a bye, the leaving game may still send a few packets (and the bye's copies): don't
         // reconnect to it - only a fresh HELLO (the game started again) counts
         if (g_byeRecent && !(g_cfg.isHost && !SameAddr(from, g_byePeer))) {   // host: only the one who left
@@ -465,6 +488,7 @@ namespace {
             g_stats.peerAddr = AddrToStr(from);
             g_stats.connectedTick = Tick32(); g_stats.peerHearsUsTick = 0;
             LOG("Connected to peer %s", g_stats.peerAddr.c_str());
+            if (!g_cfg.isHost) g_verWarn[0] = 0;   // our host has our version now
             if (g_cfg.isHost && h->type != PKT_HELLO) SendHelloTo(g_peer, 1);   // its slot (it may have been an extra player before)
         }
         Dispatch(buf, len, from);
@@ -823,7 +847,7 @@ namespace {
         char inner[1400]; int n = len - hs;
         memcpy(inner, buf + hs, n);
         PacketHeader* ih = (PacketHeader*)inner;
-        if (ih->magic != COOP_MAGIC || ih->version != COOP_VERSION || (ih->type != PKT_TRAFFIC && ih->type != PKT_TRAILER)) return;
+        if (ih->magic != COOP_MAGIC || ih->version != WIRE_VERSION || (ih->type != PKT_TRAFFIC && ih->type != PKT_TRAILER)) return;
         ih->from = (uint8_t)by;
         if (to == 1) { if (g_havePeer && g_stats.connected) SendTo(g_peer, inner, n); }
         else if (g_rem[to].used) SendTo(g_rem[to].addr, inner, n);
@@ -1097,7 +1121,7 @@ static DWORD WINAPI KeepAliveThread(void* arg) {
         uint32_t last = g_lastTickCall;
         if (!last || !g_stats.connected || g_leaving || Tick32() - last < 1000) continue;
         PingPacket p{};
-        p.h.magic = COOP_MAGIC; p.h.version = COOP_VERSION; p.h.type = (uint16_t)PKT_PING;
+        p.h.magic = COOP_MAGIC; p.h.version = WIRE_VERSION; p.h.type = (uint16_t)PKT_PING;
         p.h.seq = 0; p.h.timeMs = NowMs32();
 #ifdef MWT_DEVTOOLS
         (void)s;
@@ -1559,6 +1583,11 @@ const Net::Snapshot& Net::Latest() { return g_latest; }
 const Net::Snapshot& Net::Previous() { return g_prev; }
 const NetStats& Net::Stats() { return g_stats; }
 const char* Net::LastError() { return g_err; }
+// the warning stays while the other version keeps trying (its game still runs), and goes when it quits
+const char* Net::VersionMismatch() {
+    if (g_verWarn[0] && Tick32() - g_verWarnAt > TIMEOUT_MS) { LOG("Net: the other version stopped trying - warning off"); g_verWarn[0] = 0; }
+    return g_verWarn;
+}
 
 bool Net::PeerSaidBye() { return g_peerSaidBye; }
 
@@ -1573,7 +1602,7 @@ bool Net::Restart() {
     ResetPeerSessionState();
     g_stats = NetStats{};
     g_latest = Net::Snapshot{}; g_prev = Net::Snapshot{};
-    g_err[0] = 0;
+    g_err[0] = 0; g_verWarn[0] = 0;
     g_peerCar = CarInfo{}; g_havePeerCar = false;
     g_ringHead = g_ringCount = 0;
     g_lastCarSend = 0;
@@ -1601,7 +1630,7 @@ void Net::Test_Reset() {
     ResetPeerSessionState();
     g_stats = NetStats{};
     g_latest = Net::Snapshot{}; g_prev = Net::Snapshot{};
-    g_err[0] = 0;
+    g_err[0] = 0; g_verWarn[0] = 0; g_verWarnAt = g_verReplyAt = 0;
     g_localCar = CarInfo{}; g_peerCar = CarInfo{};
     g_ringHead = g_ringCount = 0;
     g_peerCarFile[0] = 0;

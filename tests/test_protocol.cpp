@@ -8,7 +8,7 @@ static_assert(sizeof(PacketHeader) == 16, "PacketHeader layout changed");
 static_assert(offsetof(PacketHeader, magic) == 0 && offsetof(PacketHeader, version) == 4 &&
               offsetof(PacketHeader, type) == 6 && offsetof(PacketHeader, from) == 7 && offsetof(PacketHeader, seq) == 8 &&
               offsetof(PacketHeader, timeMs) == 12, "PacketHeader layout changed");
-static_assert(sizeof(HelloPacket) == 44, "HelloPacket layout changed");
+static_assert(sizeof(HelloPacket) == 60 && offsetof(HelloPacket, modVersion) == 44, "HelloPacket layout changed");
 static_assert(sizeof(PingPacket) == 20, "PingPacket layout changed");
 static_assert(sizeof(CarState) == 128, "CarState layout changed");
 static_assert(offsetof(CarState, pos) == 8 && offsetof(CarState, rot) == 20 && offsetof(CarState, linVel) == 36 &&
@@ -73,7 +73,7 @@ static_assert((TE_ROADBLOCK & 0xFF0F) == 0, "TE_ROADBLOCK collides with another 
 TEST(protocol_struct_sizes) {
     // the same numbers at run time, so a failure shows up in the test report too
     CHECK_EQ(sizeof(PacketHeader), 16);
-    CHECK_EQ(sizeof(HelloPacket), 44);
+    CHECK_EQ(sizeof(HelloPacket), 60);
     CHECK_EQ(sizeof(PingPacket), 20);
     CHECK_EQ(sizeof(StatePacket), 144);
     CHECK_EQ(sizeof(CarPacket), 436);
@@ -105,7 +105,10 @@ TEST(protocol_magic_and_version) {
     PacketHeader h = th::Hdr(PKT_PING, 1);
     CHECK(memcmp(&h, "MWCO", 4) == 0);              // little-endian bytes on the wire
     // Pinned on purpose: if you changed a packet layout, bump COOP_VERSION and this number together.
-    CHECK_EQ(COOP_VERSION, 25);
+    CHECK_EQ(COOP_VERSION, 26);
+    CHECK_EQ(offsetof(HelloPacket, modVersion), 44);   // fixed for good: other versions read the version here
+    CHECK(WIRE_VERSION & 0x8000);                       // never equal to the plain numbers older builds sent
+    CHECK(MakeWireVersion("1.10.2", COOP_VERSION) != MakeWireVersion("1.10.3", COOP_VERSION));
 }
 
 TEST(protocol_packet_type_numbers) {
@@ -130,7 +133,7 @@ TEST(protocol_header_is_filled_by_senders) {
     const StatePacket* b = (const StatePacket*)th::g_sent[1].data();
     CHECK_EQ(th::g_sent[0].size(), sizeof(StatePacket));
     CHECK_EQ(a->h.magic, COOP_MAGIC);
-    CHECK_EQ(a->h.version, COOP_VERSION);
+    CHECK_EQ(a->h.version, WIRE_VERSION);
     CHECK_EQ(a->h.type, PKT_STATE);
     CHECK_EQ(b->h.seq, a->h.seq + 1);               // sequence numbers count up
     CHECK(a->h.seq > 0);

@@ -695,9 +695,48 @@ void Game::StickyNotice(const char* text) {
     if (*t) LOG("Notice: kept on the screen: %s", t); else if (g_stickyText[0]) LOG("Notice: \"%s\" taken off the screen", g_stickyText);
     strncpy_s(g_stickyText, t, _TRUNCATE);
 }
+// Another mod version tried to connect: the warning stays up the whole time, in the game's own UI - the
+// HUD's warning line in free roam / races (its parts in turn, 63 characters each), the song banner in
+// the menus (title + two lines, summoned again each time it goes).
+namespace {
+    std::string g_verText; std::vector<std::string> g_verParts; size_t g_verPart = 0; DWORD g_verPartAt = 0, g_verBannerAt = 0;
+}
+void Game::VersionWarning(const std::string& text) {
+    if (text == g_verText) return;
+    g_verText = text;
+    g_verParts.clear();                     // whole sentences per part ("...host Y." / "Everyone must update...")
+    for (size_t at = 0; at < text.size();) {
+        size_t dot = text.find(". ", at);
+        size_t end = dot == std::string::npos ? text.size() : dot + 1;
+        for (auto& p : Notice::Split(text.substr(at, end - at))) g_verParts.push_back(p);
+        at = end; while (at < text.size() && text[at] == ' ') ++at;
+    }
+    g_verPart = 0; g_verPartAt = GetTickCount(); g_verBannerAt = 0;
+    StickyNotice(g_verParts.empty() ? nullptr : g_verParts[0].c_str());
+}
+namespace {
+    void VersionWarningTick(DWORD now) {
+        if (g_verParts.empty()) return;
+        if (g_verParts.size() > 1 && now - g_verPartAt >= 4000) {     // the next part on the HUD line
+            g_verPartAt = now;
+            g_verPart = (g_verPart + 1) % g_verParts.size();
+            strncpy_s(g_stickyText, g_verParts[g_verPart].c_str(), _TRUNCATE);   // quietly: logged once above
+        }
+        if (Game::GameFlowState() == 6 && !NisActive()) return;     // the HUD shows it
+        if (g_chyronHoldUntil || now - g_verBannerAt < 1000) return;  // the banner is up (or was just asked for)
+        g_verBannerAt = now;
+        size_t dot = g_verText.find(". ");
+        std::string l1 = g_verText.substr(0, dot == std::string::npos ? g_verText.size() : dot + 1);
+        std::string l2 = dot == std::string::npos ? "" : g_verText.substr(dot + 2);
+        if (l1.rfind("Version mismatch: ", 0) == 0) l1 = l1.substr(18);
+        if (!l1.empty()) l1[0] = (char)toupper((uint8_t)l1[0]);
+        Game::ShowChyron("Version mismatch", l1.c_str(), l2.c_str());
+    }
+}
 void Game::NoticeTick() {
     if (!g_ok) return;
     DWORD now = GetTickCount();
+    VersionWarningTick(now);
     if (g_hudHoldUntil) { if ((int)(now - g_hudHoldUntil) >= 0) g_hudHoldUntil = 0; else HudHoldRaw(); }
     // the sticky notice: up again whenever the message line is free, held while it is ours
     if (g_stickyText[0] && g_notices.empty() && g_cfg.gameNotices && GameFlowState() == 6 && !NisActive()) {

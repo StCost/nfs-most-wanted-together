@@ -102,7 +102,7 @@ TEST(loopback_real_sockets_host_and_raw_client) {
     REQUIRE(d.size() == sizeof(StatePacket));
     CHECK(memcmp(&((const StatePacket*)d.data())->s, &s, sizeof(CarState)) == 0);
     CHECK_EQ(((const PacketHeader*)d.data())->magic, COOP_MAGIC);
-    CHECK_EQ(((const PacketHeader*)d.data())->version, COOP_VERSION);
+    CHECK_EQ(((const PacketHeader*)d.data())->version, WIRE_VERSION);
 
     TrafficEntry e[3];
     for (int i = 0; i < 3; ++i) e[i] = MakeTrafficEntry((uint16_t)(i + 1), 50.0f * i);
@@ -159,7 +159,7 @@ TEST(loopback_real_sockets_host_and_raw_client) {
         d = peer.Recv(200);
         if (d.size() == sizeof(PingPacket)) {
             const PacketHeader* h = (const PacketHeader*)d.data();
-            if (h->type == PKT_PING && h->seq == 0 && h->magic == COOP_MAGIC && h->version == COOP_VERSION) gotKeepAlive = true;
+            if (h->type == PKT_PING && h->seq == 0 && h->magic == COOP_MAGIC && h->version == WIRE_VERSION) gotKeepAlive = true;
         }
     }
     CHECK(gotKeepAlive);

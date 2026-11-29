@@ -63,7 +63,7 @@ namespace th {
 
     inline PacketHeader Hdr(uint8_t type, uint32_t seq, uint32_t timeMs = 0, uint8_t from = 0) {
         PacketHeader h{};
-        h.magic = COOP_MAGIC; h.version = COOP_VERSION; h.type = type; h.from = from; h.seq = seq; h.timeMs = timeMs;
+        h.magic = COOP_MAGIC; h.version = WIRE_VERSION; h.type = type; h.from = from; h.seq = seq; h.timeMs = timeMs;
         return h;
     }
     inline void InjectRaw(const void* p, int len, uint32_t ip = PEER_IP, uint16_t port = PEER_PORT) {

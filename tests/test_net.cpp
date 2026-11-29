@@ -66,17 +66,66 @@ TEST(net_rejects_foreign_and_malformed_packets) {
     Inject(bad);
     CHECK(!Net::Stats().connected);
 
-    bad = p; bad.h.version = COOP_VERSION + 1;       // a different mod version: refuse, and say why
-    Inject(bad);
-    CHECK(!Net::Stats().connected);
-    CHECK(strstr(Net::LastError(), "protocol") != nullptr);
-    CHECK_EQ(Net::Stats().packetsIn, 0);
     CHECK(g_sent.empty());
+    CHECK_STR(Net::VersionMismatch(), "");
 
     // unknown packet type from a matching version: counted, otherwise ignored
     PacketHeader unk = Hdr(999, 1);
     Inject(unk);
     CHECK_EQ(Net::Stats().packetsIn, 1);
+}
+
+// ---- another mod version: refused on both sides, a warning naming both versions ------------------
+TEST(net_host_refuses_another_version) {
+    NetFixture f(true);
+    HelloPacket bad = MakeHello("Bob");
+    bad.h.version = MakeWireVersion("9.9.9", COOP_VERSION);
+    strcpy_s(bad.modVersion, "9.9.9");
+    Inject(bad);
+    CHECK(!Net::Stats().connected);
+    CHECK_EQ(Net::Stats().packetsIn, 0);
+    CHECK_STR(Net::VersionMismatch(), std::string("Version mismatch: you ") + MWT_VERSION +
+              ", joining player 9.9.9. Everyone must update to the same version.");
+    // our hello goes back so the other game shows the warning too, once a second at most
+    REQUIRE(SentOfType(PKT_HELLO) == 1);
+    CHECK_STR(FirstSent<HelloPacket>(PKT_HELLO)->modVersion, MWT_VERSION);
+    Inject(bad);
+    CHECK_EQ(SentOfType(PKT_HELLO), 1);
+    // a game from before the version was sent (short hello, plain layout number)
+    HelloPacket old = MakeHello("Old");
+    old.h.version = 25;
+    InjectRaw(&old, 44);
+    CHECK(!Net::Stats().connected);
+    CHECK(strstr(Net::VersionMismatch(), "joining player an older one") != nullptr);
+    // a matching game still gets in
+    Inject(MakeHello("Alice"));
+    CHECK(Net::Stats().connected);
+}
+
+TEST(net_client_refuses_another_version) {
+    NetFixture f(false);
+    HelloPacket bad = MakeHello("Host");
+    bad.h.version = MakeWireVersion("1.0.0", COOP_VERSION);
+    strcpy_s(bad.modVersion, "1.0.0");
+    Inject(bad);
+    CHECK(!Net::Stats().connected);
+    CHECK_STR(Net::VersionMismatch(), std::string("Version mismatch: you ") + MWT_VERSION +
+              ", host 1.0.0. Everyone must update to the same version.");
+    // the host with our version: connected, warning gone
+    Inject(MakeHello("Host"));
+    CHECK(Net::Stats().connected);
+    CHECK_STR(Net::VersionMismatch(), "");
+}
+
+TEST(net_version_warning_cleared_on_reset) {
+    NetFixture f(true);
+    HelloPacket bad = MakeHello("Bob");
+    bad.h.version = MakeWireVersion("9.9.9", COOP_VERSION);
+    strcpy_s(bad.modVersion, "9.9.9");
+    Inject(bad);
+    CHECK(Net::VersionMismatch()[0] != 0);
+    Net::Test_Reset();
+    CHECK_STR(Net::VersionMismatch(), "");
 }
 
 TEST(net_truncated_packets_are_dropped) {

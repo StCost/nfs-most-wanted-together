@@ -24,9 +24,6 @@
 #include "input.h"
 #include "mem.h"
 
-#ifndef MWT_VERSION
-#define MWT_VERSION "0.3.0-dev"
-#endif
 
 namespace {
     char     g_dir[MAX_PATH];
@@ -408,7 +405,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                 }
                 if (g_gameOk && Game::GameFlowState() == 6) { if (!inGameSince) inGameSince = now; } else inGameSince = 0;
                 if (st.connected) toldNoAnswer = false;
-                else if (!g_cfg.isHost && !toldNoAnswer && inGameSince && now - inGameSince > 20000) {
+                else if (!g_cfg.isHost && !toldNoAnswer && !Net::VersionMismatch()[0] && inGameSince && now - inGameSince > 20000) {
                     toldNoAnswer = true;
                     Toast("No answer from the host - check the host's IP and allow UDP " + std::to_string(g_cfg.port) + " in this PC's firewall", true);
                     LOG("Net: no answer from the host %s - wrong IP, or a firewall blocks UDP %d", g_cfg.peerIp.c_str(), g_cfg.port);
@@ -537,7 +534,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         }
         {   // connection problems the player should know about (shown once per message)
             static std::string lastErr;
-            std::string ne = (g_netOk && !st.connected) ? Net::LastError() : "";
+            std::string ne = (g_netOk && !st.connected && !Net::VersionMismatch()[0]) ? Net::LastError() : "";   // a version mismatch has its own warning
             if (ne != lastErr) { if (!ne.empty()) Toast("Can't connect: " + ne, true); lastErr = ne; }
         }
         {   // waiting on the grid for the other player
@@ -556,6 +553,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             if (ss != lastStory) { if (!ss.empty()) Toast(ss); lastStory = ss; }
         }
         if (g_gameOk) Game::NoticeTick();
+        if (g_gameOk) Game::VersionWarning(g_netOk ? Net::VersionMismatch() : "");   // the whole time, in the game's own UI
         // --- overlay text (rebuild ~5x per second, texture upload is not free) ---
         uint32_t now = GetTickCount();
         Perf::Scope perfOverlay(Perf::Overlay);

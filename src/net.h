@@ -58,6 +58,8 @@ struct HelloPacket {
     uint8_t slot;          // host -> client: the slot the host gave the receiver (1..7); client -> host: its own (0 unknown)
     uint8_t maxPlayers;    // host: the most players it lets in (MaxPlayers), counting itself
     uint8_t pad[2];
+    char    modVersion[16]; // the sender's mod version (MWT_VERSION). Never move it, nor the header above: a game
+                            // of another version reads it here to say which version the other player has.
 };
 constexpr int MAX_PLAYERS = 8;   // the host and up to 7 clients
 
@@ -356,7 +358,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 25;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 26;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -365,6 +367,22 @@ constexpr uint16_t COOP_VERSION = 25;   // 18: shared pursuits (CarState heat100
                                         //     TrafficEntry flag TE_WRECKED, PKT_BREAKER
                                         // 24: up to 8 players - PacketHeader.from, HelloPacket slot / maxPlayers
                                         // 25: players' racers after the AI ones, traffic bubbles, any player starts races
+                                        // 26: HelloPacket modVersion; headers carry WIRE_VERSION
+
+// The mod version (release builds stamp it: build.bat / tools\release.ps1)
+#ifndef MWT_VERSION
+#define MWT_VERSION "0.3.0-dev"
+#endif
+// What PacketHeader.version carries: the full mod version and the packet layout together, so games of
+// different versions never talk (no mixed versions, no old protocols kept). The top bit keeps it apart
+// from the plain layout numbers the builds before 1.10.3 sent.
+constexpr uint16_t MakeWireVersion(const char* modVersion, uint16_t layout) {
+    uint32_t h = 2166136261u;
+    for (const char* p = modVersion; *p; ++p) h = (h ^ (uint8_t)*p) * 16777619u;
+    h = (h ^ layout) * 16777619u;
+    return (uint16_t)(0x8000u | ((h ^ (h >> 15)) & 0x7FFFu));
+}
+constexpr uint16_t WIRE_VERSION = MakeWireVersion(MWT_VERSION, COOP_VERSION);
 
 struct NetStats {
     bool        connected = false;
@@ -495,6 +513,7 @@ namespace Net {
     // False if there is no data.
     bool RemoteRacePctNow(double aheadMs, float& pct);
     const char* LastError();
+    const char* VersionMismatch();   // "" or the warning to keep on screen: another version tried to connect
 
 #ifdef MWT_TESTS
     // Test hooks (tests\, built with /DMWT_TESTS; not part of the plugin).

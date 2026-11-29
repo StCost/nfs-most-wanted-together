@@ -40,6 +40,7 @@ namespace Game {
     bool ShowChyron(const char* title, const char* line2, const char* line3);
     void QueueNotice(const std::string& text, bool warn);   // centre of the screen, orange when warn (boot.inl)
     void StickyNotice(const char* text);  // a notice that stays up until StickyNotice(nullptr) (boot.inl)
+    void VersionWarning(const std::string& text);   // "" or the version mismatch: kept up in the game's own UI (boot.inl)
     void NoticeTick();                  // shows the queued notices (every frame)   // the game's song-title banner with our text
     void ChyronTick();                  // keeps our banner up for [UI] NoticeSeconds (every frame)
     bool CoopAllowed();                 // this career may play co-op now (career started; the prologue only with [Coop] Prologue)
