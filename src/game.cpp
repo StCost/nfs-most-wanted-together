@@ -251,6 +251,7 @@ namespace {
     float  g_push[3] = { 0, 0, 0 };   // velocity we got from being hit by the other player
     DWORD  g_pushFrom = 0;
     DWORD  g_lastHitSent = 0, g_hitT0 = 0;   // our own impact being measured / last one sent
+    bool   g_ghostJumpHold = false;          // the remote car just jumped (HitUtil::GhostJumped): collisions off
     DWORD  g_noHitUntil = 0;                 // teleport / restart / cutscene: a velocity jump is not an impact
     DWORD  g_testJumpOkUntil = 0;            // the `ram` test command teleports on purpose: don't treat that jump as one
     // lost velocity must point at the car we supposedly hit (horizontal plane)
@@ -2149,9 +2150,19 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         g_extrapMs = (float)extrapMs;
     }
 
-    // --- collisions: off at start / teleport / hitch; on once the enlarged boxes no longer overlap ---
+    // --- collisions: off at start / teleport / hitch / jump; on once the enlarged boxes no longer overlap ---
     DWORD nowTick = GetTickCount();
-    bool hitch = HitUtil::StateHitch(latest.valid && latest.s.hasCar, nowTick - latest.recvTick);
+    {
+        static float jp[3], jv[3]; static double jt = 0; static DWORD jumpAt = 0;
+        double t0 = Net::LocalClockMs();
+        if (jt > 0 && HitUtil::GhostJumped(jp, jv, (float)((t0 - jt) / 1000.0), newPos)) {
+            if (g_ghostCollide && nowTick - jumpAt > 2000) LOG("Ghost: the other player's car jumped %.1f m off its path (packet gap)", Dist(jp, newPos));
+            jumpAt = nowTick;
+        }
+        memcpy(jp, newPos, 12); memcpy(jv, s.linVel, 12); jt = t0;
+        g_ghostJumpHold = jumpAt && nowTick - jumpAt < HitUtil::GHOST_JUMP_HOLD_MS;
+    }
+    bool hitch = HitUtil::StateHitch(latest.valid && latest.s.hasCar, nowTick - latest.recvTick) || g_ghostJumpHold;
     float sep = -1.f;
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {
@@ -2201,7 +2212,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
     if (wantCollide != g_ghostCollide) {
         SetCollisions(g_ghost, wantCollide);
         g_ghostCollide = wantCollide;
-        const char* why = wantCollide ? "" : hitch ? " (hitch)" : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
+        const char* why = wantCollide ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
         LOG("Ghost collisions %s%s", wantCollide ? "ON" : "OFF", why);
     } else if (!g_ghostCollide) {
         // keep them off: a race's start (grid placement, reset to the start positions, the countdown)
@@ -2211,7 +2222,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         if (GetTickCount() - lastOff > 200) { lastOff = GetTickCount(); SetCollisions(g_ghost, false); }
     }
 
-    const char* offWhy = !g_cfg.ghostCollisions ? "" : hitch ? " (hitch)" : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
+    const char* offWhy = !g_cfg.ghostCollisions ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
     sprintf_s(out, outLen, "%s  jitter %.1fmm  extrap %.0fms  dist %.0fm  err %.1fm  coll %s%s", g_ghostName, g_jitterMm, g_extrapMs, sep, err,
               g_ghostCollide ? "on" : "off",
               g_ghostCollide ? "" : offWhy);

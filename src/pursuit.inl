@@ -267,6 +267,7 @@ namespace {
         float    peerBust = 0.f;          // seconds one of their cops has pinned us (SharedPursuit::PeerCopBustStep)
         DWORD    peerBustAt = 0;
         DWORD    peerBustLog = 0;
+        bool     peerPinned = false;      // one of their cops pins us now (PeerCopPinsUs lets go a little later)
         void*    peerBustPursuit = nullptr;  // the pursuit peerBust belongs to (a new one starts empty)
         void*    backHoldPursuit = nullptr; // left the cooldown for the partner: back at full evade, not the middle
         float    backHoldSince = 0.f; DWORD backHoldUntil = 0;
@@ -355,6 +356,7 @@ namespace {
     constexpr uintptr_t BoardSetTimeUntilBustedFn = 0x595A40;
     void __fastcall hk_BoardSetTimeUntilBusted(void* self, void*, float v, bool flag) {
         if (g_sp.boardHoldEvade && !flag && v <= -1.f) v = -0.999f;
+        if (!flag) v = SharedPursuit::MeterWithPeerBust(v, g_sp.peerBust);
         ((void(__thiscall*)(void*, float, bool))BoardSetTimeUntilBustedFn)(self, v, flag);
     }
     bool PatchBoardHidden() {
@@ -460,6 +462,36 @@ namespace {
         if (g_lastTrafficPkt - m.lastSeen > 1200) return false;   // cops share packet slots in turns: a live one can miss ~0.5 s
         return !VCall<bool(__thiscall*)(void*)>(m.iv, 31)(m.iv);                    // destroyed here
     }
+    // The game's own sight test for its cops (AIVehicleCopCar::CanSeeTarget 0x416540): the segment between the two
+    // cars, both raised 0.5 m, through WCollisionMgr::CheckHitWorld 0x7854B0 (thiscall on a {0, 3} manager;
+    // (const Vector4 seg[2], WorldCollisionInfo& (ctor 0x4048C0), mask 3); nonzero: something in the way).
+    // Without it their cops saw us through buildings (the user). Kept 300 ms per cop; a helicopter always sees.
+    bool WorldBlocksSight(const float* a, const float* b) {
+        __try {
+            uint32_t mgr[2] = { 0, 3 };
+            alignas(16) float seg[8] = { a[0], a[1] + 0.5f, a[2], 1.f, b[0], b[1] + 0.5f, b[2], 1.f };
+            alignas(16) uint8_t info[0x100] = {};
+            ((void(__thiscall*)(void*))0x4048C0)(info);
+            return ((int(__thiscall*)(void*, const float*, void*, unsigned))0x7854B0)(mgr, seg, info, 3) != 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    struct PeerCopSight { uint16_t id; DWORD at; bool clear; };
+    PeerCopSight g_peerCopSight[32] = {};
+    bool PeerCopHasSight(const Mirror& m, const float* cp, const float* mp) {
+        if (VehIsHeli(m.iv)) return true;
+        DWORD now = GetTickCount();
+        int slot = 0;
+        for (int i = 0; i < 32; ++i) {
+            if (g_peerCopSight[i].id == m.id && g_peerCopSight[i].at) {
+                if (now - g_peerCopSight[i].at < 300) return g_peerCopSight[i].clear;
+                slot = i; break;
+            }
+            if ((int)(g_peerCopSight[i].at - g_peerCopSight[slot].at) < 0) slot = i;
+        }
+        bool clear = !WorldBlocksSight(cp, mp);
+        g_peerCopSight[slot] = PeerCopSight{ m.id, now ? now : 1, clear };
+        return clear;
+    }
     // when each of the other player's cops last saw us in our current pursuit (minimap: SharedPursuit::PeerCopOnOurMap)
     struct PeerCopSeen { uint16_t id; DWORD at; };
     PeerCopSeen g_peerCopSeen[32] = {};
@@ -494,7 +526,7 @@ namespace {
             VCall<void(__thiscall*)(void*, float*)>(crb, 13 /*GetForwardVector*/)(crb, fwd);
             float to[3] = { mp[0] - cp[0], mp[1] - cp[1], mp[2] - cp[2] };
             float facing = d > 0.01f ? (fwd[0] * to[0] + fwd[1] * to[1] + fwd[2] * to[2]) / d : 1.f;
-            if (SharedPursuit::PeerCopSpotsWanted((m.s[m.n - 1].e.flags & 4) != 0, d, facing)) NotePeerCopSawUs(m.id, now);
+            if (SharedPursuit::PeerCopSpotsWanted((m.s[m.n - 1].e.flags & 4) != 0, d, facing) && PeerCopHasSight(m, cp, mp)) NotePeerCopSawUs(m.id, now);
         }
     }
     // The nearest copy of their cops (any, chasing or not) and our speed. Returns its id, or -1.
@@ -509,8 +541,9 @@ namespace {
             if (!PeerCopCanSee(m) || VehIsHeli(m.iv)) continue;                 // a helicopter busts nobody
             void* crb = RigidBodyOf(m.iv);
             if (!crb) continue;
-            float d = Dist(RB_GetVec(crb, RB_GetPosition), mp);
-            if (d < bd) { bd = d; best = (int)m.id; }
+            const float* cp = RB_GetVec(crb, RB_GetPosition);
+            float d = Dist(cp, mp);
+            if (d < bd && (d > SharedPursuit::PEER_COP_LET_GO_M || PeerCopHasSight(m, cp, mp))) { bd = d; best = (int)m.id; }   // (a wall between: no bust)
         }
         if (best >= 0 && distOut) *distOut = bd;
         return best;
@@ -532,7 +565,7 @@ namespace {
             VCall<void(__thiscall*)(void*, float*)>(crb, 13 /*GetForwardVector*/)(crb, fwd);
             float to[3] = { mp[0] - cp[0], mp[1] - cp[1], mp[2] - cp[2] };
             float facing = d > 0.01f ? (fwd[0] * to[0] + fwd[1] * to[1] + fwd[2] * to[2]) / d : 1.f;
-            if (SharedPursuit::PeerCopSpotsWanted((m.s[m.n - 1].e.flags & 4) != 0, d, facing)) {
+            if (SharedPursuit::PeerCopSpotsWanted((m.s[m.n - 1].e.flags & 4) != 0, d, facing) && PeerCopHasSight(m, cp, mp)) {
                 if (distOut) *distOut = d;
                 return (int)m.id;
             }
@@ -861,7 +894,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                 const float* cp = RB_GetVec(rb, RB_GetPosition);
                 float d = Dist(cp, mp);
                 if (m.s[m.n - 1].e.flags & 4) {          // a cop in a pursuit there
-                    if (d >= SharedPursuit::PEER_COP_SEES_PLAYER_M) continue;
+                    if (d >= SharedPursuit::PEER_COP_SEES_PLAYER_M || !PeerCopHasSight(m, cp, mp)) continue;
                     nextSpot = now + 15000;
                     bool ok = DebugForcePursuitImpl();
                     LOG("Pursuit: the other player's cop %u spotted us (%.0f m) - %s", (unsigned)m.id, d, ok ? "starting a pursuit on us" : "no cop manager");
@@ -878,10 +911,11 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                         nextNearLog = now + 10000;
                         LOG("Pursuit: the other player's patrol cop %u is %.0f m from us (%s of it, %.0f km/h, heat %.1f) - %s", (unsigned)m.id, d,
                             facing >= 0.f ? "in front" : "behind", speed * 3.6f, heat,
-                            SharedPursuit::PatrolCopSpotsPlayer(d, facing, speed, heat) ? "it sees us" : "not speeding / not seen");
+                            !SharedPursuit::PatrolCopSpotsPlayer(d, facing, speed, heat) ? "not speeding / not seen" :
+                            PeerCopHasSight(m, cp, mp) ? "it sees us" : "a wall between");
                     }
                 }
-                if (SharedPursuit::PatrolCopSpotsPlayer(d, facing, speed, heat)) {
+                if (SharedPursuit::PatrolCopSpotsPlayer(d, facing, speed, heat) && PeerCopHasSight(m, cp, mp)) {
                     nextSpot = now + 15000;
                     bool ok = DebugForcePursuitImpl();
                     LOG("Pursuit: the other player's patrol cop %u saw us (%.0f m, %.0f km/h, heat %.1f) - %s", (unsigned)m.id, d, speed * 3.6f, heat,
@@ -965,7 +999,8 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
             {   // their cops bust us too: one next to us while we are (nearly) stopped fills our bust meter
                 float d = -1.f, speed = 99.f;
                 int id = (me && g_sp.peerCopsEngage && status != PS_COOLDOWN) ? NearestPeerCop(me, &d, &speed) : -1;
-                bool pinned = id >= 0 && SharedPursuit::PeerCopPinsUs(d, speed);
+                bool pinned = id >= 0 && SharedPursuit::PeerCopPinsUs(d, speed, g_sp.peerPinned);
+                g_sp.peerPinned = pinned;
                 float dt = g_sp.peerBustAt ? (now - g_sp.peerBustAt) / 1000.f : 0.f;
                 g_sp.peerBustAt = now;
                 if (dt > 1.f || pursuit != g_sp.peerBustPursuit) g_sp.peerBust = 0.f;
@@ -984,7 +1019,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
             // own meter shows - LocalPlayer::UpdateHud (0x6F1946) gives the board busted ? 1 : min(TimeUntilBusted, 0.99)
             // (AIPursuit::TimeUntilBusted 0x40AEC0: the bust timer over a base the pursuit task sets from the cops'
             // distance, our speed and the time unseen - not a plain timer ratio, which left the strip empty or jumping)
-            float t = ((float(__thiscall*)(void*))0x40AEC0)(pursuit);
+            float t = SharedPursuit::MeterWithPeerBust(((float(__thiscall*)(void*))0x40AEC0)(pursuit), g_sp.peerBust);
             SharedPursuit::Bar b = SharedPursuit::BarFromMeter((g_sp.flags & PURSUIT_ACTIVE) != 0, status == PS_COOLDOWN, busted, t,
                 left, PRead<float>(pursuit, P_CoolNeed));
             g_sp.bar = b.value; g_sp.barKind = b.kind;
@@ -1020,7 +1055,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         // alone again (they left / disconnected): our pursuit is the plain game's from here on
         if (g_sp.sharedHidePerp || g_sp.peerSpotting || g_sp.peerCopHitAt)
             LOG("Pursuit: the other player is gone - our pursuit and cooldown run as in the plain game");
-        g_sp.peerBust = 0.f; g_sp.peerBustAt = 0; g_sp.peerReadyBeforeCool = false;
+        g_sp.peerBust = 0.f; g_sp.peerBustAt = 0; g_sp.peerPinned = false; g_sp.peerReadyBeforeCool = false;
         g_sp.heat = {}; g_sp.bust = {}; g_sp.pendingBustUntil = 0; g_sp.lastCool = -1; g_sp.peerCopsEngage = false;
         g_sp.holdValid = false; g_sp.coolPrevLeft = -1.f; g_sp.coolPerTick = 0.f; g_sp.coolSkipRate = false;
         g_sp.sentEvaded = false;

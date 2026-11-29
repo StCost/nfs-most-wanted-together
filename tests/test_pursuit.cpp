@@ -191,6 +191,13 @@ TEST(pursuit_partner_cop_fills_the_bust_meter) {
     CHECK(!PeerCopPinsUs(5.f, PEER_COP_BUST_SPEED));       // moving: no bust
     CHECK(!PeerCopPinsUs(PEER_COP_BUST_M + 1.f, 0.f));      // too far
     CHECK(!PeerCopPinsUs(-1.f, 0.f));                       // no cop
+    CHECK(PeerCopPinsUs(PEER_COP_BUST_M + 1.f, PEER_COP_BUST_SPEED + 1.f, true));   // pinned: lets go a bit later
+    CHECK(!PeerCopPinsUs(PEER_COP_LET_GO_M + 0.1f, 0.f, true));
+    CHECK(!PeerCopPinsUs(-1.f, 0.f, true));
+    CHECK(MeterWithPeerBust(-0.5f, 0.f) == -0.5f);          // no partner cop: the game's own meter
+    CHECK(MeterWithPeerBust(-0.5f, 2.5f) == 0.5f);          // their cop's share
+    CHECK(MeterWithPeerBust(0.8f, 2.5f) == 0.8f);           // ours already higher
+    CHECK(MeterWithPeerBust(0.f, 10.f) == 0.99f);           // full is the game's own bust
     float t = 0.f;
     for (int i = 0; i < 60; i++) t = PeerCopBustStep(t, true, 0.1f);
     CHECK(t > BUSTED_AT_S);                                 // 6 s pinned: busted

@@ -191,8 +191,23 @@ namespace SharedPursuit {
     // would; away again (or moving) it drains, twice as fast.
     constexpr float PEER_COP_BUST_M = 12.f;
     constexpr float PEER_COP_BUST_SPEED = 8.f;     // m/s (~29 km/h)
-    inline bool PeerCopPinsUs(float copDist, float speed) {
-        return copDist >= 0.f && copDist <= PEER_COP_BUST_M && speed < PEER_COP_BUST_SPEED;
+    // Once pinned, a little more room before it lets go: the cop copy's pose jitters, and at the edge the meter
+    // went up and down in turns.
+    constexpr float PEER_COP_LET_GO_M = PEER_COP_BUST_M + 3.f;
+    constexpr float PEER_COP_LET_GO_SPEED = PEER_COP_BUST_SPEED + 2.f;
+    inline bool PeerCopPinsUs(float copDist, float speed, bool pinnedNow = false) {
+        if (!(copDist >= 0.f)) return false;
+        return pinnedNow ? copDist <= PEER_COP_LET_GO_M && speed < PEER_COP_LET_GO_SPEED
+                         : copDist <= PEER_COP_BUST_M && speed < PEER_COP_BUST_SPEED;
+    }
+    // The meter the HUD shows (+1 busted .. -1 evaded) with their cop's bust time in it. The game's pursuit task
+    // drains its own bust timer every ~0.4 s (it counts no cop of the other player), and we put ours back each
+    // frame: the shown meter shook. The board gets at least our share, so it fills smoothly.
+    inline float MeterWithPeerBust(float v, float peerBustS) {
+        if (!(peerBustS > 0.f)) return v;
+        float p = peerBustS / BUSTED_AT_S;
+        if (p > 0.99f) p = 0.99f;
+        return v > p ? v : p;
     }
     inline float PeerCopBustStep(float t, bool pinned, float dtS) {
         if (!(dtS > 0.f)) return t;

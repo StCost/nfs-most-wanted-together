@@ -71,7 +71,6 @@ namespace PB {
         DWORD deadAt = 0; int deadTries = 0;                    // failures in a row for this package
         void* recopiedPkg = nullptr; void* recopiedChase = nullptr;   // copied a second time here once already
         bool forced = false; int forceKind = 0, forceValue = 0; // test: DebugPeerBar
-        bool plateHidden = false;                               // we hid the game's empty backup plate
         void* strip[kStripMax] = {}; int stripN = 0;            // in cChase: every image of the strip (track, segments, ticks)
         float stripH[kStripMax] = {}; int stripA[kStripMax] = {};   // their own height and alpha
         bool thin = false;                                      // applied now: thinner and dimmer
@@ -346,23 +345,6 @@ namespace PB {
         }
     }
 
-    // The game's backup plate (0x8C20A763) is up through the whole chase, empty when no backup timer runs (vanilla
-    // too). Under the two strips it read as a gap (the user): hidden then (its own invisible flag, as ShowLabels),
-    // put back as soon as a timer runs or the partner's strip goes.
-    void* BackupOrig(uint32_t hash) { for (int i = 0; i < g.backupN; ++i) if (Hash(g.backup[i]) == hash) return g.backup[i]; return nullptr; }
-    bool BackupRunning() {
-        void* t = BackupOrig(kBackupText);
-        return !t || *(int*)(Data(t) + 0x0C) != 0;      // its text faded in (alpha): a timer runs
-    }
-    void HidePlate(bool hide) {
-        void* p = BackupOrig(kBackupPanel);
-        if (!p || (!hide && !g.plateHidden)) return;       // hidden: every frame (the game may show it again)
-        uint32_t& f = *(uint32_t*)(B(p) + 0x1C);
-        uint32_t want = hide ? (f | 0x2400001) : ((f & ~1u) | 0x2400000);
-        if (f != want) f = want;
-        g.plateHidden = hide;
-    }
-
     // kind 0 hides, 1 their chase (value -100 busted .. +100 evade). own: our own meter, 0 none, 1 the chase,
     // 2 the cooldown, 3 the chase with the backup timer. Returns: 1 shown, 0 hidden, -1 no copy (why: once per package)
     int Apply(int kind, int value, int own, const char** why) {
@@ -405,7 +387,6 @@ namespace PB {
         ShowGroup(g.cChase, show);
         // the partner's strip right under ours: our backup timer goes under both
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.upBackup[i], show && ownUp ? -kStripDown : 0.f);
-        HidePlate(show && ownUp && !BackupRunning());
         if (!show) { g.shownAt = 0; return 0; }
         MoveTo(g.cChase, g.upChase, ownUp ? -kStripDown : 0.f);
         MakeVisible(g.cChase, 0);
@@ -438,7 +419,6 @@ namespace PB {
     void DumpGuarded() { __try { Dump(g.chase, 0, "orig"); Dump(g.cChase, 0, "copy"); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("peerbar dump: exception"); } }
     void BackupHome() {   // our backup timer back in place
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.upBackup[i], 0.f);
-        HidePlate(false);
     }
     void CleanUp() {
         if (!g.ready) return;

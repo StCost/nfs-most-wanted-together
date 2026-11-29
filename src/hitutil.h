@@ -93,6 +93,19 @@ namespace HitUtil {
         return !stateValid || ageMs >= hitchMs;
     }
 
+    // The remote car's shown pose landed far off where last frame's pose and velocity put it: a short
+    // packet gap ended (under STATE_HITCH_MS, so no hitch) or an extrapolation was wrong. With collisions
+    // on, a jump into our car flung it up and stopped it. Collisions stay off for GHOST_JUMP_HOLD_MS after
+    // one, then come back only once the boxes no longer overlap.
+    constexpr float    GHOST_JUMP_M = 1.5f;
+    constexpr unsigned GHOST_JUMP_HOLD_MS = 500;
+    inline bool GhostJumped(const float* prevPos, const float* prevVel, float dtSec, const float* pos, float slackM = GHOST_JUMP_M) {
+        if (!(dtSec > 0.f) || dtSec > 0.25f) return false;      // first frame or a long stall: nothing to compare
+        float d2 = 0;
+        for (int i = 0; i < 3; ++i) { float e = pos[i] - (prevPos[i] + prevVel[i] * dtSec); d2 += e * e; }
+        return d2 > slackM * slackM;
+    }
+
     // The overlap test only decides when collisions come back on. Once on, they stay on when the boxes
     // overlap again (the cars are about to touch): turning them off then let a car drive into the other.
     inline bool WantPlayerCollide(bool collisionsEnabled, bool hitch, bool teleportHold, bool boxesTooClose, bool collidingNow) {

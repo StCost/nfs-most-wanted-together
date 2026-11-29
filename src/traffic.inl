@@ -985,6 +985,7 @@ static void LetGoOfMirror(Mirror& m, bool keepUnseen, int& handed, int& managed,
     bool cop = m.n && (m.s[m.n - 1].e.flags & 1);
     int r = cop ? HAND_FAILED : HandToTrafficAI(iv);
     if (cop) {   // a cop copy the host dropped, kept on screen with no AI until out of view (reported twitching in place)
+        SetCollisions(iv, false);   // gone in their game: nothing to hit here either (a player hit one)
         static int copLetGoLogs = 0;
         if (copLetGoLogs < 20) {
             ++copLetGoLogs;
