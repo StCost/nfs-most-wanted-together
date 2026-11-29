@@ -566,7 +566,8 @@ static void ShowPostRaceOut(bool won) {
 //     KnockoutRacer skips their racer here.
 //   - wins and losses are shared: once the other player is out of the event without a win (time ran out,
 //     knocked out, wrecked, busted, beaten), our racer is knocked out the same way (SharedLossTickImpl) and
-//     the game's own race-over and losing screen follow - in every race type.
+//     the game's own race-over and losing screen follow - in every race type but lap knockout, where the
+//     one left races on.
 namespace {
     void __cdecl hk_ShowLosingKO() {
         __try {
@@ -636,6 +637,13 @@ static void SharedLossTickImpl(bool connected, const Net::Snapshot& peer) {
     bool lost = CoopRace::PeerReportedLoss(sameEvent, g_peerRacedHere, peer.s.inRace != 0, peer.s.finished, peer.s.pad[0]);
     // busted with them: the bust ends the race, no knockout on top
     if (g_sp.pendingBustUntil || LocalBustedThisRun()) lost = false;
+    // lap knockout: one of us out still leaves the other in the race (their win counts for both) - knocking
+    // us out too put both cars on the game's autopilot
+    if (lost && RaceTypeOfCurrent() == 3) {
+        static uint32_t saidEv = 0, saidGen = 0;
+        if (saidEv != ev || saidGen != g_runGen) { saidEv = ev; saidGen = g_runGen; LOG("Race: the other player is out of the knockout - we race on"); }
+        lost = false;
+    }
     if (!lost) { lostSince = 0; return; }
     if (!lostSince) lostSince = now | 1;
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
