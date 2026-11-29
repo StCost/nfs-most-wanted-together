@@ -859,7 +859,16 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     static bool peerWasActive = false; static DWORD peerStartAt = 0, ownEndAt = 0; static bool hadOwn = false;
     bool peerActive = peer.valid && (peer.s.pursuitFlags & PURSUIT_ACTIVE) && peer.s.gameFlowState == 6 &&
                       (!peer.s.eventHash || (sameEvent && peer.s.eventHash == Game::CurrentEventHash()));
-    if (peerActive && !peerWasActive) peerStartAt = now;
+    if (peerActive && !peerWasActive) {
+        peerStartAt = now;
+        // say so when it's news: not in an event, not while we're chased ourselves, not again within 15 s
+        static DWORD lastSaid = 0;
+        if (!peer.s.eventHash && !pursuit && (!lastSaid || now - lastSaid > 15000)) {
+            lastSaid = now;
+            const std::string& n = Net::Stats().peerName;
+            Game::QueueNotice((n.empty() ? std::string("The other player") : n) + " spotted by the police", true, Game::IconCops);
+        }
+    }
     peerWasActive = peerActive;
     if (hadOwn && !pursuit) ownEndAt = now;
     hadOwn = pursuit != nullptr;

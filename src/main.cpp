@@ -81,8 +81,8 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         if (Mem::Write(0x9BAEDC, hk)) LOG("Crash dialog: plain error box installed");
     }
     // A notice for the player: in the centre of the screen, green, or orange for a problem (Game::QueueNotice)
-    void Toast(const std::string& s, bool warn = false) {
-        if (g_gameOk) Game::QueueNotice(s, warn);
+    void Toast(const std::string& s, bool warn = false, Game::NoticeIcon icon = Game::IconNone) {
+        if (g_gameOk) Game::QueueNotice(s, warn, icon);
         LOG("Notice: %s%s", warn ? "(warning) " : "", s.c_str());
     }
 
@@ -523,14 +523,16 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                 if (pending != shown && nowT - pendingAt > 3000 && nowT - meRacingAt > 3000) {
                     shown = pending;
                     std::string who = st.peerName.empty() ? std::string("The other player") : st.peerName;
-                    Toast(shown ? who + " is in a race - you'll go together in the next event" : who + " is back in free roam");
+                    Toast(shown ? who + " is in a race - you'll go together in the next event" : who + " is back in free roam", false,
+                          shown ? Game::IconTimer : Game::IconNone);
                 }
             }
         }
         if (g_gameOk && Game::TakeRestartIgnoredNotice()) Toast((st.peerName.empty() ? std::string("Your partner") : st.peerName) + " restarted the race - press Restart to race again");
         if (g_gameOk) {
             std::string ms = Game::TakeMilestoneNotice();
-            if (!ms.empty()) Toast((st.peerName.empty() ? std::string("Your partner") : st.peerName) + " " + ms);
+            if (!ms.empty()) Toast((st.peerName.empty() ? std::string("Your partner") : st.peerName) + " " + ms, false,
+                                   ms.find("speed trap") != std::string::npos ? Game::IconSpeedTrap : Game::IconNone);
         }
         {   // connection problems the player should know about (shown once per message)
             static std::string lastErr;

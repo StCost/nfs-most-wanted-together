@@ -642,11 +642,17 @@ void Game::ChyronTick() {
 //  the HUD's update (0x567F80) clears the message (priority back to 0) once that script has ended. It
 //  lasts ~2.6 s, so - like the song banner - we hold the script at its middle (fully
 //  visible) for the notice's time, then let it run out.
+//  Arguments 4 and 5 are an icon: texture hash (bStringHash 0x460BF0 of its name) and its show script, on
+//  the icon object (gm+0x10); 0, 0 hides it. The game's own: COPS_TAKENOUT_ICON + 0x13FF94 (cop takedowns,
+//  0x595C79), SPEEDTRAP_FLASHER_ICON / TIMER_ICON + 0x609F6B15 (speed traps 0x60A952, split times 0x57ACDB).
+//  Other text scripts: 0x8AB83EDB white (most game messages), 0x9D73BC15 the time-until-busted message.
 namespace {
     constexpr uint32_t HudGreen = 0xA19BB14C, HudOrange = 0x5230FAF6;
     constexpr int NoticePriority = 4;
     char g_hudText[64];
-    DWORD g_hudHoldUntil = 0; uint32_t g_hudHoldScript = 0;
+    DWORD g_hudHoldUntil = 0; uint32_t g_hudHoldScript = 0, g_hudHoldIconScript = 0;
+    struct IconDef { const char* tex; uint32_t script; };
+    const IconDef kIcons[] = { { nullptr, 0 }, { "COPS_TAKENOUT_ICON", 0x13FF94 }, { "SPEEDTRAP_FLASHER_ICON", 0x609F6B15 }, { "TIMER_ICON", 0x609F6B15 } };
     void* HudMessageIface() {     // null where there's no HUD
         int cnt = 0; void** arr = nullptr;
         if (!Mem::Read(0x92D884, cnt) || cnt <= 0 || !Mem::Read(0x92D87C, arr) || !arr || !arr[0]) return nullptr;
@@ -656,15 +662,17 @@ namespace {
         return obj ? ((void*(__thiscall*)(void*, uint32_t))0x5D59F0)(obj, 0x5650B0) : nullptr;
     }
     // 1 shown, 0 a more important message is up (try again soon), -1 no HUD here
-    int HudMessageRaw(const char* text, bool warn) {
+    int HudMessageRaw(const char* text, bool warn, int icon = 0) {
         __try {
             void* gm = HudMessageIface();
             if (!gm) return -1;
             strncpy_s(g_hudText, text, _TRUNCATE);
             uint32_t script = warn ? HudOrange : HudGreen;
-            bool ok = VCall<bool(__thiscall*)(void*, const char*, int, uint32_t, int, int, int)>(gm, 1)
-                (gm, g_hudText, 0, script, 0, 0, NoticePriority);
-            if (ok) g_hudHoldScript = script;
+            const IconDef& ic = kIcons[icon >= 0 && icon < (int)(sizeof(kIcons) / sizeof(kIcons[0])) ? icon : 0];
+            uint32_t tex = ic.tex ? ((uint32_t(__cdecl*)(const char*))0x460BF0)(ic.tex) : 0;
+            bool ok = VCall<bool(__thiscall*)(void*, const char*, int, uint32_t, uint32_t, uint32_t, int)>(gm, 1)
+                (gm, g_hudText, 0, script, tex, ic.script, NoticePriority);
+            if (ok) { g_hudHoldScript = script; g_hudHoldIconScript = ic.script; }
             return ok ? 1 : 0;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
     }
@@ -672,21 +680,24 @@ namespace {
     void HudHoldRaw() {
         __try {
             uint8_t* gm = (uint8_t*)HudMessageIface();
-            uint8_t* txt = gm ? *(uint8_t**)(gm + 8) : nullptr;
-            uint8_t* scr = txt ? *(uint8_t**)(txt + 0x54) : nullptr;
-            if (!scr || *(uint32_t*)(scr + 0x30) != g_hudHoldScript) return;
-            uint32_t len = *(uint32_t*)(scr + 0x0C), hold = len / 2;
-            if (*(uint32_t*)(scr + 0x10) > hold) *(uint32_t*)(scr + 0x10) = hold;
+            for (int k = 0; k < 2; ++k) {     // the text (gm+8), then the icon (gm+0x10)
+                uint32_t want = k ? g_hudHoldIconScript : g_hudHoldScript;
+                uint8_t* obj = gm && want ? *(uint8_t**)(gm + (k ? 0x10 : 8)) : nullptr;
+                uint8_t* scr = obj ? *(uint8_t**)(obj + 0x54) : nullptr;
+                if (!scr || *(uint32_t*)(scr + 0x30) != want) continue;
+                uint32_t len = *(uint32_t*)(scr + 0x0C), hold = len / 2;
+                if (*(uint32_t*)(scr + 0x10) > hold) *(uint32_t*)(scr + 0x10) = hold;
+            }
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_hudHoldUntil = 0; }
     }
     char g_stickyText[64] = {};                 // Game::StickyNotice: shown whenever nothing else is
-    struct QueuedNotice { std::string full; std::vector<std::string> parts; size_t next; bool warn; DWORD at; };
+    struct QueuedNotice { std::string full; std::vector<std::string> parts; size_t next; bool warn; DWORD at; int icon; };
     std::deque<QueuedNotice> g_notices;
     DWORD g_noticeNext = 0;
 }
-void Game::QueueNotice(const std::string& text, bool warn) {
+void Game::QueueNotice(const std::string& text, bool warn, NoticeIcon icon) {
     if (text.empty()) return;
-    g_notices.push_back({ text, Notice::Split(text), 0, warn, GetTickCount() });
+    g_notices.push_back({ text, Notice::Split(text), 0, warn, GetTickCount(), (int)icon });
     while (g_notices.size() > 6) g_notices.pop_front();             // a burst: the newest ones matter
 }
 void Game::StickyNotice(const char* text) {
@@ -754,7 +765,7 @@ void Game::NoticeTick() {
     if ((int)(now - g_noticeNext) < 0) return;
     QueuedNotice& q = g_notices.front();
     if (now - q.at > 20000) { LOG("Notice: not shown in 20 s, dropped: %s", q.full.c_str()); g_notices.pop_front(); return; }
-    int r = (GameFlowState() == 6 && !NisActive()) ? HudMessageRaw(q.parts[q.next].c_str(), q.warn) : -1;
+    int r = (GameFlowState() == 6 && !NisActive()) ? HudMessageRaw(q.parts[q.next].c_str(), q.warn, q.icon) : -1;
     if (r == 1) {
         // [UI] NoticeSeconds for the whole notice, shared by its parts (at least 3 s each)
         DWORD partMs = (DWORD)g_cfg.noticeSeconds * 1000u / (DWORD)q.parts.size();

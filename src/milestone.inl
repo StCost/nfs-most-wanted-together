@@ -152,8 +152,16 @@ namespace {
     void MsApplyInbox() {
         g_msIn.DropOld(GetTickCount());
         if (g_msIn.items.empty() || !MsFreeRoam()) return;               // wait for free roam (not a race / cutscene)
+        // A shared pursuit ends a moment apart in the two games. Wait until ours is over (plus a
+        // little), so a milestone we earned in it counts as ours first and gets no "they completed" notice.
+        static DWORD noPursuitSince = 0;
+        DWORD now = GetTickCount();
+        if (g_sp.lastStatus >= 0) { noPursuitSince = 0; return; }
+        if (!noPursuitSince) noPursuitSince = now;
+        if (now - noPursuitSince < 1500) return;
         uint8_t ourBin = MsOurBin();
         while (!g_msIn.items.empty()) {
+            if (now - g_msIn.items[0].at < 1000) return;              // debounce: our own may still come in
             SM::Msg m = g_msIn.items[0].m;
             // the entry as it is now, before we apply their completion (REACHED = we earned it too)
             SM::Snap mine{};
