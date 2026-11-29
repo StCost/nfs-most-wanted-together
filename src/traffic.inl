@@ -703,11 +703,10 @@ namespace {
     bool IsRetired(void* iv) { for (auto& r : g_retired) if (r.iv && r.iv == iv) return true; return false; }
     // A dropped cop has its collisions off. The game reuses car objects, so they go back on before it
     // gets the car again: before we remove it, or once a car the game removed is back in the world.
-    struct CollPending { void* iv; DWORD at; };
-    CollPending g_collPending[32] = {};   // as many as g_retired; dropped after 2 min (a world reload frees the cars)
+    void* g_collPending[32] = {};   // as many as g_retired; cleared only when the world unloads (that frees the cars)
     int g_collPendingNext = 0;
     void RestoreCollisions(void* iv) { if (IsVehicle(iv)) SetCollisions(iv, true); }
-    void RestoreLater(void* iv) { g_collPending[g_collPendingNext] = { iv, GetTickCount() }; g_collPendingNext = (g_collPendingNext + 1) % 32; }
+    void RestoreLater(void* iv) { g_collPending[g_collPendingNext] = iv; g_collPendingNext = (g_collPendingNext + 1) % 32; }
     void Retire(void* iv, bool ai, bool noColl) {
         if (!iv || IsRetired(iv)) return;
         for (auto& r : g_retired) if (!r.iv) { r.iv = iv; r.ai = ai; r.noColl = noColl; return; }
@@ -723,10 +722,8 @@ namespace {
         int removed = 0, inWorld = 0;
         Mem::Read(0x92CD24, inWorld);                  // cars in the world (budget.inl CarCountAddr)
         bool tight = inWorld >= CopyCarLimit() - 3;
-        for (auto& p : g_collPending) {
-            if (p.iv && GetTickCount() - p.at > 120000) p.iv = nullptr;
-            if (p.iv && ListContains(-1, p.iv) && !IsRetired(p.iv) && !IsMirrorCar(p.iv) && !IsKeptCar(p.iv) && p.iv != g_ghost) { RestoreCollisions(p.iv); p.iv = nullptr; }
-        }
+        for (auto& p : g_collPending)
+            if (p && ListContains(-1, p) && !IsRetired(p) && !IsMirrorCar(p) && !IsKeptCar(p) && p != g_ghost) { RestoreCollisions(p); p = nullptr; }
         for (auto& r : g_retired) {
             if (!r.iv) continue;
             if (WasRemovedByGame(r.iv) || !IsKeptCar(r.iv) || !ListContains(-1, r.iv)) {
@@ -765,7 +762,12 @@ namespace {
         }
         return n;
     }
-    void ForgetRetired() { for (auto& r : g_retired) { if (r.iv && r.noColl) RestoreLater(r.iv); r.iv = nullptr; } for (auto& h : g_handed) h.iv = nullptr; }   // the world is gone
+    // our car is gone; worldGone: the world unloaded too (its cars are freed: nothing left to restore)
+    void ForgetRetired(bool worldGone) {
+        for (auto& r : g_retired) { if (r.iv && r.noColl && !worldGone) RestoreLater(r.iv); r.iv = nullptr; }
+        for (auto& h : g_handed) h.iv = nullptr;
+        if (worldGone) { for (auto& p : g_collPending) p = nullptr; g_collPendingNext = 0; }
+    }
 
     int g_handoverLogs = 0;   // per-car handover lines logged since the last switch (only the first few)
     int g_hoWaiting = 0;      // host cars waiting for a spot out of view (last MaintainMirrors)
@@ -1692,7 +1694,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
         // still driving (only the host is gone / has no car): the host's cars around us stay and drive on
         if (inWorld && SmoothHandover() && !g_clientRacing) ReleaseHostTraffic("the host's traffic is gone");
         for (auto& m : g_mirrors) if (m.used) RemoveMirror(m);
-        if (inWorld) TickRetired(ReadCamera(RB_GetVec(myRb, RB_GetPosition))); else ForgetRetired();
+        if (inWorld) TickRetired(ReadCamera(RB_GetVec(myRb, RB_GetPosition))); else ForgetRetired(Game::GameFlowState() != 6);
         g_mirrorCount = 0;
         return;
     }
