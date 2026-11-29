@@ -38,6 +38,8 @@ enum PacketType : uint8_t {
     PKT_CARHOLD = 28,   // "my physics moves YOUR car <id> after a hit: it is here now" - the owner follows it (older builds ignore it)
     PKT_XHIT    = 30,   // a player hit (HitPacket + target slot) between players other than host + partner, relayed by the host
     PKT_BREAKER = 29,   // the sender set off a pursuit breaker here: its map icon goes off for both (older builds ignore it)
+    PKT_BUBBLE  = 31,   // host -> client: whose traffic it shows (BubblePacket); client -> host: "I do traffic bubbles"
+    PKT_XFWD    = 32,   // client -> host: a traffic / trailer packet for another client (FwdPacket + the packet)
 };
 
 struct PacketHeader {
@@ -261,6 +263,21 @@ struct HitPacket {
     uint32_t hitSeq;       // the copies of one hit carry the same number
     float    dv[3];        // velocity the sender's car lost in the impact (m/s, world axes)
 };
+// Traffic bubbles (3+ players): the host decides whose traffic each client shows - its own (the host's,
+// near it), another client's (the first player in that bubble), or its own game's (alone). Older builds
+// ignore both packets; the host keeps the old rule (host traffic within 450 m) for a client that never
+// said it does bubbles.
+struct BubblePacket {
+    PacketHeader h;
+    uint8_t  source;       // host -> client: the slot whose traffic it shows (0 the host; its own slot: its own game's)
+    uint8_t  pad;
+    uint16_t members;      // host -> client: bit k = slot k shows the receiver's traffic (it sends its cars there)
+};
+struct FwdPacket {         // followed by a whole PKT_TRAFFIC / PKT_TRAILER packet; the host sends that on with from = the sender
+    PacketHeader h;
+    uint8_t  to;           // the slot it is for
+    uint8_t  pad[3];
+};
 struct XHitPacket {
     HitPacket hit;         // h.from: the player whose car hit
     uint8_t   to;          // the player whose car was hit (its Net slot)
@@ -392,6 +409,7 @@ namespace Net {
     void   SendTrailers(const TrailerEntry* e, int count, float simTime);
     extern void (*OnTrailers)(const TrailerEntry* e, int count, double sendMs);
     void SendEvent(uint32_t eventHash, const char* eventId, int context = -1);   // context: GRaceStatus race context (-1 = not sent)
+    int  LastEventFrom();      // the Net slot of the player who sent it
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)
     extern void (*OnEvent)(uint32_t eventHash, const char* eventId);
     void SendRoster(const RosterPacket& p);                 // header is filled in here; sent 3x
@@ -460,6 +478,16 @@ namespace Net {
     // host: its traffic / trailers for one extra client (around that player; SendTraffic goes to the primary)
     void SendTrafficTo(int slot, const TrafficEntry* e, int count, float simTime);
     void SendTrailersTo(int slot, const TrailerEntry* e, int count, float simTime);
+    // traffic bubbles (see BubblePacket)
+    void SendBubble(int slot, int source, uint16_t members);     // host: to that client; client: "I do bubbles" (to the host)
+    bool BubbleCapable(int slot);                                 // host: that client does bubbles (said so lately)
+    int  BubbleSource();                                          // client: whose traffic we show (-1: no word lately - the old rule)
+    uint16_t BubbleMembers();                                     // client: the slots that show our traffic
+    int  TrafficFrom();
+    bool ExtraClockOffsetMs(int k, double& out);   // our clock minus player k's (from its relayed states)                                           // the slot the traffic / trailer packet being handled comes from
+    // client: our traffic / trailers for another client of our bubble (through the host)
+    void SendTrafficVia(int slot, const TrafficEntry* e, int count, float simTime);
+    void SendTrailersVia(int slot, const TrailerEntry* e, int count, float simTime);
     // The other player's race % now (their newest one moved on by their recent rate, see
     // NetUtil::RacePctAt; `aheadMs` = how far past our clock mapping to look, e.g. half the ping).
     // False if there is no data.

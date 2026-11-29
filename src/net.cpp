@@ -20,7 +20,9 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
-    int         g_lastEventContext = -1;   // race context of the last PKT_EVENT (-1 = not sent)
+    int         g_lastEventContext = -1;
+    int         g_lastEventFrom = 0;        // the Net slot of the player who sent it
+    int         g_extraFrom = 0;            // host: the extra player whose packet Dispatch handles (0 = slot 1)   // race context of the last PKT_EVENT (-1 = not sent)
     SOCKET      g_sock = INVALID_SOCKET;
     sockaddr_in g_peer{};
     bool        g_havePeer = false;     // host: learned from first packet; client: from config
@@ -64,7 +66,18 @@ namespace {
     Remote      g_rem[MAX_PLAYERS];
     int         g_selfSlot = 0;            // client: the slot the host gave us
     int         g_hostMaxPlayers = MAX_PLAYERS;
-    void ResetRemotes() { for (auto& r : g_rem) r = Remote{}; g_selfSlot = 0; g_hostMaxPlayers = MAX_PLAYERS; }
+    // traffic bubbles (BubblePacket)
+    uint32_t    g_bubbleAckTick[MAX_PLAYERS] = {};   // host: when each client last said it does bubbles
+    int         g_bubbleSrc = -1; uint16_t g_bubbleMembers = 0; uint32_t g_bubbleTick = 0;   // client: the host's last word
+    int         g_trafficFrom = 0;                   // the slot of the traffic / trailer packet being handled
+    constexpr uint32_t BUBBLE_FRESH_MS = 6000;   // (a world load stalls a game for seconds)
+    bool BubbleFresh();
+    void ResetRemotes() {
+        for (auto& r : g_rem) r = Remote{};
+        g_selfSlot = 0; g_hostMaxPlayers = MAX_PLAYERS;
+        for (auto& t : g_bubbleAckTick) t = 0;
+        g_bubbleSrc = -1; g_bubbleMembers = 0; g_bubbleTick = 0;
+    }
     // what we kept from the last peer: a new connection (or another peer) starts without it
     void ResetPeerSessionState() {
         g_gridSlotEvent = g_gridSlotTick = 0; memset(g_gridSlot, 0, sizeof(g_gridSlot)); g_gridSlotRacer = false;
@@ -84,6 +97,7 @@ namespace {
     inline uint32_t Tick32() { return GetTickCount(); }
     inline bool     SockReady() { return g_sock != INVALID_SOCKET; }
 #endif
+    bool BubbleFresh() { return g_bubbleTick && Tick32() - g_bubbleTick < BUBBLE_FRESH_MS; }
     // QueryPerformanceCounter milliseconds, wrapped to 32 bits. (A plain double -> uint32_t cast is
     // undefined once the PC has been up for more than 49.7 days.)
     uint32_t NowMs32() { return (uint32_t)(uint64_t)Net::NowMs(); }
@@ -327,6 +341,7 @@ namespace {
     void Dispatch(const char* buf, int len, const sockaddr_in& from);
     void HandleExtra(int k, const char* buf, int len, const sockaddr_in& from);
     void ForwardXHit(int by, const char* buf, int len);
+    void ForwardTraffic(int by, const char* buf, int len);
     int  ExtraByAddr(const sockaddr_in& a) {
         for (int k = 2; k < MAX_PLAYERS; ++k) if (g_rem[k].used && SameAddr(g_rem[k].addr, a)) return k;
         return -1;
@@ -425,6 +440,12 @@ namespace {
         } else if (g_havePeer && from.sin_addr.s_addr != g_peer.sin_addr.s_addr) {
             return;     // the client only listens to the host it dialled
         } else if (h->from != 0) {
+            // our bubble's owner's traffic (another client's, sent on by the host)
+            if ((h->type == PKT_TRAFFIC || h->type == PKT_TRAILER) && h->from < MAX_PLAYERS && h->from == g_bubbleSrc && BubbleFresh()) {
+                g_stats.packetsIn++;
+                Dispatch(buf, len, from);
+                return;
+            }
             // another client, relayed by the host
             if (h->from < MAX_PLAYERS && h->from != g_selfSlot && (Relayed(h->type) || (h->type == PKT_XHIT && g_rem[h->from].used)))
                 HandleExtra(h->from, buf, len, from);
@@ -557,7 +578,9 @@ namespace {
             if (n > MAX_TRAFFIC_PER_PACKET || len < (int)(offsetof(TrafficPacket, e) + n * sizeof(TrafficEntry))) return;
             if (!NetUtil::FiniteWithin(&p->simTime, 1, NetUtil::MAX_SIMTIME_S)) return;
             for (int i = 0; i < n; ++i) if (!NetUtil::ValidTrafficEntry(p->e[i])) return;
+            g_trafficFrom = g_cfg.isHost ? 1 : h->from;
             if (Net::OnTraffic) Net::OnTraffic(p->e, n, (double)p->simTime * 1000.0);
+            g_trafficFrom = 0;
             break;
         }
         case PKT_TRAILER: {
@@ -567,7 +590,9 @@ namespace {
             if (n > MAX_TRAILERS_PER_PACKET || len < (int)(offsetof(TrailerPacket, e) + n * sizeof(TrailerEntry))) return;
             if (!NetUtil::FiniteWithin(&p->simTime, 1, NetUtil::MAX_SIMTIME_S)) return;
             for (int i = 0; i < n; ++i) if (!NetUtil::ValidTrailerEntry(p->e[i])) return;
+            g_trafficFrom = g_cfg.isHost ? 1 : h->from;
             if (Net::OnTrailers) Net::OnTrailers(p->e, n, (double)p->simTime * 1000.0);
+            g_trafficFrom = 0;
             break;
         }
         case PKT_EVENT: {
@@ -582,6 +607,7 @@ namespace {
                 lastEv = p->eventHash; lastEvAt = nowEv;
             }
             g_lastEventContext = JoinUtil::ContextFromWire((uint8_t)p->eventId[39]);
+            g_lastEventFrom = g_cfg.isHost ? (g_extraFrom ? g_extraFrom : 1) : 0;
             if (Net::OnEvent) Net::OnEvent(p->eventHash, id);
             break;
         }
@@ -693,6 +719,23 @@ namespace {
         case PKT_XHIT:          // host: the first client hit another client's car
             if (g_cfg.isHost) ForwardXHit(1, buf, len);
             break;
+        case PKT_BUBBLE:
+            if (len < (int)sizeof(BubblePacket)) return;
+            if (g_cfg.isHost) g_bubbleAckTick[1] = Tick32() ? Tick32() : 1;
+            else if (h->from == 0) {
+                const BubblePacket* p = (const BubblePacket*)buf;
+                if (p->source >= MAX_PLAYERS) return;
+                uint16_t members = (uint16_t)(p->members & ~(1u << g_selfSlot) & ((1u << MAX_PLAYERS) - 2));
+                if (p->source != g_bubbleSrc || members != g_bubbleMembers)
+                    LOG("Net: traffic bubble - we show %s traffic%s (members %02X)", p->source == 0 ? "the host's" : p->source == g_selfSlot ? "our own" : "another player's",
+                        members ? ", and send ours to other players" : "", (unsigned)members);
+                g_bubbleSrc = p->source; g_bubbleMembers = members;
+                g_bubbleTick = Tick32() ? Tick32() : 1;
+            }
+            break;
+        case PKT_XFWD:
+            if (g_cfg.isHost) ForwardTraffic(1, buf, len);
+            break;
         case PKT_HIT: {
             if (len < (int)sizeof(HitPacket)) return;
             const HitPacket* p = (const HitPacket*)buf;
@@ -768,6 +811,22 @@ namespace {
         else if (g_rem[to].used) SendTo(g_rem[to].addr, &p, sizeof(p));
     }
 
+    // host: a client's traffic for another client of its bubble goes on to that client, marked with the sender's slot
+    void ForwardTraffic(int by, const char* buf, int len) {
+        constexpr int hs = (int)sizeof(FwdPacket);
+        if (len < hs + (int)sizeof(PacketHeader) || len - hs > 1400) return;
+        const FwdPacket* f = (const FwdPacket*)buf;
+        int to = f->to;
+        if (to == by || to <= 0 || to >= MAX_PLAYERS) return;
+        char inner[1400]; int n = len - hs;
+        memcpy(inner, buf + hs, n);
+        PacketHeader* ih = (PacketHeader*)inner;
+        if (ih->magic != COOP_MAGIC || ih->version != COOP_VERSION || (ih->type != PKT_TRAFFIC && ih->type != PKT_TRAILER)) return;
+        ih->from = (uint8_t)by;
+        if (to == 1) { if (g_havePeer && g_stats.connected) SendTo(g_peer, inner, n); }
+        else if (g_rem[to].used) SendTo(g_rem[to].addr, inner, n);
+    }
+
     void HandleExtra(int k, const char* buf, int len, const sockaddr_in& from) {
         const PacketHeader* h = (const PacketHeader*)buf;
         Remote& r = g_rem[k];
@@ -803,6 +862,12 @@ namespace {
         }
         case PKT_HIT:           // host: an extra client hit our car (we are its partner)
             if (g_cfg.isHost) RecvHitFrom(k, buf, len);
+            break;
+        case PKT_BUBBLE:
+            if (g_cfg.isHost && len >= (int)sizeof(BubblePacket)) g_bubbleAckTick[k] = Tick32() ? Tick32() : 1;
+            break;
+        case PKT_XFWD:
+            if (g_cfg.isHost) ForwardTraffic(k, buf, len);
             break;
         case PKT_XHIT:
             if (g_cfg.isHost) ForwardXHit(k, buf, len);
@@ -865,7 +930,8 @@ namespace {
             r = Remote{};
             break;
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
-            if (g_cfg.isHost) Dispatch(buf, len, from);
+        case PKT_EVENT: case PKT_ROSTER:        // host: an event this player started (we join it and invite the rest)
+            if (g_cfg.isHost) { g_extraFrom = k; Dispatch(buf, len, from); g_extraFrom = 0; }
             break;
         default: break;   // the extra players don't run events, traffic or pursuits for the others
         }
@@ -911,6 +977,10 @@ bool Net::Init() {
 
     u_long nb = 1;
     ioctlsocket(g_sock, FIONBIO, &nb);
+    // more players' traffic at a low frame rate overflows the default 64 KB and drops packets
+    int sockBuf = 1 << 20;
+    setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, (const char*)&sockBuf, sizeof(sockBuf));
+    setsockopt(g_sock, SOL_SOCKET, SO_SNDBUF, (const char*)&sockBuf, sizeof(sockBuf));
 
     // Windows: ignore ICMP "port unreachable" resets on UDP so recvfrom doesn't keep failing
     // while the other side isn't running yet.
@@ -997,7 +1067,7 @@ void Net::Shutdown() {
 void Net::Poll() {
     if (g_sock == INVALID_SOCKET) return;
     char buf[1500];
-    for (int i = 0; i < 256; ++i) {
+    for (int i = 0; i < 1024; ++i) {
         sockaddr_in from{}; int fromLen = sizeof(from);
         int r = recvfrom(g_sock, buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
         if (r <= 0) break;
@@ -1249,6 +1319,7 @@ void Net::SendEvent(uint32_t eventHash, const char* eventId, int context) {
     for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));   // important + tiny: send 3 copies (UDP)
 }
 int Net::LastEventContext() { return g_lastEventContext; }
+int Net::LastEventFrom() { return g_lastEventFrom; }
 
 // Clock mapping (our ms - peer ms). The raw estimate (fastest packet in the last ~0.5 s) jumps by a
 // few ms whenever that packet ages out, which would make remote cars jump. So we glide the estimate
@@ -1418,6 +1489,58 @@ void Net::SendTrafficTo(int k, const TrafficEntry* e, int count, float simTime) 
     memcpy(p.e, e, count * sizeof(TrafficEntry));
     SendTo(g_rem[k].addr, &p, (int)(offsetof(TrafficPacket, e) + count * sizeof(TrafficEntry)));
 }
+void Net::SendBubble(int k, int source, uint16_t members) {
+    if (k < 0 || k >= MAX_PLAYERS || source < 0 || source >= MAX_PLAYERS) return;
+    BubblePacket p{};
+    FillHeader(p.h, PKT_BUBBLE);
+    p.source = (uint8_t)source; p.members = members;
+    if (!g_cfg.isHost) { if (g_havePeer && g_stats.connected) SendTo(g_peer, &p, sizeof(p)); return; }   // client: "I do bubbles"
+    if (k == 1) { if (g_havePeer && g_stats.connected) SendTo(g_peer, &p, sizeof(p)); }
+    else if (k >= 2 && g_rem[k].used) SendTo(g_rem[k].addr, &p, sizeof(p));
+}
+bool Net::BubbleCapable(int k) {
+    if (!g_cfg.isHost || k < 1 || k >= MAX_PLAYERS || !g_bubbleAckTick[k]) return false;
+    if (k == 1 ? !g_stats.connected : !g_rem[k].used) return false;
+    return Tick32() - g_bubbleAckTick[k] < 10000;   // (a client's world load stops its acks for seconds)
+}
+int Net::BubbleSource() { return (!g_cfg.isHost && BubbleFresh()) ? g_bubbleSrc : -1; }
+uint16_t Net::BubbleMembers() { return (!g_cfg.isHost && BubbleFresh()) ? g_bubbleMembers : 0; }
+int Net::TrafficFrom() { return g_trafficFrom; }
+bool Net::ExtraClockOffsetMs(int k, double& out) {
+    if (!Net::ExtraConnected(k) || g_rem[k].count == 0) return false;
+    const Remote& r = g_rem[k];
+    double raw = 1e300;
+    for (int i = 0; i < r.count; ++i) { const TimedSnap& t = r.ring[(r.head + 31 - i) % 32]; raw = (std::min)(raw, t.recvMs - t.sendMs); }
+    out = (r.haveOff && fabs(raw - r.offEst) <= 50.0) ? r.offEst : raw;   // (a world reload restarts its clock: as SampleExtra)
+    return true;
+}
+static void SendVia(int k, const void* inner, int n) {
+    if (g_cfg.isHost || k < 1 || k >= MAX_PLAYERS || k == g_selfSlot || !g_stats.connected || !g_havePeer || n > 1400) return;
+    char buf[sizeof(FwdPacket) + 1400];
+    FwdPacket f{};
+    FillHeader(f.h, PKT_XFWD);
+    f.to = (uint8_t)k;
+    memcpy(buf, &f, sizeof(f)); memcpy(buf + sizeof(f), inner, n);
+    SendTo(g_peer, buf, (int)sizeof(f) + n);
+}
+void Net::SendTrafficVia(int k, const TrafficEntry* e, int count, float simTime) {
+    TrafficPacket p{};
+    FillHeader(p.h, PKT_TRAFFIC);
+    if (count > MAX_TRAFFIC_PER_PACKET) count = MAX_TRAFFIC_PER_PACKET;
+    if (count < 0 || !e) count = 0;
+    p.count = (uint8_t)count; p.simTime = simTime;
+    memcpy(p.e, e, count * sizeof(TrafficEntry));
+    SendVia(k, &p, (int)(offsetof(TrafficPacket, e) + count * sizeof(TrafficEntry)));
+}
+void Net::SendTrailersVia(int k, const TrailerEntry* e, int count, float simTime) {
+    TrailerPacket p{};
+    FillHeader(p.h, PKT_TRAILER);
+    if (count > MAX_TRAILERS_PER_PACKET) count = MAX_TRAILERS_PER_PACKET;
+    if (count < 0 || !e) count = 0;
+    p.count = (uint8_t)count; p.simTime = simTime;
+    memcpy(p.e, e, count * sizeof(TrailerEntry));
+    SendVia(k, &p, (int)(offsetof(TrailerPacket, e) + count * sizeof(TrailerEntry)));
+}
 void Net::SendTrailersTo(int k, const TrailerEntry* e, int count, float simTime) {
     if (!g_cfg.isHost || k < 2 || k >= MAX_PLAYERS || !g_rem[k].used) return;
     TrailerPacket p{};
@@ -1573,6 +1696,7 @@ void Net::SendHitTo(int slot, const float* dv) {
 void (*Net::OnCarHit)(uint16_t, const float*) = nullptr;
 void Net::SendCarHit(uint16_t id, const float* dv) {
     if (!g_stats.connected) return;
+    if (!g_cfg.isHost && NetUtil::TrafficIdIsClients(id)) return;   // a car of our bubble's owner (another client): the host has no such car
     static uint32_t seq = GetTickCount();
     CarHitPacket p{};
     FillHeader(p.h, PKT_CARHIT);
@@ -1583,6 +1707,7 @@ void Net::SendCarHit(uint16_t id, const float* dv) {
 void (*Net::OnCarWreck)(uint16_t) = nullptr;
 void Net::SendCarWreck(uint16_t id) {
     if (!g_stats.connected) return;
+    if (!g_cfg.isHost && NetUtil::TrafficIdIsClients(id)) return;   // (as SendCarHit)
     static uint32_t seq = GetTickCount() ^ 0x5A5A0000u;
     CarHitPacket p{};
     FillHeader(p.h, PKT_CARHIT);
@@ -1593,6 +1718,7 @@ void Net::SendCarWreck(uint16_t id) {
 void (*Net::OnCarHold)(const CarHoldPacket&) = nullptr;
 void Net::SendCarHold(uint16_t id, bool last, const float* pos, const float* rot, const float* vel, const float* av) {
     if (!g_stats.connected) return;
+    if (!g_cfg.isHost && NetUtil::TrafficIdIsClients(id)) return;   // (as SendCarHit)
     CarHoldPacket p{};
     FillHeader(p.h, PKT_CARHOLD);
     p.id = id; p.last = last ? 1 : 0;

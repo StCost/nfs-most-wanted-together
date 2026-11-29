@@ -122,13 +122,18 @@ namespace CoopRace {
         int r = b & 0x7F;
         return (r == kRoleNormal || r == kRoleRival || r == kRoleHelper) ? r : kRoleUnknown;
     }
-    // The roster entry of the helper: the one the sender marked as the helper, else (a 1.7.9 sender)
-    // the entry at the helper's opponent index. -1 = none.
-    inline int RosterHelperEntry(const int* roles, int n, int helperOpp) {
-        bool anyRole = false;
-        for (int i = 0; i < n; ++i) { if (roles[i] == kRoleHelper) return i; if (roles[i] != kRoleUnknown) anyRole = true; }
-        if (anyRole) return -1;   // a roster with roles but no helper: the sender had none
-        return (helperOpp >= 0 && helperOpp < n) ? helperOpp : -1;
+    // The roster entry of the nth helper (0 = the first; 3+ players have more): the nth entry the sender
+    // marked as a helper, else (a 1.7.9 sender) the entry at that helper's opponent index. -1 = none.
+    inline int RosterHelperEntry(const int* roles, int n, int helperOpp, int nth = 0) {
+        bool anyRole = false; int seen = 0;
+        if (nth < 0) return -1;
+        for (int i = 0; i < n; ++i) {
+            if (roles[i] == kRoleHelper && seen++ == nth) return i;
+            if (roles[i] != kRoleUnknown) anyRole = true;
+        }
+        if (anyRole) return -1;   // a roster with roles but not that many helpers: the sender had none for it
+        int at = helperOpp + nth;
+        return (helperOpp >= 0 && at < n) ? at : -1;
     }
 
     // The helper's car. A racer built with no customization record (the model swapped in, the

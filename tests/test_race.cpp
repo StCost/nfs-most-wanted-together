@@ -144,6 +144,13 @@ TEST(race_roster_role_byte) {
     CHECK_EQ(RosterHelperEntry(old, 2, 1), 1);           // 1.7.9 sender: by opponent index
     CHECK_EQ(RosterHelperEntry(old, 1, 1), -1);
     CHECK_EQ(RosterHelperEntry(old, 0, 0), -1);
+    int three[5] = { kRoleRival, kRoleHelper, kRoleHelper, kRoleHelper, kRoleNormal };
+    CHECK_EQ(RosterHelperEntry(three, 5, 1, 0), 1);
+    CHECK_EQ(RosterHelperEntry(three, 5, 1, 2), 3);
+    CHECK_EQ(RosterHelperEntry(three, 5, 1, 3), -1);     // no 4th helper
+    CHECK_EQ(RosterHelperEntry(marked, 3, 1, 1), -1);
+    CHECK_EQ(RosterHelperEntry(old, 2, 0, 1), 1);         // 1.7.9 sender: by opponent index
+    CHECK_EQ(RosterHelperEntry(three, 5, 1, -1), -1);
 }
 
 TEST(race_helper_always_gets_a_parts_record) {

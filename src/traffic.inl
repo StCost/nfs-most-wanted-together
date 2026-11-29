@@ -163,6 +163,8 @@ namespace {
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
     bool   g_trafficNear = false;
+    int    g_trafficSrc = 0;            // client, while g_trafficNear: whose traffic we show (0 the host, else the bubble's owner)
+    bool   BubbleSendTime(double& sendMs);
     // In a race the client never removes or replaces its own traffic: race scripts own some of those
     // cars (drag races), and removing one crashed the game (0x5FD94A). Cops and race opponents are
     // still mirrored. With [Traffic] SharedInRaces the host's traffic cars are shown by binding each one
@@ -201,11 +203,14 @@ namespace {
         memcpy(tmp, e, (size_t)count * sizeof(TrafficEntry));
         count = NetUtil::DedupTrafficEntries(tmp, count);
         e = tmp;
+        bool fromClient = !g_cfg.isHost && Net::TrafficFrom() != 0;   // our bubble's owner's cars (another client's)
         for (int i = 0; i < count; ++i) {
-            // the host accepts only the client's own cops; the client accepts the host's cars
-            if (!NetUtil::TrafficIdAccepted(e[i].id, g_cfg.isHost)) continue;
+            // the host accepts only the client's own cops; the client accepts the host's cars (or its bubble owner's)
+            if (fromClient ? !NetUtil::TrafficIdIsClients(e[i].id) : !NetUtil::TrafficIdAccepted(e[i].id, g_cfg.isHost)) continue;
             bool racer = (e[i].flags & 2) != 0;
             if (!g_cfg.isHost && !racer && !g_trafficNear) continue;   // far from the host: own traffic
+            if (!g_cfg.isHost && !racer && fromClient != (g_trafficSrc != 0)) continue;   // not whose traffic we show now
+            if (fromClient && racer) continue;
             if (!g_cfg.isHost && !racer && g_clientRacing && !g_cfg.trafficSharedInRaces && !(e[i].flags & 1)) continue;   // in a race: own traffic too
             Mirror* m = FindMirror(e[i].id);
             if (m && m->n) {
@@ -256,8 +261,9 @@ namespace {
     int    g_trailerKeys = 0;      // statistics
     void OnTrailerPacket(const TrailerEntry* e, int count, double sendMs) {
         g_lastTrailerPkt = Net::LocalClockMs();
+        bool fromClient = !g_cfg.isHost && Net::TrafficFrom() != 0;
         for (int i = 0; i < count; ++i) {
-            if (!NetUtil::TrafficIdAccepted(e[i].id, g_cfg.isHost)) continue;
+            if (fromClient ? !NetUtil::TrafficIdIsClients(e[i].id) : !NetUtil::TrafficIdAccepted(e[i].id, g_cfg.isHost)) continue;
             Mirror* m = FindMirror(e[i].id);
             if (!m || m->racer) continue;
             NetUtil::MotionKey k;
@@ -839,8 +845,15 @@ bool Game::InstallTrafficHooks() {
         LOG("Traffic: new traffic / cops never right in front of the other player - spot checks hooked: traffic %s, cops %d/4 (NoSpawnNearPlayers=%d)",
             t ? "ok" : "FAIL", cops, (int)g_cfg.trafficNoSpawnNearPlayers);
     }
-    Net::OnTraffic = [](const TrafficEntry* e, int count, double sendMs) { if (g_coopLinked) OnTrafficPacket(e, count, sendMs); };
-    Net::OnTrailers = [](const TrailerEntry* e, int count, double sendMs) { if (g_coopLinked) OnTrailerPacket(e, count, sendMs); };
+    // (a client: another client's traffic only from the bubble's owner we show now - a late packet of the last one is dropped)
+    Net::OnTraffic = [](const TrafficEntry* e, int count, double sendMs) {
+        if (!g_coopLinked || !BubbleSendTime(sendMs)) return;
+        OnTrafficPacket(e, count, sendMs);
+    };
+    Net::OnTrailers = [](const TrailerEntry* e, int count, double sendMs) {
+        if (!g_coopLinked || !BubbleSendTime(sendMs)) return;
+        OnTrailerPacket(e, count, sendMs);
+    };
     Net::OnRacerName = &OnRacerName;
     Net::OnCarHit = [](uint16_t id, const float* dv) { if (!g_coopLinked) return; __try { OnCarHitImpl(id, dv); } __except (EXCEPTION_EXECUTE_HANDLER) {} };
     Net::OnCarWreck = [](uint16_t id) { if (!g_coopLinked) return; __try { OnCarWreckImpl(id); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Cops: exception wrecking our cop %u", (unsigned)id); } };
@@ -1486,6 +1499,110 @@ static void NoSpawnStatusTick(double now) {
         lastT, lastC, lastW);
 }
 
+// ---- traffic bubbles (host, 3+ players; clients that do them) ----
+// Each client shows the traffic of one source: the host's (near the host), the first player of a bubble
+// it is in (another client streams its game's cars to it), or its own game's (alone). The host decides and
+// tells each client (PKT_BUBBLE, 2 Hz). Entering a source's range takes 350 m, leaving 450 m; a client changes
+// at most once in 15 s, unless its source is gone. Each bubble's cops are its owner's (the game's own cop
+// limit applies to each one), a player in a race shows its race's traffic.
+struct BubbleSlot { int src = -1; double changedAt = -1e9, ownSince = 0; };
+static BubbleSlot g_bub[MAX_PLAYERS];
+// the host's cars go to a client that does bubbles only while it shows the host's traffic
+static bool HostFeeds(int k) { return !Net::BubbleCapable(k) || g_bub[k].src <= 0; }   // (also before the first word)
+static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
+    static double next = 0;
+    double wall = (double)GetTickCount64();   // (wall clock: under load the sim clock runs slower than real time)
+    if (wall < next) return;
+    next = wall + 500;
+    bool cap[MAX_PLAYERS] = {}, in[MAX_PLAYERS] = {}, racing[MAX_PLAYERS] = {}, withHost[MAX_PLAYERS] = {};
+    const float* pos[MAX_PLAYERS] = {};
+    for (int k = 1; k < MAX_PLAYERS; ++k) {
+        cap[k] = Net::BubbleCapable(k);
+        if (!cap[k]) {
+            if (g_bub[k].src >= 0) LOG("Traffic: bubbles - player %d stopped answering, back to the host's traffic", k);
+            g_bub[k] = BubbleSlot{}; continue;
+        }
+        const Net::Snapshot& s = k == Net::PrimarySlot() ? Net::Latest() : Net::ExtraLatest(k);
+        in[k] = s.valid && s.s.hasCar && s.s.gameFlowState == 6;
+        pos[k] = s.s.pos;
+        racing[k] = in[k] && s.s.inRace;
+        withHost[k] = racing[k] && hostEv && s.s.eventHash == hostEv;
+    }
+    auto owner = [&](int j) { return j >= 1 && j < MAX_PLAYERS && cap[j] && in[j] && !racing[j] && g_bub[j].src == j; };
+    auto valid = [&](int k, int src) {
+        if (src == k) return true;
+        if (src == 0) return hostPos != nullptr;
+        return owner(src);
+    };
+    for (int k = 1; k < MAX_PLAYERS; ++k) {
+        if (!cap[k]) continue;
+        BubbleSlot& b = g_bub[k];
+        int want = k;
+        if (!in[k]) want = k;
+        else if (withHost[k]) want = 0;
+        else if (racing[k]) want = k;
+        else {
+            bool hostOk = hostPos && (!hostEv || k == Net::PrimarySlot());   // (the first client: as before, also while the host races)
+            if (hostOk && Dist(hostPos, pos[k]) < (b.src == 0 ? 450.f : 350.f)) want = 0;
+            else {
+                int best = -1;
+                for (int j = 1; j < MAX_PLAYERS; ++j) {
+                    if (j == k || !owner(j) || Dist(pos[j], pos[k]) >= (b.src == j ? 450.f : 350.f)) continue;
+                    // the first one there streams: an owner joins only one that was there before it
+                    if (b.src == k && !(g_bub[j].ownSince < b.ownSince || (g_bub[j].ownSince == b.ownSince && j < k))) continue;
+                    if (best < 0 || g_bub[j].ownSince < g_bub[best].ownSince) best = j;
+                }
+                if (best >= 0) want = best;
+            }
+        }
+        if (want == b.src) continue;
+        bool must = b.src < 0 || !valid(k, b.src) || !in[k] || withHost[k] || racing[k];
+        if (!must && wall - b.changedAt < 15000) continue;
+        if (want == 0 || want == k) LOG("Traffic: bubbles - player %d shows %s", k, want == 0 ? "the host's traffic" : "its own traffic");
+        else LOG("Traffic: bubbles - player %d shows the traffic of player %d", k, want);
+        b.src = want; b.changedAt = wall;
+        if (want == k) b.ownSince = wall;
+    }
+    for (int k = 1; k < MAX_PLAYERS; ++k) {
+        if (!cap[k] || g_bub[k].src < 0) continue;
+        uint16_t members = 0;
+        for (int j = 1; j < MAX_PLAYERS; ++j) if (j != k && cap[j] && g_bub[j].src == k) members |= (uint16_t)(1u << j);
+        Net::SendBubble(k, g_bub[k].src, members);
+    }
+}
+
+// client: false for another client's traffic that isn't from the bubble owner we show now (a late packet
+// of the last one); the owner's send times are put on the host's clock, the one all mirrors are drawn on
+namespace {
+bool BubbleSendTime(double& sendMs) {
+    int from = Net::TrafficFrom();
+    if (g_cfg.isHost || from == 0) return true;
+    if (!g_trafficNear || from != g_trafficSrc) return false;
+    double off = 0;
+    if (!Net::ExtraClockOffsetMs(from, off)) return false;
+    sendMs += off - Net::PeerClockOffsetMs();
+    return true;
+}
+}
+
+// client, owner of a bubble: our cars around each player that shows our traffic (20 Hz, through the host)
+static void SendToBubble(uint16_t members) {
+    static int turn[MAX_PLAYERS] = {};
+    float simT = Game::SimTimeSec();
+    for (int k = 1; k < MAX_PLAYERS; ++k) {
+        if (!(members & (1u << k)) || k == Net::SelfSlot()) continue;
+        const Net::Snapshot& s = Net::ExtraLatest(k);
+        if (!s.valid || !s.s.hasCar || s.s.gameFlowState != 6) continue;
+        TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
+        void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
+        int n = CollectOwned({ VL_AICOPS, VL_AITRAFFIC }, s.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k]);
+        Net::SendTrafficVia(k, out, n, simT);
+        TrailerEntry trl[MAX_TRAILERS_PER_PACKET];
+        int nt = CollectTrailers(outIv, out, n, trl, MAX_TRAILERS_PER_PACKET);
+        Net::SendTrailersVia(k, trl, nt, simT);
+    }
+}
+
 static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     double now = Net::LocalClockMs();
     FlushNisDoomed(Game::GameFlowState() == 6);
@@ -1496,6 +1613,13 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     // 450 m of us - farther away its own game drives its own traffic, as the partner's does); in a race
     // they are in with us, our AI racers always go too (their racers follow ours, like the partner's)
     uint32_t hostEv = Game::CurrentEventHash();
+    if (!g_cfg.isHost && connected) {   // "I do traffic bubbles" (the host decides only for clients that said so)
+        static ULONGLONG nextAck = 0;   // (wall clock: under load the sim clock runs slower than real time)
+        ULONGLONG wallNow = GetTickCount64();
+        if (wallNow >= nextAck) { nextAck = wallNow + 1000; Net::SendBubble(0, 0, 0); }
+    }
+    if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb) BubbleTick(now, RB_GetVec(myRb, RB_GetPosition), hostEv);
+    else if (g_cfg.isHost) BubbleTick(now, nullptr, hostEv);
     if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb) {
         static double nextExtra = 0;
         static int turn[MAX_PLAYERS] = {};
@@ -1508,7 +1632,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
                 const Net::Snapshot& xs = Net::ExtraLatest(k);
                 if (!xs.valid || !xs.s.hasCar || xs.s.gameFlowState != 6) continue;
                 bool racing = hostEv && xs.s.inRace && xs.s.eventHash == hostEv;
-                bool nearUs = Dist(hp, xs.s.pos) <= 450.f;
+                bool nearUs = Dist(hp, xs.s.pos) <= 450.f && HostFeeds(k);
                 if ((hostEv && !racing) || !(nearUs || racing)) continue;
                 TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
                 void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
@@ -1556,12 +1680,13 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
         // host: in a race its AI opponents always go too (the client's own racers follow them)
         bool inRace = false;
         { void* rs = nullptr; int mode = 0; inRace = Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 1; }
-        if (sendNow && (distToPeer <= 450.f || inRace)) {
+        bool feeds = distToPeer <= 450.f && HostFeeds(1);
+        if (sendNow && (feeds || inRace)) {
             TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
             { static int lastRacers = -1; void** rb_ = nullptr; int nr = inRace ? ListSize(VL_AIRACERS, &rb_) : 0;
               if (nr != lastRacers) { lastRacers = nr; LOG("Race: sending %d racer slot(s) to the client (in race %d)", nr, (int)inRace); } }
             void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
-            g_sentCount = distToPeer <= 450.f
+            g_sentCount = feeds
                 ? CollectOwned({ VL_AIRACERS, VL_AICOPS, VL_AITRAFFIC }, peer.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &g_sendTurn)
                 : CollectOwned({ VL_AIRACERS }, peer.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &g_sendTurn);
             float simT = Game::SimTimeSec();
@@ -1617,25 +1742,36 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     }
 
     // ---- client ----
-    bool isNear = g_trafficNear ? distToPeer < 450.f : distToPeer < 350.f;
+    // traffic bubbles: the host says whose traffic we show (else the old rule: the host's within 350 / 450 m)
+    int bsrc = Net::BubbleSource(), self = Net::SelfSlot();
+    bool bubbled = bsrc >= 0 && self > 0;
+    bool isNear = bubbled ? bsrc != self : g_trafficNear ? distToPeer < 450.f : distToPeer < 350.f;
+    int src = isNear && bubbled ? bsrc : 0;
     // not more than one switch every 15 s: each one removes and rebuilds all traffic around us (with
-    // SmoothHandover it hands cars over instead, but a quick back-and-forth still churns them)
+    // SmoothHandover it hands cars over instead, but a quick back-and-forth still churns them); with
+    // bubbles the host keeps to that itself
     static double lastFlip = -1e9;
     if (lastFlip > now) lastFlip = -1e9;                         // the sim clock restarted (world reload)
-    if (isNear != g_trafficNear && now - lastFlip < 15000) isNear = g_trafficNear;
-    if (isNear != g_trafficNear) {
+    if (!bubbled && isNear != g_trafficNear && now - lastFlip < 15000) { isNear = g_trafficNear; src = g_trafficSrc; }   // (keep the bubble we were in)
+    bool srcChanged = isNear && g_trafficNear && src != g_trafficSrc;   // from one bubble's traffic to another's
+    if (isNear != g_trafficNear || srcChanged) {
         lastFlip = now;
         g_trafficNear = isNear;
         bool smoothNow = SmoothHandover() && !g_clientRacing;
-        LOG("Traffic: %s the host (%.0f m) - %s", isNear ? "near" : "away from", distToPeer,
-            isNear ? (smoothNow ? "mirroring host traffic (our cars stay until out of view, host cars appear out of view)" : "mirroring host traffic")
-                   : (smoothNow ? "using own traffic (the host's cars around us drive on as ours)" : "using own traffic"));
+        if (isNear && src != 0)
+            LOG("Traffic: in player %d's traffic bubble (%.0f m from the host) - %s", src, distToPeer,
+                smoothNow ? "mirroring their traffic (our cars stay until out of view, theirs appear out of view)" : "mirroring their traffic");
+        else
+            LOG("Traffic: %s the host (%.0f m) - %s", isNear ? "near" : "away from", distToPeer,
+                isNear ? (smoothNow ? "mirroring host traffic (our cars stay until out of view, host cars appear out of view)" : "mirroring host traffic")
+                       : (smoothNow ? "using own traffic (the host's cars around us drive on as ours)" : "using own traffic"));
         g_handoverLogs = 0;
-        if (!isNear) {
-            if (smoothNow) ReleaseHostTraffic("left the host's traffic");
+        if (!isNear || srcChanged) {
+            if (smoothNow) ReleaseHostTraffic(srcChanged ? "now in another player's traffic" : "left the host's traffic");
             for (auto& m : g_mirrors) if (m.used && !m.racer) RemoveMirror(m);
         }
     }
+    g_trafficSrc = isNear ? src : 0;
     {
         void* rs = nullptr; int mode = 0; void* parms = nullptr; int type = -1;
         if (Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 1 &&
@@ -1695,7 +1831,10 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     bool smooth = SmoothHandover();
     NetUtil::CamView cam = smooth ? ReadCamera(myPos) : NetUtil::CamView{};
     if (smooth) g_hoRetiredGone += TickRetired(cam);
-    if (!isNear) { g_sentCount = 0; g_mirrorCount = MaintainMirrors(now); return; }   // race opponents only
+    if (!isNear) {   // race opponents only; our cars to the players of our bubble
+        if (uint16_t members = Net::BubbleMembers()) { if (sendNow) SendToBubble(members); }
+        g_sentCount = 0; g_mirrorCount = MaintainMirrors(now); return;
+    }
 
     // remove our own (non-mirror) traffic cars, a few per frame. Our own cops stay: they belong to
     // our pursuit and are sent to the host. SmoothHandover: only cars that are off screen (the rest
@@ -1720,7 +1859,8 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     }
     if (sendNow) {
         TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
-        g_sentCount = CollectOwned({ VL_AICOPS }, peer.s.pos, out, 8);
+        // in another player's bubble the host is far: none of ours for it
+        g_sentCount = g_trafficSrc == 0 ? CollectOwned({ VL_AICOPS }, peer.s.pos, out, 8) : 0;
         Net::SendTraffic(out, g_sentCount, Game::SimTimeSec());   // also when empty: tells the host our cops are gone
     }
     g_mirrorCount = MaintainMirrors(now);
@@ -1756,7 +1896,8 @@ static void TakeLocalHits(void* lrb, DWORD now) {
         if (m.localSince) {   // ours already: a little longer while we still touch it
             bool touching = HitUtil::StillTouching(lp, cp);
             if (touching && HitUtil::CopyWasHit(m.localV0, RB_GetVec(rb, RB_GetLinearVelocity))) m.localTouched = true;
-            if (touching && now - m.localSince < HitUtil::LOCAL_HIT_MAX_MS && (int)(m.localUntil - (now + 600)) < 0)
+            // (signed: localSince is now|1, one ms past an even `now` - unsigned that wrapped to "too long")
+            if (touching && (int)(now - m.localSince) < (int)HitUtil::LOCAL_HIT_MAX_MS && (int)(m.localUntil - (now + 600)) < 0)
                 m.localUntil = now + 600;
             continue;
         }

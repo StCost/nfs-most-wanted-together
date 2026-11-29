@@ -263,7 +263,7 @@ namespace {
     uint32_t g_inviteHash = 0; char g_inviteId[40] = ""; DWORD g_inviteUntil = 0, g_inviteNext = 0;
     int      g_inviteCtx = -1;
     // the other player's invitation we're still working towards (results -> free roam -> main menu -> load)
-    JoinUtil::Pending g_pending; char g_pendingId[41] = "";
+    JoinUtil::Pending g_pending; char g_pendingId[41] = ""; int g_pendingFrom = 0;   // (the Net slot that started it)
     void SendInvite() {
         for (int i = 0; i < g_inviteN; ++i) {
             RosterPacket rp{};
@@ -319,9 +319,12 @@ static void EventTickImpl(bool connected) {
         if (parms && id) {
             uint32_t h = EventHashOf(parms);
             LOG("Event: race parameters now %s (%08X), mode %d, context %d", id, h, mode, ctx);
-            if (h == g_joiningEvent) {
+            // we started it because the peer did: don't echo - but the host passes an event a client started
+            // on to every player (the clients only hear the host; the one who started it is in it already)
+            bool joined = h == g_joiningEvent, relay = joined && g_cfg.isHost && Net::PlayerCount() >= 3;
+            if (joined) g_joiningEvent = 0;
+            if (joined && !relay) {
                 sprintf_s(g_eventStatus, "joined %s", id);
-                g_joiningEvent = 0;                          // we started it because the peer did: don't echo
             } else if (Prologue::IsPrologueEvent(id)) {
                 // the prologue: the other game loads the same event by itself (its own chain), the start waits for it
                 LOG("Event: prologue event - not sent (each game runs its own prologue, the start waits for the other player)");
@@ -346,7 +349,14 @@ static void EventTickImpl(bool connected) {
         DWORD now = GetTickCount();
         const Net::Snapshot& pr = Net::Latest();
         // a partner still on the results of the previous race reports inRace too: only being in OUR event counts
-        if (!connected || (int)(now - g_inviteUntil) > 0 || (pr.valid && pr.s.inRace && pr.s.eventHash == g_inviteHash)) g_inviteHash = 0;
+        bool allIn = pr.valid && pr.s.inRace && pr.s.eventHash == g_inviteHash;
+        if (g_cfg.isHost)     // the host invites every player
+            for (int k = 2; k < MAX_PLAYERS; ++k) {
+                if (!Net::ExtraConnected(k)) continue;
+                const Net::Snapshot& xs = Net::ExtraLatest(k);
+                if (!(xs.valid && xs.s.inRace && xs.s.eventHash == g_inviteHash)) allIn = false;
+            }
+        if (!connected || (int)(now - g_inviteUntil) > 0 || allIn) g_inviteHash = 0;
         else if (pr.valid && JoinUtil::PeerBusyElsewhere(g_inviteHash, pr.s.eventHash, pr.s.inRace != 0, pr.s.finished != 0) &&
                  (int)(now - (g_inviteUntil - 12000)) > 4000) {   // still so after 4 s (a results screen is left by then)
             // they're driving another event: they stay in it (their side says so too) - we go alone
@@ -365,7 +375,7 @@ static void EventTickImpl(bool connected) {
     // the other player's invitation we're working towards: retry each second until we're in it
     if (g_pending.hash) {
         DWORD now = GetTickCount();
-        const Net::Snapshot& pr = Net::Latest();
+        const Net::Snapshot& pr = g_pendingFrom == Net::PrimarySlot() ? Net::Latest() : Net::ExtraLatest(g_pendingFrom);
         int flow = Game::GameFlowState();
         static int lastFlow = -1; static DWORD flowSince = 0; static DWORD nextTry = 0;
         if (flow != lastFlow) { lastFlow = flow; flowSince = now; }
@@ -408,7 +418,7 @@ bool Game::InstallEventSync() {
         bool keep = false;
         __try { keep = OnEventPacket(hash, id, true, ctx); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Event: exception handling peer event"); }
         if (keep && g_pending.hash != hash) {   // a step on the way (menu, results, main menu): keep working on it
-            g_pending.hash = hash; g_pending.since = GetTickCount(); g_pending.context = ctx;
+            g_pending.hash = hash; g_pending.since = GetTickCount(); g_pending.context = ctx; g_pendingFrom = Net::LastEventFrom();
             strncpy_s(g_pendingId, id, _TRUNCATE);
         }
     };

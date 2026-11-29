@@ -425,7 +425,8 @@ void Pad::Tick(int flow) {
     DWORD now = GetTickCount();
     bool scan = false;
     LONG dc = g_devChangeAt;
-    if (dc && now - (DWORD)dc > 700) { InterlockedExchange(&g_devChangeAt, 0); scan = true; }   // let the driver settle
+    // (signed: the window thread may stamp it after our `now` was read - unsigned that wrapped to "long ago")
+    if (dc && (int)(now - (DWORD)dc) > 700) { InterlockedExchange(&g_devChangeAt, 0); scan = true; }   // let the driver settle
     if (now - g_lastCheck >= 2000) {
         g_lastCheck = now;
         uint32_t sig = PadSignature();

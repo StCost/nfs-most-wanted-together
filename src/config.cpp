@@ -59,7 +59,7 @@ void Config::Load(const char* ini) {
     sharedMilestones = ReadInt(ini, "Career", "SharedMilestones", 1) != 0;
     startTogether = ReadInt(ini, "Coop", "StartTogether", 1) != 0;
     separateGridSlots = ReadInt(ini, "Coop", "SeparateGridSlots", 1) != 0;
-    maxCars = ReadInt(ini, "Traffic", "MaxCars", 40);
+    maxCars = ReadInt(ini, "Traffic", "MaxCars", 64);
     // 64 at most: past ~64 cars in the world the game builds no more (PVehicle construction returns nothing - another
     // pool of the game, not looked into; it fails cleanly). Up to there the lists and the ride slots grow (budget.inl)
     if (maxCars < 20) maxCars = 20; if (maxCars > 64) maxCars = 64;

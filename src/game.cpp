@@ -1000,8 +1000,10 @@ static bool BossRaceStarting() {
 // builds its racer list, read by the car factory below.
 namespace {
     bool     g_helperOn = false;        // this race load added the helper
-    int      g_helperOpp = -1;          // its opponent index (= the event's own opponent count)
-    int      g_helperSlot = -1;         // its GRacerInfo slot in GRaceStatus
+    int      g_helperOpp = -1;          // the first one's opponent index (= the event's own opponent count)
+    int      g_helperN = 0;             // helpers: one fewer than the players (3+ players: more than one)
+    int      g_helperSlot = -1;         // the first one's GRacerInfo slot in GRaceStatus
+    int      g_helperSlots[MAX_PLAYERS] = {};   // each helper's GRacerInfo slot (set to -1 by each race load)
     int      g_bossRacerBuilds = 0;     // AI racer cars built for this rival race so far
     bool     g_helperPeerRoster = false;// the client joined with the host's roster: its helper car is entry g_helperOpp
     bool     g_partnerOn = false;       // this rival race load added a racer slot for the other player
@@ -1013,6 +1015,7 @@ namespace {
     // snapshots (extras.inl). Every game adds them in Net slot order, so the AI racers' slots still match.
     int      g_racerBuilds = 0;         // AI racer cars built since the racer list was made
     int      g_xOppFirst = -1, g_xOppN = 0;   // the other players' opponent indexes
+    int      g_peerOpp = -1;                  // the partner's racer (not a rival race): added after the event's opponents
     int      g_xOppPlayer[MAX_PLAYERS] = {};  // ... and whose each one is (Net slot)
     int      g_xRacerSlot[MAX_PLAYERS] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // GRacerInfo slot by Net slot
     void*    g_xRacerIv[MAX_PLAYERS] = {};    // their racer cars by Net slot
@@ -1031,6 +1034,8 @@ namespace {
         return (int)(off / 0x194);
     }
     int RacerRoleOfSlot(int slot) {
+        if (g_helperOn && slot >= 0)
+            for (int h = 1; h < g_helperN && h < MAX_PLAYERS; ++h) if (g_helperSlots[h] == slot) return CoopRace::kRoleHelper;
         return CoopRace::RacerRoleOf(slot, g_bossRaceOn, g_helperOn ? g_helperSlot : -1, g_partnerOn ? g_partnerSlot : -1);
     }
 }
@@ -1187,15 +1192,18 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
     using Fn = void* (__cdecl*)(SimParam);
     VehicleParams* vp = (VehicleParams*)p.mData;
     bool replaced = false;
+    int racerIdx = -1;
     if (vp && vp->carClass == DRV_RACER) {
-        int idx = g_racerBuilds++;
+        int idx = racerIdx = g_racerBuilds++;
         if (g_xOppN > 0 && idx >= g_xOppFirst && idx < g_xOppFirst + g_xOppN) {
             if (BossRaceStarting()) ++g_bossRacerBuilds;    // (the helper and partner indexes count every racer)
             return BuildExtraRacer(p, vp, g_xOppPlayer[idx - g_xOppFirst]);
         }
     }
     if (vp && vp->carClass == DRV_NIS && vp->carType) { LOG("Race: cutscene car built, model %08X", vp->carType); LogCarBody("cutscene car", vp->carType, vp->customization); }
-    if (vp && vp->carClass == DRV_RACER && !g_racerReplacedThisLoad && g_cfg.ghostEnabled && Net::Stats().connected && g_coopLinked && !BossRaceStarting() && !PrologueRaceStarting()) {
+    // the partner's racer: the opponent added for them (hk_NumOpponents), else (a race built without that
+    // list) the first AI racer as before
+    if (vp && vp->carClass == DRV_RACER && !g_racerReplacedThisLoad && (g_peerOpp < 0 || racerIdx == g_peerOpp) && g_cfg.ghostEnabled && Net::Stats().connected && g_coopLinked && !BossRaceStarting() && !PrologueRaceStarting()) {
         if (const CarInfo* pc = Net::PeerCar()) {
             g_origRacer[0] = vp->carType; g_origRacerCustom = vp->customization; g_origRacerMatched = vp->matched;
             vp->carType = pc->carKey;
@@ -1220,7 +1228,8 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
     // the helper (the racer after the event's own opponents): the host's choice on the client, else the
     // rival's partner from the list when that model is loaded, else the car the game picked
     int bossIdx = boss ? g_bossRacerBuilds++ : -1;
-    bool helper = boss && g_helperOn && bossIdx == g_helperOpp;
+    int helperNth = (boss && g_helperOn && bossIdx >= g_helperOpp && bossIdx < g_helperOpp + g_helperN) ? bossIdx - g_helperOpp : -1;
+    bool helper = helperNth >= 0;
     // the other player's racer slot in a rival race together: built as their car, like the replaced AI racer
     // of other races (their name, progress and finish then show in the standings)
     if (boss && g_partnerOn && bossIdx == g_partnerOpp && !g_racerReplacedThisLoad && g_cfg.ghostEnabled && Net::Stats().connected && g_coopLinked) {
@@ -1245,7 +1254,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
         if (g_helperPeerRoster || (g_joiningEvent && PeerRosterFresh())) {
             int roles[8]; int n = g_peerRosterN < 8 ? g_peerRosterN : 8;
             for (int i = 0; i < n; ++i) roles[i] = g_peerRoster[i].role;
-            int k = CoopRace::RosterHelperEntry(roles, n, g_helperOpp);
+            int k = CoopRace::RosterHelperEntry(roles, n, g_helperOpp, helperNth);
             if (k >= 0) pe = &g_peerRoster[k];
         }
         uint32_t listKey = PartnerCarKey();
@@ -1697,9 +1706,6 @@ static void HostExtraSlotsTick() {
             Net::SendGridSlotTo(k, ev, slot[k]); nextSend[k] = now + 500;
         }
     // decided on a standing grid (as the client's), after the client's slot when they race with us
-    const Net::Snapshot& prim = Net::Latest();
-    bool primRacing = prim.valid && prim.s.inRace && prim.s.eventHash == ev;
-    if (primRacing && g_clientSlotEvent != ev && (int)(now - evSince) < 8000) return;
     if (!Game::GridReadyNow()) {
         void* rs = nullptr; int mode = 0;
         if (!NisActive() || !Mem::Read(0x91E000, rs) || !rs || !Mem::Read((uintptr_t)rs + 0x1960, mode) || mode != 1) return;
@@ -1709,6 +1715,13 @@ static void HostExtraSlotsTick() {
     const float* lp = RB_GetVec(lrb, RB_GetPosition);
     const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
     if (!lp || !lv || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f)) return;
+    // the client's slot first: up to 8 s from the moment the grid stands still (counted from the event's
+    // start it ran out during a long load, and two players got the same slot)
+    static uint32_t standEv = 0; static DWORD standSince = 0;
+    if (standEv != ev) { standEv = ev; standSince = now ? now : 1; }
+    const Net::Snapshot& prim = Net::Latest();
+    bool primRacing = prim.valid && prim.s.inRace && prim.s.eventHash == ev;
+    if (primRacing && g_clientSlotEvent != ev && (int)(now - standSince) < 8000) return;
     float taken[MAX_PLAYERS][3]; int nTaken = 0;
     if (g_clientSlotEvent == ev) memcpy(taken[nTaken++], g_clientSlot, sizeof(taken[0]));
     for (int k = 2; k < MAX_PLAYERS; ++k) if (slotEv[k] == ev) memcpy(taken[nTaken++], slot[k], sizeof(taken[0]));

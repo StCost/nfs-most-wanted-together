@@ -349,3 +349,65 @@ TEST(multi_client_gets_hits_from_others) {
     CHECK_EQ(XHitTo(PEER_IP)->to, 1);
     Net::OnHitFrom = nullptr;
 }
+
+// ---- traffic bubbles ----
+namespace { int g_trN = 0, g_trFrom = -1; }
+
+TEST(multi_bubble_host_tracks_capable_clients) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    CHECK(!Net::BubbleCapable(1) && !Net::BubbleCapable(2));
+    BubblePacket ack{}; ack.h = Hdr(PKT_BUBBLE, 5);
+    Inject(ack); Inject(ack, IP3);
+    CHECK(Net::BubbleCapable(1) && Net::BubbleCapable(2));
+    g_to.clear();
+    Net::SendBubble(2, 1, 0);
+    CHECK_EQ(CountTo(IP3, PKT_BUBBLE, 0), 1);
+    CHECK_EQ(CountTo(PEER_IP, PKT_BUBBLE), 0);
+}
+
+TEST(multi_bubble_host_forwards_traffic_with_sender_slot) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    g_to.clear();
+    // B (slot 2) streams its cars to A (slot 1)
+    uint8_t buf[sizeof(FwdPacket) + sizeof(TrafficPacket)] = {};
+    FwdPacket fw{}; fw.h = Hdr(PKT_XFWD, 9); fw.to = 1;
+    TrafficPacket tr{}; tr.h = Hdr(PKT_TRAFFIC, 9); tr.count = 0;
+    int n = (int)offsetof(TrafficPacket, e);
+    memcpy(buf, &fw, sizeof(fw)); memcpy(buf + sizeof(fw), &tr, n);
+    InjectRaw(buf, (int)sizeof(fw) + n, IP3);
+    CHECK_EQ(CountTo(PEER_IP, PKT_TRAFFIC, 2), 1);
+    // not to the sender itself, not a foreign inner type
+    g_to.clear();
+    fw.to = 2; memcpy(buf, &fw, sizeof(fw));
+    InjectRaw(buf, (int)sizeof(fw) + n, IP3);
+    tr.h.type = PKT_HIT; fw.to = 1; memcpy(buf, &fw, sizeof(fw)); memcpy(buf + sizeof(fw), &tr, n);
+    InjectRaw(buf, (int)sizeof(fw) + n, IP3);
+    CHECK_EQ((int)g_to.size(), 0);
+}
+
+TEST(multi_bubble_client_takes_traffic_only_from_its_source) {
+    Multi f(false);
+    HelloPacket hh = MakeHello("Host"); hh.slot = 3; Inject(hh);
+    CHECK_EQ(Net::BubbleSource(), -1);
+    g_trN = 0; g_trFrom = -1;
+    Net::OnTraffic = [](const TrafficEntry*, int, double) { ++g_trN; g_trFrom = Net::TrafficFrom(); };
+    TrafficPacket tr{}; tr.h = Hdr(PKT_TRAFFIC, 20, 0, 2); tr.count = 0;
+    int n = (int)offsetof(TrafficPacket, e);
+    InjectRaw(&tr, n);                        // no bubble yet: player 2's traffic is dropped
+    CHECK_EQ(g_trN, 0);
+    BubblePacket b{}; b.h = Hdr(PKT_BUBBLE, 21); b.source = 2; b.members = (1u << 3) | (1u << 1) | 1u;
+    Inject(b);
+    CHECK_EQ(Net::BubbleSource(), 2);
+    CHECK_EQ(Net::BubbleMembers(), 1u << 1);  // without us and the host's bit
+    tr.h.seq = 22; InjectRaw(&tr, n);
+    CHECK_EQ(g_trN, 1);
+    CHECK_EQ(g_trFrom, 2);
+    CHECK_EQ(Net::TrafficFrom(), 0);
+    tr.h = Hdr(PKT_TRAFFIC, 23, 0, 1); InjectRaw(&tr, n);   // another player's: not ours to show
+    CHECK_EQ(g_trN, 1);
+    Net::OnTraffic = nullptr;
+}
