@@ -160,6 +160,8 @@ namespace {
         DWORD    trailerFixAt = 0;    // last re-hitch / put-back (at most every 2 s)
         DWORD    hitByUsAt = 0;       // we last hit it (a cop of theirs wrecked here right after: CheckPeerCopWrecks)
         bool     wreckSent = false;   // "wrecked here" sent to the owner
+        bool     wasWreck = false;    // the owner said it is a wreck: never wrecked (and paid) again by our hit
+        float    wreckPos[3] = {};    //  until it shows up elsewhere (their game re-used the car)
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
     bool   g_trafficNear = false;
@@ -974,6 +976,15 @@ static void BindRaceTraffic() {
     }
 }
 
+// A cop the owner reported wrecked stays a wreck for our hits too; a car of theirs back 50 m away is a
+// re-used one (a new cop)
+static void NoteMirrorWreck(Mirror& m) {
+    if (!m.n) return;
+    const TrafficEntry& e = m.s[m.n - 1].e;
+    if ((e.flags & 1) && (e.flags & TE_WRECKED)) { if (!m.wasWreck) { m.wasWreck = true; memcpy(m.wreckPos, e.pos, 12); } }
+    else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) m.wasWreck = false;
+}
+
 // ---- smooth handover (client, free roam) ----------------------------------------------------------
 // A host car copy we no longer need. With keepUnseen false only a car on screen is kept (an unseen one
 // is removed right away as before). A kept traffic car drives on as our own traffic car (traffic AI);
@@ -1355,6 +1366,7 @@ static int MaintainMirrors(double now) {
             DriveMirror(m, renderSend);
             DriveTrailer(m, renderSend);
             GlareBits(m.iv) = m.s[m.n - 1].e.glare;   // lights: brake/head/signals/cop light bar
+            NoteMirrorWreck(m);
             ++alive;
         }
     }
@@ -1977,7 +1989,7 @@ static void MirrorHitTick() {
             LOG("Collision: hit the other player's car %u, lost %.0f km/h - sent to them", (unsigned)target, mag * 3.6f);
             Mirror* m = FindMirror(target);
             if (m) m->hitByUsAt = now ? now : 1;
-            if (m && m->n && (m->s[m->n - 1].e.flags & 1) && !(m->s[m->n - 1].e.flags & TE_WRECKED)) SharedPursuitCopHit(target, m->iv);   // one of their cops
+            if (m && m->n && (m->s[m->n - 1].e.flags & 1) && !(m->s[m->n - 1].e.flags & TE_WRECKED) && !m->wasWreck) SharedPursuitCopHit(target, m->iv);   // one of their cops
         }
     }
     memcpy(prevV, lv, 12); prevT = now;
@@ -2095,7 +2107,7 @@ static void ApplyCarPushes() {
 constexpr DWORD kWreckAfterHitMs = 6000;
 static void CheckPeerCopWrecks(DWORD now) {
     for (auto& m : g_mirrors) {
-        if (!m.used || !m.iv || !m.n || m.racer || m.bound || m.wreckSent || !m.hitByUsAt) continue;
+        if (!m.used || !m.iv || !m.n || m.racer || m.bound || m.wreckSent || m.wasWreck || !m.hitByUsAt) continue;
         uint16_t f = m.s[m.n - 1].e.flags;
         if (!(f & 1) || (f & TE_WRECKED)) continue;
         if (now - m.hitByUsAt > kWreckAfterHitMs) { m.hitByUsAt = 0; continue; }

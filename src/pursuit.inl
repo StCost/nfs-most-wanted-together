@@ -1350,25 +1350,38 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
 
 // Every cop car that joins the world (newly listed, or active again) comes fresh: the game reuses
 // its car objects and sometimes sent out a wreck (1.9.3). Not on the first look after a load (the
-// cops standing there then are not new), not the partner's cop copies (repaired when we build them).
+// cops standing there then are not new), not the partner's cop copies (repaired when we build them),
+// and not a car active again where it went to sleep: that is the same wreck, not a reused car (a
+// takedown came back to life and was paid again when the other player hit it).
 static void RepairNewCops() {
-    static void* seen[48] = {}; static int nSeen = 0; static bool armed = false;
-    if (Game::GameFlowState() != 6) { nSeen = 0; armed = false; return; }
-    void* now[48] = {}; int n = 0;
+    static void* seen[48] = {}; static float seenPos[48][3] = {}; static int nSeen = 0; static bool armed = false;
+    static void* active[48] = {}; static int nActive = 0;
+    if (Game::GameFlowState() != 6) { nSeen = nActive = 0; armed = false; return; }
+    void* now[48] = {}; float nowPos[48][3] = {}; int n = 0;
+    void* nowActive[48] = {}; int nNowActive = 0;
     void** b = nullptr;
     int cnt = ListSize(VL_AICOPS, &b);
     for (int i = 0; i < cnt && n < 48; ++i) {
         void* c = ListGet(VL_AICOPS, i);
-        if (!c || !IsVehicle(c) || c == g_ghost || IsMirrorCar(c) || !VehActive(c)) continue;
-        now[n++] = c;
-        bool known = false;
-        for (int k = 0; k < nSeen && !known; ++k) known = seen[k] == c;
-        if (!known && armed) {
+        if (!c || !IsVehicle(c) || c == g_ghost || IsMirrorCar(c)) continue;
+        void* rb = RigidBodyOf(c);
+        const float* p = rb ? RB_GetVec(rb, RB_GetPosition) : nullptr;
+        int k = 0;
+        while (k < nSeen && seen[k] != c) ++k;
+        bool known = k < nSeen;
+        bool woke = known && p && Dist(p, seenPos[k]) < 30.f;   // asleep in place, active again
+        if (n < 48) { now[n] = c; if (p) memcpy(nowPos[n], p, 12); else if (known) memcpy(nowPos[n], seenPos[k], 12); ++n; }
+        if (!VehActive(c)) continue;
+        bool wasActive = false;
+        for (int j = 0; j < nActive && !wasActive; ++j) wasActive = active[j] == c;
+        if (nNowActive < 48) nowActive[nNowActive++] = c;
+        if (!wasActive && armed && !woke) {
             RepairCar(c, "a cop the game put back into the world");
             if (CopRammed(c)) { MarkCopRammed(c, false); LOG("Cops: a cop back in the world still counted as rammed - cleared"); }
         }
     }
-    memcpy(seen, now, sizeof(seen)); nSeen = n; armed = true;
+    memcpy(seen, now, sizeof(seen)); memcpy(seenPos, nowPos, sizeof(seenPos)); nSeen = n;
+    memcpy(active, nowActive, sizeof(active)); nActive = nNowActive; armed = true;
 }
 
 static void PursuitTickImpl(bool connected, const Net::Snapshot& peer) {
