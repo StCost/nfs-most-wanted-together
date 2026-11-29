@@ -859,7 +859,7 @@ static int WantTrailer(const Mirror& m) {
 // The other player's own car (ghost, or the racer built as their model) must never be bound as a
 // traffic or opponent mirror, and must not be sent as one of our own racers.
 static bool IsPeerReservedCar(void* iv) {
-    return iv && (iv == g_ghost || iv == g_replacedRacer || IsExtraGhost(iv));
+    return iv && (iv == g_ghost || iv == g_replacedRacer || IsExtraGhost(iv) || IsExtraRacerCar(iv));
 }
 
 // A host traffic car shown during a race (client, SharedInRaces): not a cop, not a racer.
@@ -1268,7 +1268,7 @@ static int MaintainMirrors(double now) {
                     void* r = ListGet(VL_AIRACERS, i);
                     cars[i] = r;
                     cand[i].free = r && !IsMirrorCar(r) && RigidBodyOf(r) &&
-                                   CoopRace::MayBindAsRaceMirror(r == me, r == g_ghost, r == g_replacedRacer);
+                                   CoopRace::MayBindAsRaceMirror(r == me, r == g_ghost, r == g_replacedRacer || IsExtraRacerCar(r));
                     cand[i].model = cand[i].free ? ModelKeyOf(r) : 0;
                     cand[i].slot = cand[i].free ? RacerSlotOfInfo(RacerInfoOf(r)) : -1;
                     cand[i].role = RacerRoleOfSlot(cand[i].slot);
@@ -1493,8 +1493,10 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     void* me = LocalVehicle();
     void* myRb = RigidBodyOf(me);
     // host, 3+ players: each of the other clients gets the host's cars around itself (20 Hz, within
-    // 450 m of us - farther away its own game drives its own traffic, as the partner's does)
-    if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb && Game::CurrentEventHash() == 0) {
+    // 450 m of us - farther away its own game drives its own traffic, as the partner's does); in a race
+    // they are in with us, our AI racers always go too (their racers follow ours, like the partner's)
+    uint32_t hostEv = Game::CurrentEventHash();
+    if (g_cfg.isHost && Game::GameFlowState() == 6 && myRb) {
         static double nextExtra = 0;
         static int turn[MAX_PLAYERS] = {};
         if (nextExtra - now > 1000) nextExtra = now;
@@ -1504,10 +1506,15 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
             for (int k = 2; k < MAX_PLAYERS; ++k) {
                 if (!Net::ExtraConnected(k)) continue;
                 const Net::Snapshot& xs = Net::ExtraLatest(k);
-                if (!xs.valid || !xs.s.hasCar || xs.s.gameFlowState != 6 || Dist(hp, xs.s.pos) > 450.f) continue;
+                if (!xs.valid || !xs.s.hasCar || xs.s.gameFlowState != 6) continue;
+                bool racing = hostEv && xs.s.inRace && xs.s.eventHash == hostEv;
+                bool nearUs = Dist(hp, xs.s.pos) <= 450.f;
+                if ((hostEv && !racing) || !(nearUs || racing)) continue;
                 TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
                 void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
-                int n = CollectOwned({ VL_AICOPS, VL_AITRAFFIC }, xs.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k]);
+                int n = !racing ? CollectOwned({ VL_AICOPS, VL_AITRAFFIC }, xs.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k])
+                      : nearUs ? CollectOwned({ VL_AIRACERS, VL_AICOPS, VL_AITRAFFIC }, xs.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k])
+                               : CollectOwned({ VL_AIRACERS }, xs.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &turn[k]);
                 float simT = Game::SimTimeSec();
                 Net::SendTrafficTo(k, out, n, simT);
                 TrailerEntry trl[MAX_TRAILERS_PER_PACKET];

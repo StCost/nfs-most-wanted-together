@@ -335,11 +335,12 @@ namespace CoopRace {
     // put the two cars on one spot): where to show them. The grid is read from the cars around us - how far
     // apart a row's cars stand side by side, and how far the rows are apart - and the first free slot is
     // taken: straight behind us, then the slots beside that one, then the free one beside us in our row,
-    // then two rows back. Only slots the grid shows exist are used (no car beside anyone: no side slots), so
+    // then the rows farther back (3+ players: up to kGridRows rows, centre, right, left). Only slots the grid shows exist are used (no car beside anyone: no side slots), so
     // they are not off the road; with nothing to read, one car length straight behind us, as before.
     struct GridCar { float along, side; };          // another car, relative to us: metres ahead (+) / right (+)
     constexpr float kGridSlotFree = 3.0f;           // no car's centre within this of a slot
     constexpr float kGridDefaultRow = 6.0f;
+    constexpr int   kGridRows = 8;                  // rows behind us a slot may be in
     inline bool GridSlotFor(const GridCar* cars, int n, float& along, float& side) {
         float row = 0.f, width = 0.f;
         for (int i = 0; i < n; ++i) {
@@ -359,8 +360,11 @@ namespace CoopRace {
             }
         if (row == 0.f) row = kGridDefaultRow;
         struct Cand { float a, s; bool beside; };
-        Cand c[7] = { { -row, 0.f, false }, { -row, width, true }, { -row, -width, true }, { 0.f, width, true },
-                      { 0.f, -width, true }, { -2.f * row, 0.f, false }, { -2.f * row, width, true } };
+        Cand c[5 + 3 * (kGridRows - 1)] = { { -row, 0.f, false }, { -row, width, true }, { -row, -width, true },
+                                            { 0.f, width, true }, { 0.f, -width, true } };
+        for (int r = 2, i = 5; r <= kGridRows; ++r, i += 3) {
+            c[i] = { -r * row, 0.f, false }; c[i + 1] = { -r * row, width, true }; c[i + 2] = { -r * row, -width, true };
+        }
         for (const Cand& k : c) {
             if (k.beside && width == 0.f) continue;
             bool free = true;

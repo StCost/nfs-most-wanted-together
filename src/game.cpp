@@ -303,7 +303,7 @@ namespace {
     // racer alone: give that car's AI object a private copy of its vtable with the update slot
     // (0x892748 in the shared vtable) pointing to an empty function.
     struct AIOverride { void* iv; void* ai; uint32_t* field; uint32_t origVt; uint32_t copy[0x200]; };
-    AIOverride g_aiOv[12];
+    AIOverride g_aiOv[20];     // the partner's car, the other players' racers, the host's racers we mirror
 
     bool DisableAI(void* iv) {
         if (!IsVehicle(iv)) return false;
@@ -736,7 +736,9 @@ namespace {
     // at its height, facing the same way; with no cars around, one car length (6 m) straight behind it.
     // False when every slot it knows is taken (out: behind it all the same).
     // moving (optional): how many of those cars are still rolling (an intro may drive them onto the grid)
-    bool FreeGridSlotNear(void* rb, float out[3], float& along, float& side, int& n, int* moving = nullptr) {
+    // taken / nTaken (optional): slots already given to players (3+), counted as cars standing there
+    bool FreeGridSlotNear(void* rb, float out[3], float& along, float& side, int& n, int* moving = nullptr,
+                          const float (*taken)[3] = nullptr, int nTaken = 0) {
         void* exclude = nullptr;
         along = -CoopRace::kGridDefaultRow; side = 0.f; n = 0;
         if (moving) *moving = 0;
@@ -746,11 +748,18 @@ namespace {
         float fl = sqrtf(f[0] * f[0] + f[2] * f[2]);
         if (!(fl > 0.1f)) { out[0] = p[0] - f[0] * 6.f; out[1] = p[1]; out[2] = p[2] - f[2] * 6.f; return true; }
         float fx = f[0] / fl, fz = f[2] / fl, rx = fz, rz = -fx;        // forward and right on the ground
-        CoopRace::GridCar cars[24];
+        constexpr int kMax = 48;
+        CoopRace::GridCar cars[kMax];
+        for (int i = 0; i < nTaken && n < kMax; ++i) {
+            float dx = taken[i][0] - p[0], dz = taken[i][2] - p[2];
+            cars[n].along = dx * fx + dz * fz; cars[n].side = dx * rx + dz * rz; ++n;
+        }
         void* self = LocalVehicle();
         void** b = nullptr;
         int total = ListSize(VL_ALL, &b);
-        for (int i = 0; i < total && n < 24; ++i) {
+        // the cars within 40 m first (the front rows), then those up to 130 m (rows up to 8 back)
+        for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < total && n < kMax; ++i) {
             void* iv = ListGet(VL_ALL, i);
             if (!iv || iv == self || iv == g_ghost || iv == exclude || !IsVehicle(iv)) continue;
             void* orb = RigidBodyOf(iv);
@@ -758,8 +767,9 @@ namespace {
             const float* q = RB_GetVec(orb, RB_GetPosition);
             if (!q) continue;
             float dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
-            if (fabsf(dy) > 4.f || dx * dx + dz * dz > 40.f * 40.f) continue;
-            if (moving) {
+            float d2 = dx * dx + dz * dz;
+            if (fabsf(dy) > 4.f || (pass == 0 ? d2 >= 40.f * 40.f : (d2 < 40.f * 40.f || d2 > 130.f * 130.f))) continue;
+            if (moving && pass == 0) {
                 const float* v = RB_GetVec(orb, RB_GetLinearVelocity);
                 if (v && !(v[0] * v[0] + v[2] * v[2] < 1.f)) ++*moving;
             }
@@ -998,6 +1008,16 @@ namespace {
     int      g_partnerOpp = -1;         // its opponent index (after the helper)
     int      g_partnerSlot = -1;        // its GRacerInfo slot
     bool     g_bossRaceOn = false;      // this race load is a Blacklist rival race (racer roles: traffic.inl)
+    // 3+ players: one more racer slot for each player beyond the partner, after the event's opponents (and
+    // a rival race's helper / partner slots); built as that player's car, its AI off, driven by their
+    // snapshots (extras.inl). Every game adds them in Net slot order, so the AI racers' slots still match.
+    int      g_racerBuilds = 0;         // AI racer cars built since the racer list was made
+    int      g_xOppFirst = -1, g_xOppN = 0;   // the other players' opponent indexes
+    int      g_xOppPlayer[MAX_PLAYERS] = {};  // ... and whose each one is (Net slot)
+    int      g_xRacerSlot[MAX_PLAYERS] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // GRacerInfo slot by Net slot
+    void*    g_xRacerIv[MAX_PLAYERS] = {};    // their racer cars by Net slot
+    uint8_t  g_xCustom[MAX_PLAYERS][CUSTOM_RECORD_SIZE];
+    bool IsExtraRacerCar(void* iv) { if (!iv) return false; for (void* x : g_xRacerIv) if (x == iv) return true; return false; }
     uint32_t g_bossRivalKey = 0;        // the rival's car as built in this load (its record: for the helper)
     bool     g_bossRivalHasRec = false;
     uint8_t  g_bossRivalRec[0x198];
@@ -1016,6 +1036,20 @@ namespace {
 }
 static void InstallBossHelper();
 static void InstallRivalGate();
+static void OnExtraHit(int k, const float* dv);   // extras.inl: another player (3+) hit our car
+// A player's car hit ours (their game measured it): push ours along what they lost, if their car is
+// really next to ours. peerPos / peerVel: their car here; ageS: how old that is; recent: local contact.
+static void ApplyPlayerHit(const float* dv, const float* lp, const float* peerPos, const float* peerVel, float ageS, bool recent, const char* who) {
+    if (!HitUtil::ShouldApplyPeerHit(true, g_protectHolding, recent, peerPos, peerVel, ageS, lp)) return;
+    float mag = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+    float k = HitUtil::HitPushScale(mag);
+    // A standing player car brakes itself, so one velocity write is gone within a frame or two:
+    // remember the push and keep the car moving along it for 0.4 s (fading out), see ApplyPush.
+    g_push[0] = dv[0] * k; g_push[1] = 0; g_push[2] = dv[2] * k;
+    g_pushFrom = GetTickCount();
+    g_hitT0 = 0; g_lastHitSent = g_pushFrom;      // this is THEIR impact: don't report the push back as ours
+    LOG("Collision: hit by %s, pushed by %.0f km/h", who, mag * k * 3.6f);
+}
 static void InstallRoadblockSync();
 static void InstallBudgetLog();
 // The helper's car per Blacklist rival: the partner the rival's race intro shows, where it shows one
@@ -1105,10 +1139,61 @@ namespace {
     }
 }
 
+// the racer slot of player k (3+ players): their car, else (model not loaded here) the game's pick - still
+// theirs: its AI goes off and their snapshots drive it
+static void* BuildExtraRacer(SimParam p, VehicleParams* vp, int k) {
+    using Fn = void* (__cdecl*)(SimParam);
+    uint32_t oKey = vp->carType; void* oCustom = vp->customization; void* oMatched = vp->matched;
+    void* simable = nullptr;
+    if (const CarInfo* c = Net::ExtraCar(k)) {
+        vp->carType = c->carKey;
+        if (c->hasCustom) { memcpy(g_xCustom[k], c->custom, sizeof(g_xCustom[k])); vp->customization = g_xCustom[k]; }
+        else vp->customization = nullptr;
+        vp->matched = nullptr;
+        simable = ((Fn)Addr::PVehicleConstruct)(p);
+        if (!simable) LOG("Race: car %08X of player %d isn't loaded here - their racer is the game's pick %08X", c->carKey, k, oKey);
+    }
+    if (!simable) { vp->carType = oKey; vp->customization = oCustom; vp->matched = oMatched; simable = ((Fn)Addr::PVehicleConstruct)(p); }
+    g_xRacerIv[k] = nullptr;
+    void* object = nullptr;
+    if (simable && Mem::Read((uintptr_t)simable + 4, object) && object)
+        g_xRacerIv[k] = ((void* (__thiscall*)(void*, uint32_t))Addr::UCOM_Find)(object, 0x4040E0);
+    if (g_xRacerIv[k]) KeepCar(g_xRacerIv[k]);
+    LOG("Race: racer of player %d (%s) built as model %08X -> %p", k, Net::ExtraName(k), vp->carType, g_xRacerIv[k]);
+    return simable;
+}
+
+// The race HUD's standings list has 4 rows. Its other setters skip a racer past them; these two don't and
+// wrote past the list with 5+ racers (3+ players): the list shows the first 4 that fit, the rest is skipped.
+static uintptr_t g_lbBustedOrig = 0, g_lbKoedOrig = 0;
+static void __fastcall hk_LbSetRacerIsBusted(void* lb, void*, int idx, bool on) {
+    if (idx >= 0 && idx < 4) ((void(__thiscall*)(void*, int, bool))g_lbBustedOrig)(lb, idx, on);
+}
+static void __fastcall hk_LbSetRacerIsKoed(void* lb, void*, int idx, bool on) {
+    if (idx >= 0 && idx < 4) ((void(__thiscall*)(void*, int, bool))g_lbKoedOrig)(lb, idx, on);
+}
+static void InstallLeaderBoardGuard() {
+    uintptr_t b = 0, k = 0;
+    if (!Mem::Read(0x8A2374, b) || !Mem::Read(0x8A2378, k) || b != 0x59F340 || k != 0x59F360) {
+        LOG("Race: standings list slots hold %08X / %08X - not guarded", (unsigned)b, (unsigned)k);
+        return;
+    }
+    g_lbBustedOrig = b; g_lbKoedOrig = k;
+    Mem::PatchPointer((void*)0x8A2374, (void*)&hk_LbSetRacerIsBusted);
+    Mem::PatchPointer((void*)0x8A2378, (void*)&hk_LbSetRacerIsKoed);
+}
+
 static void* __cdecl hk_VehicleConstruct(SimParam p) {
     using Fn = void* (__cdecl*)(SimParam);
     VehicleParams* vp = (VehicleParams*)p.mData;
     bool replaced = false;
+    if (vp && vp->carClass == DRV_RACER) {
+        int idx = g_racerBuilds++;
+        if (g_xOppN > 0 && idx >= g_xOppFirst && idx < g_xOppFirst + g_xOppN) {
+            if (BossRaceStarting()) ++g_bossRacerBuilds;    // (the helper and partner indexes count every racer)
+            return BuildExtraRacer(p, vp, g_xOppPlayer[idx - g_xOppFirst]);
+        }
+    }
     if (vp && vp->carClass == DRV_NIS && vp->carType) { LOG("Race: cutscene car built, model %08X", vp->carType); LogCarBody("cutscene car", vp->carType, vp->customization); }
     if (vp && vp->carClass == DRV_RACER && !g_racerReplacedThisLoad && g_cfg.ghostEnabled && Net::Stats().connected && g_coopLinked && !BossRaceStarting() && !PrologueRaceStarting()) {
         if (const CarInfo* pc = Net::PeerCar()) {
@@ -1297,6 +1382,7 @@ bool Game::InstallVehicleFactoryHook() {
     ListOurCache();
     g_onCarRemoved = [](void* iv) {
         if (iv == g_ghost) { g_ghost = nullptr; g_ghostKind = GK_NONE; g_spawnedKey = g_spawnedHash = 0; }
+        for (void*& x : g_xRacerIv) if (x == iv) x = nullptr;
     };
     uintptr_t cur = 0;
     if (!Mem::Read(0x92C534, cur) || cur != Addr::PVehicleConstruct) {
@@ -1304,6 +1390,7 @@ bool Game::InstallVehicleFactoryHook() {
         return false;
     }
     Mem::PatchPointer((void*)0x92C534, (void*)&hk_VehicleConstruct);
+    InstallLeaderBoardGuard();
     {
         uint8_t op = 0; int32_t rel = 0;
         bool names = Mem::Read(ChooseNameCall, op) && Mem::Read(ChooseNameCall + 1, rel) && op == 0xE8 && ChooseNameCall + 5 + rel == ChooseNameFn;
@@ -1343,17 +1430,10 @@ bool Game::InstallVehicleFactoryHook() {
                 }
             }
             bool recent = g_hitContactAt && (GetTickCount() - g_hitContactAt) < 600;
-            if (!HitUtil::ShouldApplyPeerHit(true, g_protectHolding, recent, peerPos, peerVel, ageS, lp)) return;
-            float mag = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
-            float k = HitUtil::HitPushScale(mag);
-            // A standing player car brakes itself, so one velocity write is gone within a frame or two:
-            // remember the push and keep the car moving along it for 0.4 s (fading out), see ApplyPush.
-            g_push[0] = dv[0] * k; g_push[1] = 0; g_push[2] = dv[2] * k;
-            g_pushFrom = GetTickCount();
-            g_hitT0 = 0; g_lastHitSent = g_pushFrom;      // this is THEIR impact: don't report the push back as ours
-            LOG("Collision: hit by the other player, pushed by %.0f km/h", mag * k * 3.6f);
+            ApplyPlayerHit(dv, lp, peerPos, peerVel, ageS, recent, "the other player");
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     };
+    Net::OnHitFrom = [](int k, const float* dv) { if (g_coopLinked) OnExtraHit(k, dv); };
     InstallCoopWin();
     InstallSharedMilestones();
     InstallCatchUp();
@@ -1596,6 +1676,82 @@ static void HostGridSlotTick(const Net::Snapshot& latest) {
     }
 }
 
+// Host, 3+ players: a grid slot for each other player in this event, sent to them (Net::SendGridSlotTo) like
+// the client's: the slot our race gave their racer car when no car stands on it, else a free slot of our
+// grid (rows farther back: CoopRace::GridSlotFor). Slots given out already, the client's first, count as taken.
+static void HostExtraSlotsTick() {
+    static uint32_t forEvent = 0; static uint8_t lastRestart = 0; static DWORD evSince = 0;
+    static uint32_t slotEv[MAX_PLAYERS] = {}; static float slot[MAX_PLAYERS][3] = {};
+    static DWORD sendUntil[MAX_PLAYERS] = {}, nextSend[MAX_PLAYERS] = {};
+    if (!g_cfg.isHost || !g_cfg.separateGridSlots) return;
+    uint32_t ev = Game::CurrentEventHash();
+    uint8_t restart = 0; Mem::Read(0x91CF28, restart);
+    DWORD now = GetTickCount();
+    if (ev != forEvent) { forEvent = ev; evSince = now ? now : 1; memset(slotEv, 0, sizeof(slotEv)); memset(sendUntil, 0, sizeof(sendUntil)); }
+    if (restart && !lastRestart)
+        for (int k = 2; k < MAX_PLAYERS; ++k) if (ev && slotEv[k] == ev) { sendUntil[k] = now + 60000; nextSend[k] = 0; }
+    lastRestart = restart;
+    if (!ev) return;
+    for (int k = 2; k < MAX_PLAYERS; ++k)
+        if (slotEv[k] == ev && sendUntil[k] && (int)(now - sendUntil[k]) < 0 && (int)(now - nextSend[k]) >= 0) {
+            Net::SendGridSlotTo(k, ev, slot[k]); nextSend[k] = now + 500;
+        }
+    // decided on a standing grid (as the client's), after the client's slot when they race with us
+    const Net::Snapshot& prim = Net::Latest();
+    bool primRacing = prim.valid && prim.s.inRace && prim.s.eventHash == ev;
+    if (primRacing && g_clientSlotEvent != ev && (int)(now - evSince) < 8000) return;
+    if (!Game::GridReadyNow()) {
+        void* rs = nullptr; int mode = 0;
+        if (!NisActive() || !Mem::Read(0x91E000, rs) || !rs || !Mem::Read((uintptr_t)rs + 0x1960, mode) || mode != 1) return;
+    }
+    void* lrb = RigidBodyOf(LocalVehicle());
+    if (!lrb) return;
+    const float* lp = RB_GetVec(lrb, RB_GetPosition);
+    const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
+    if (!lp || !lv || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f)) return;
+    float taken[MAX_PLAYERS][3]; int nTaken = 0;
+    if (g_clientSlotEvent == ev) memcpy(taken[nTaken++], g_clientSlot, sizeof(taken[0]));
+    for (int k = 2; k < MAX_PLAYERS; ++k) if (slotEv[k] == ev) memcpy(taken[nTaken++], slot[k], sizeof(taken[0]));
+    for (int k = 2; k < MAX_PLAYERS; ++k) {
+        if (slotEv[k] == ev || !Net::ExtraConnected(k)) continue;
+        const Net::Snapshot& xs = Net::ExtraLatest(k);
+        if (!xs.valid || !xs.s.inRace || xs.s.eventHash != ev) continue;
+        bool fromRacer = false;
+        void* xr = g_xRacerIv[k];
+        void* xrb = xr ? RigidBodyOf(xr) : nullptr;
+        const float* xp = xrb ? RB_GetVec(xrb, RB_GetPosition) : nullptr;
+        if (xp && NetUtil::Dist3(lp, xp) < 60.f && NetUtil::Dist3(lp, xp) > 2.5f) {
+            bool onIt = false;
+            for (int i = 0; i < nTaken && !onIt; ++i) if (NetUtil::Dist3(taken[i], xp) < 2.5f) onIt = true;
+            void** lb = nullptr;
+            for (int i = 0, total = ListSize(VL_ALL, &lb); i < total && !onIt; ++i) {
+                void* iv = ListGet(VL_ALL, i);
+                if (!iv || iv == xr || iv == LocalVehicle() || iv == g_ghost || !IsVehicle(iv)) continue;
+                void* orb = RigidBodyOf(iv);
+                const float* q = orb ? RB_GetVec(orb, RB_GetPosition) : nullptr;
+                if (q && NetUtil::Dist3(q, xp) < 2.5f) onIt = true;
+            }
+            if (!onIt) { memcpy(slot[k], xp, sizeof(slot[k])); fromRacer = true; }
+        }
+        float along = 0.f, side = 0.f; int n = 0;
+        if (!fromRacer) {
+            float out[3];
+            if (!FreeGridSlotNear(lrb, out, along, side, n, nullptr, taken, nTaken)) {
+                static uint32_t loggedFor[MAX_PLAYERS] = {};
+                if (loggedFor[k] != ev) { loggedFor[k] = ev; LOG("Start: no free slot on our grid for player %d (%d car(s) around)", k, n); }
+                continue;
+            }
+            memcpy(slot[k], out, sizeof(slot[k]));
+        }
+        slotEv[k] = ev; sendUntil[k] = now + 60000; nextSend[k] = 0;
+        memcpy(taken[nTaken++], slot[k], sizeof(taken[0]));
+        if (fromRacer) LOG("Start: player %d (%s) starts on the slot our race gave their racer, %.1f m from us - telling them",
+                           k, Net::ExtraName(k), NetUtil::Dist3(lp, slot[k]));
+        else LOG("Start: player %d (%s) starts on a free slot of our grid, %.1f m %s, %.1f m %s of us - telling them", k, Net::ExtraName(k),
+                 fabsf(along), along < 0 ? "behind" : "ahead", fabsf(side), side < 0 ? "left" : "right");
+    }
+}
+
 // Client: moves there once both stand still on the player's slot (NetUtil::PickStartSlot); waits a moment
 // for the host's word, and without it (an older host) takes the slot of the host's racer here as before.
 // inIntro: called during our intro cutscene too (1.9.4): with the host's word already here we move while the
@@ -1606,6 +1762,9 @@ static void TakePeerSlotTick(const Net::Snapshot& latest, void* ghostRb, bool in
     static uint32_t introMovedFor = 0; static DWORD introMovedAt = 0;
     static DWORD windowUntil = 0, sharingSince = 0; static bool afterRestart = false;
     if (g_cfg.isHost || !g_cfg.separateGridSlots) return;
+    // a 3rd+ player: the slot of the host's racer here and our own free slot are the client's on the host's
+    // grid - only the host's word (HostExtraSlotsTick) moves us
+    bool extra = Net::SelfSlot() >= 2;
     uint32_t ev = Game::CurrentEventHash();
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     DWORD now = GetTickCount();
@@ -1644,7 +1803,7 @@ static void TakePeerSlotTick(const Net::Snapshot& latest, void* ghostRb, bool in
             // spot; the host's word moves us again only if it names another slot.
             bool swapped = g_ghostKind == GK_RACER && g_ghost == g_replacedRacer;
             float along = 0, side = 0; int n = 0, moving = 0;
-            if (gotHost || afterRestart || clock || swapped || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f) ||
+            if (gotHost || extra || afterRestart || clock || swapped || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f) ||
                 !(NetUtil::Dist3(lp, latest.s.pos) < 3.f) || !FreeGridSlotNear(lrb, slot, along, side, n, &moving) || moving) {
                 stillSince = 0; return;
             }
@@ -1670,7 +1829,7 @@ static void TakePeerSlotTick(const Net::Snapshot& latest, void* ghostRb, bool in
     if (!early && !NetUtil::SharingStartSpot(lp, mySpeed, latest.s.pos, latest.s.speedMps)) { sharingSince = 0; return; }
     if (!sharingSince) sharingSince = now ? now : 1;
     bool haveHost = gotHost && (early || NetUtil::ShouldTakePeerSlot(lp, mySpeed, latest.s.pos, latest.s.speedMps, hostSlot));
-    bool haveOwn = g_ghostKind == GK_RACER && g_ghost == g_replacedRacer && g_peerSlotValid &&
+    bool haveOwn = !extra && g_ghostKind == GK_RACER && g_ghost == g_replacedRacer && g_peerSlotValid &&
                    NetUtil::ShouldTakePeerSlot(lp, mySpeed, latest.s.pos, latest.s.speedMps, g_peerSlot);
     NetUtil::StartSlot pick = NetUtil::PickStartSlot(haveHost, haveOwn, (int)(now - sharingSince));
     if (pick == NetUtil::StartSlot::Wait) return;

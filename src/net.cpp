@@ -58,6 +58,7 @@ namespace {
         CarInfo     car{}; bool haveCar = false;
         CarPacket   asmP{}; uint32_t asmId = 0, asmMask = 0;
         int         pingMs = -1;
+        uint32_t    lastHitSeq = 0;             // the copies of a hit from this player
         uint32_t    instId = 0;                 // host: the hello's game instance id (a NAT rebind keeps it)
     };
     Remote      g_rem[MAX_PLAYERS];
@@ -248,14 +249,17 @@ namespace {
         int r = sendto(g_sock, (const char*)data, len, 0, (const sockaddr*)&to, sizeof(to));
         if (r == len) g_stats.packetsOut++;
     }
-    // What the host sends to its extra clients too: our car, presence and the world (weather, breakers).
-    // Events, races, pursuits, milestones and hits stay between the host and its primary client (the
-    // extras get their traffic from SendTrafficTo and don't follow the host into events).
+    // What the host sends to its extra clients too: our car, presence, the world (weather, breakers) and
+    // the host's events and races (each extra joins them like the primary client does, with the host as its
+    // partner: the event, its opponents' roster, names, progress, restarts, intro skips). Pursuits,
+    // milestones and hits stay between the host and its primary client (the extras get their traffic and
+    // the host's racers from SendTrafficTo).
     bool PrimaryOnly(const void* data, int len) {
         if (len < (int)sizeof(PacketHeader)) return true;
         switch (((const PacketHeader*)data)->type) {
         case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
-        case PKT_WEATHER: case PKT_BREAKER: return false;
+        case PKT_WEATHER: case PKT_BREAKER:
+        case PKT_EVENT: case PKT_ROSTER: case PKT_RACERNAME: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACEPROG: return false;
         default: return true;
         }
     }
@@ -322,6 +326,7 @@ namespace {
 
     void Dispatch(const char* buf, int len, const sockaddr_in& from);
     void HandleExtra(int k, const char* buf, int len, const sockaddr_in& from);
+    void ForwardXHit(int by, const char* buf, int len);
     int  ExtraByAddr(const sockaddr_in& a) {
         for (int k = 2; k < MAX_PLAYERS; ++k) if (g_rem[k].used && SameAddr(g_rem[k].addr, a)) return k;
         return -1;
@@ -421,7 +426,8 @@ namespace {
             return;     // the client only listens to the host it dialled
         } else if (h->from != 0) {
             // another client, relayed by the host
-            if (h->from < MAX_PLAYERS && h->from != g_selfSlot && Relayed(h->type)) HandleExtra(h->from, buf, len, from);
+            if (h->from < MAX_PLAYERS && h->from != g_selfSlot && (Relayed(h->type) || (h->type == PKT_XHIT && g_rem[h->from].used)))
+                HandleExtra(h->from, buf, len, from);
             return;
         }
 
@@ -684,6 +690,9 @@ namespace {
             if (Net::OnCarHold) Net::OnCarHold(*p);
             break;
         }
+        case PKT_XHIT:          // host: the first client hit another client's car
+            if (g_cfg.isHost) ForwardXHit(1, buf, len);
+            break;
         case PKT_HIT: {
             if (len < (int)sizeof(HitPacket)) return;
             const HitPacket* p = (const HitPacket*)buf;
@@ -740,6 +749,25 @@ namespace {
 
 namespace {
     // A packet of an extra player (host: straight from that client; client: relayed by the host with its slot).
+    void RecvHitFrom(int k, const char* buf, int len) {
+        if (len < (int)sizeof(HitPacket)) return;
+        const HitPacket* p = (const HitPacket*)buf;
+        Remote& r = g_rem[k];
+        if (p->hitSeq == r.lastHitSeq) return;               // a copy of one we already applied
+        r.lastHitSeq = p->hitSeq;
+        if (std::isfinite(p->dv[0]) && std::isfinite(p->dv[1]) && std::isfinite(p->dv[2]) && Net::OnHitFrom) Net::OnHitFrom(k, p->dv);
+    }
+    // host: a client's hit on another client's car goes on to that client (h.from stays the hitter)
+    void ForwardXHit(int by, const char* buf, int len) {
+        if (len < (int)sizeof(XHitPacket)) return;
+        XHitPacket p; memcpy(&p, buf, sizeof(p));
+        p.hit.h.from = (uint8_t)by;                     // who really sent it
+        int to = p.to;
+        if (to == by || to <= 0 || to >= MAX_PLAYERS) return;
+        if (to == 1) { if (g_havePeer && g_stats.connected) SendTo(g_peer, &p, sizeof(p)); }
+        else if (g_rem[to].used) SendTo(g_rem[to].addr, &p, sizeof(p));
+    }
+
     void HandleExtra(int k, const char* buf, int len, const sockaddr_in& from) {
         const PacketHeader* h = (const PacketHeader*)buf;
         Remote& r = g_rem[k];
@@ -773,6 +801,13 @@ namespace {
             SendTo(r.addr, &pong, sizeof(pong));
             break;
         }
+        case PKT_HIT:           // host: an extra client hit our car (we are its partner)
+            if (g_cfg.isHost) RecvHitFrom(k, buf, len);
+            break;
+        case PKT_XHIT:
+            if (g_cfg.isHost) ForwardXHit(k, buf, len);
+            else if (len >= (int)sizeof(XHitPacket) && ((const XHitPacket*)buf)->to == g_selfSlot) RecvHitFrom(k, buf, len);
+            break;
         case PKT_PONG: {
             if (!g_cfg.isHost || len < (int)sizeof(PingPacket)) return;
             int rtt = (int)(NowMs32() - ((const PingPacket*)buf)->echoTimeMs);
@@ -1141,6 +1176,13 @@ void Net::SendGridSlot(uint32_t eventHash, const float* pos, bool fromRacer) {
     p.eventHash = eventHash; memcpy(p.pos, pos, sizeof(p.pos)); p.fromRacer = fromRacer ? 1 : 0;
     SendRaw(&p, sizeof(p));
 }
+void Net::SendGridSlotTo(int slot, uint32_t eventHash, const float* pos) {
+    if (!g_cfg.isHost || !eventHash || !pos || slot < 2 || slot >= MAX_PLAYERS || !g_rem[slot].used) return;
+    GridSlotPacket p{};
+    FillHeader(p.h, PKT_GRIDSLOT);
+    p.eventHash = eventHash; memcpy(p.pos, pos, sizeof(p.pos)); p.fromRacer = 0;
+    SendTo(g_rem[slot].addr, &p, sizeof(p));
+}
 bool Net::PeerGridSlot(uint32_t eventHash, float* pos, bool* fromRacer) {
     if (!g_stats.connected || !g_gridSlotTick || !eventHash || eventHash != g_gridSlotEvent ||
         Tick32() - g_gridSlotTick > 180000) return false;
@@ -1343,6 +1385,7 @@ int  Net::PlayerCount() {
 static bool ExtraSlot(int k) { return k >= 1 && k < MAX_PLAYERS && k != Net::PrimarySlot() && k != Net::SelfSlot(); }
 bool Net::ExtraConnected(int k) { return ExtraSlot(k) && g_rem[k].used; }
 const char* Net::ExtraName(int k) { return Net::ExtraConnected(k) ? g_rem[k].name.c_str() : ""; }
+int Net::ExtraPingMs(int k) { return Net::ExtraConnected(k) ? g_rem[k].pingMs : -1; }
 const CarInfo* Net::ExtraCar(int k) { return Net::ExtraConnected(k) && g_rem[k].haveCar ? &g_rem[k].car : nullptr; }
 const Net::Snapshot& Net::ExtraLatest(int k) {
     static const Net::Snapshot none{};
@@ -1510,6 +1553,20 @@ void Net::SendHit(const float* dv) {
     HitPacket p{};
     FillHeader(p.h, PKT_HIT);
     p.hitSeq = ++seq; memcpy(p.dv, dv, sizeof(p.dv));
+    for (int i = 0; i < 2; ++i) SendRaw(&p, sizeof(p));
+}
+
+void (*Net::OnHitFrom)(int, const float*) = nullptr;
+void Net::SendHitTo(int slot, const float* dv) {
+    if (!g_stats.connected || slot <= 0 || slot >= MAX_PLAYERS) return;
+    static uint32_t seq = GetTickCount() ^ 0x5A5A0000u;
+    if (g_cfg.isHost) {                     // straight to that client: we are its partner (a plain hit)
+        if (slot < 2 || !g_rem[slot].used) return;
+        HitPacket p{}; FillHeader(p.h, PKT_HIT); p.hitSeq = ++seq; memcpy(p.dv, dv, sizeof(p.dv));
+        for (int i = 0; i < 2; ++i) SendTo(g_rem[slot].addr, &p, sizeof(p));
+        return;
+    }
+    XHitPacket p{}; FillHeader(p.hit.h, PKT_XHIT); p.hit.hitSeq = ++seq; memcpy(p.hit.dv, dv, sizeof(p.hit.dv)); p.to = (uint8_t)slot;
     for (int i = 0; i < 2; ++i) SendRaw(&p, sizeof(p));
 }
 

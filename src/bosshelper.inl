@@ -40,13 +40,22 @@ namespace {
         char* rs = RaceStatusPtr();
         return ri && rs && g_helperOn && g_helperSlot >= 0 && ri == rs + 0x18 + g_helperSlot * 0x194;
     }
+    bool IsExtraRacerInfo(void* ri) {
+        char* rs = RaceStatusPtr();
+        if (!ri || !rs) return false;
+        for (int k = 0; k < MAX_PLAYERS; ++k) if (g_xRacerSlot[k] >= 0 && ri == rs + 0x18 + g_xRacerSlot[k] * 0x194) return true;
+        return false;
+    }
     bool IsPartnerRacer(void* ri) {
         char* rs = RaceStatusPtr();
         return ri && rs && g_partnerOn && g_partnerSlot >= 0 && ri == rs + 0x18 + g_partnerSlot * 0x194;
     }
 
-    int __fastcall hk_NumOpponents(void* parms, void*) {
-        int n = ((int(__thiscall*)(void*))NumOppFn)(parms);
+    bool PrologueEvent(void* parms) {
+        const char* id = ((const char*(__thiscall*)(void*))0x5FBA70)(parms);
+        return id && Mem::IsReadable(id, 4) && Prologue::IsPrologueEvent(id);
+    }
+    int BossNumOpponents(void* parms, int n) {
         g_helperOn = false; g_helperOpp = -1; g_helperSlot = -1; g_bossRacerBuilds = 0; g_helperPeerRoster = false;
         g_partnerOn = false; g_partnerOpp = -1; g_partnerSlot = -1;
         g_bossRaceOn = false; g_bossRivalKey = 0; g_bossRivalHasRec = false;
@@ -56,10 +65,7 @@ namespace {
             bool helper = g_cfg.bossHelper, partner = g_cfg.partnerInRivalRaces && linked && g_cfg.ghostEnabled && Net::PeerCar();
             if (!(helper || partner) || !parms || n < 1 || !(linked || g_cfg.bossHelperSolo)) return n;
             if (!g_bossRaceOn) return n;
-            {   // never in the prologue's scripted races
-                const char* id = ((const char*(__thiscall*)(void*))0x5FBA70)(parms);
-                if (id && Mem::IsReadable(id, 4) && Prologue::IsPrologueEvent(id)) return n;
-            }
+            if (PrologueEvent(parms)) return n;   // never in the prologue's scripted races
             char* rs = RaceStatusPtr();
             int have = 0;
             int extra = (helper ? 1 : 0) + (partner ? 1 : 0);
@@ -73,12 +79,60 @@ namespace {
             return n + extra;
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_helperOn = false; return n; }
     }
+    // 3+ players: a racer slot for each other player beyond the partner, in Net slot order (every game in
+    // the race gives the same opponent indexes to the same number of players). They take the last AI
+    // opponents' places (the first stays the partner's): the game composites every racer's skin into one of
+    // 4 slots (DUMMY_SKIN1..4), and slots 5+ hold smaller pre-composited textures - compositing into them
+    // writes past the texture (crash in CompositeSkin32). Only when the slots run short are more added.
+    // Only in races the host started: the others follow the host (event.inl), not the partner.
+    int __fastcall hk_NumOpponents(void* parms, void*) {
+        int n = ((int(__thiscall*)(void*))NumOppFn)(parms);
+        int total = BossNumOpponents(parms, n);
+        g_racerBuilds = 0; g_xOppFirst = -1; g_xOppN = 0;
+        for (int k = 0; k < MAX_PLAYERS; ++k) { g_xRacerSlot[k] = -1; if (g_xRacerIv[k]) ForgetCar(g_xRacerIv[k]); g_xRacerIv[k] = nullptr; }
+        __try {
+            bool linked = Net::Stats().connected && g_coopLinked;
+            if (!parms || n < 1 || !linked || Net::PlayerCount() < 3 || PrologueEvent(parms)) return total;
+            // started by the partner (client) or by us following them (host): theirs alone
+            bool fromPeer = g_followStartAt && (int)(GetTickCount() - g_followStartAt) < 90000;
+            g_followStartAt = 0;                             // (once: a race of our own later is ours)
+            if (g_cfg.isHost == fromPeer) { LOG("Race: not the host's race - no racer slots for the other players"); return total; }
+            char* rs = RaceStatusPtr();
+            int have = 0;
+            if (!rs || !Mem::Read((uintptr_t)rs + 0x1958, have) || have < 0) return total;
+            constexpr int kSkinSlots = 4;                    // racers with a composited skin, us included
+            int replace = n - 1;                             // AI opponents after the partner's
+            int add = total == n ? kSkinSlots - 1 - total : 0;   // (rival races add their own racers: none more)
+            if (add > 16 - have - total) add = 16 - have - total;
+            if (add < 0) add = 0;
+            int m = 0, want = 0;
+            for (int k = 1; k < MAX_PLAYERS; ++k) {
+                if (!Net::ExtraConnected(k) || !Net::ExtraCar(k)) continue;
+                ++want;
+                if (m < replace + add) g_xOppPlayer[m++] = k;
+            }
+            if (!m) { if (want) LOG("Race: no racer slot free for the %d other player(s)", want); return total; }
+            int first = n - (m < replace ? m : replace);
+            g_xOppFirst = first; g_xOppN = m;
+            int added = m > replace ? m - replace : 0;
+            LOG("Race: %d racer slot(s) for the other players (opponents %d..%d, %d AI opponent(s) replaced%s)", m, first,
+                first + m - 1, m - added, want > m ? ", the rest don't fit" : "");
+            return total + added;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { g_xOppN = 0; return total; }
+    }
     void* __fastcall hk_GetOpponent(void* parms, void*, int i) {
         bool isHelper = g_helperOn && i == g_helperOpp, isPartner = g_partnerOn && i == g_partnerOpp;
-        if (!isHelper && !isPartner) return ((void*(__thiscall*)(void*, int))GetOppFn)(parms, i);
+        int xk = (g_xOppN > 0 && i >= g_xOppFirst && i < g_xOppFirst + g_xOppN) ? g_xOppPlayer[i - g_xOppFirst] : -1;
+        if (!isHelper && !isPartner && xk < 0) return ((void*(__thiscall*)(void*, int))GetOppFn)(parms, i);
         char* rs = RaceStatusPtr();
         int slot = -1;
         if (rs) Mem::Read((uintptr_t)rs + 0x1958, slot);   // AddRacer puts it into this slot next
+        if (xk >= 0) {
+            g_xRacerSlot[xk] = slot;
+            uint32_t ph = ((uint32_t(__cdecl*)(const char*))0x4549B0)("character_smart");
+            LOG("Race: racer of player %d = opponent %d, racer slot %d", xk, i, slot);
+            return ((void*(__cdecl*)(uint32_t))0x5E1880)(ph);
+        }
         if (isPartner) {
             g_partnerSlot = slot;
             uint32_t ph = ((uint32_t(__cdecl*)(const char*))0x4549B0)("character_smart");
@@ -93,7 +147,7 @@ namespace {
         return drv;
     }
     bool __fastcall hk_RivalName(void* ri, void*) {
-        if (IsHelperRacer(ri) || IsPartnerRacer(ri)) return false;   // the usual name (the other player's is set later), not the rival's
+        if (IsHelperRacer(ri) || IsPartnerRacer(ri) || IsExtraRacerInfo(ri)) return false;   // the usual name (the other player's is set later), not the rival's
         return ((bool(__thiscall*)(void*))RivalNameFn)(ri);
     }
     bool __fastcall hk_RacerSkill(void* rs, void*, void* ri, void* a, void* b, void* c, uint32_t d) {

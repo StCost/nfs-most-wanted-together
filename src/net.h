@@ -36,6 +36,7 @@ enum PacketType : uint8_t {
     PKT_GRIDSLOT = 26,  // host -> client: the grid slot the client starts on at this event start (older builds ignore it)
     PKT_ROADBLOCK = 27, // a police roadblock the sender's game built (or removed): its sawhorses / spike strips (older builds ignore it)
     PKT_CARHOLD = 28,   // "my physics moves YOUR car <id> after a hit: it is here now" - the owner follows it (older builds ignore it)
+    PKT_XHIT    = 30,   // a player hit (HitPacket + target slot) between players other than host + partner, relayed by the host
     PKT_BREAKER = 29,   // the sender set off a pursuit breaker here: its map icon goes off for both (older builds ignore it)
 };
 
@@ -260,6 +261,11 @@ struct HitPacket {
     uint32_t hitSeq;       // the copies of one hit carry the same number
     float    dv[3];        // velocity the sender's car lost in the impact (m/s, world axes)
 };
+struct XHitPacket {
+    HitPacket hit;         // h.from: the player whose car hit
+    uint8_t   to;          // the player whose car was hit (its Net slot)
+    uint8_t   pad[3];
+};
 constexpr uint16_t CARHIT_WRECKED = 1;
 struct CarHitPacket {
     PacketHeader h;
@@ -397,6 +403,7 @@ namespace Net {
     // the latest one from the peer; recvCount goes up by one for every packet taken
     bool PeerPursuitStats(uint32_t& pursuitId, int32_t* v, uint32_t& recvCount);
     void SendGridSlot(uint32_t eventHash, const float* pos, bool fromRacer);   // host
+    void SendGridSlotTo(int slot, uint32_t eventHash, const float* pos);       // host: to one extra client (slot 2+)
     bool PeerGridSlot(uint32_t eventHash, float* pos, bool* fromRacer = nullptr);   // client: the host's slot for us in this event
     // alive: still there (ownerDodged: the owner's player has driven through it), or removed
     void SendRoadblock(const Roadblock::Desc& d, bool alive, bool ownerDodged = false);
@@ -420,6 +427,9 @@ namespace Net {
     void SendFollow(const float* pos, const float* fwd, const float* right, const float* quat);
     void SendHit(const float* dv);
     extern void (*OnHit)(const float* dv);
+    // 3+ players: our car hit player `slot`'s car (not the partner's); OnHitFrom: player `slot` hit ours
+    void SendHitTo(int slot, const float* dv);
+    extern void (*OnHitFrom)(int slot, const float* dv);
     // [Career] SharedMilestones: one completion (the game layer repeats it; copies share msgId)
     void SendMilestone(uint32_t msgId, uint8_t kind, uint32_t key, uint16_t bin, float value);
     extern void (*OnMilestone)(uint32_t msgId, uint8_t kind, uint32_t key, uint16_t bin, float value);
@@ -443,6 +453,7 @@ namespace Net {
     int  PlayerCount();           // connected players counting us
     bool ExtraConnected(int slot);
     const char* ExtraName(int slot);                  // "" if none
+    int ExtraPingMs(int slot);                        // host: round trip to that player (-1 unknown)
     const CarInfo* ExtraCar(int slot);                // nullptr until it told us its car
     const Snapshot& ExtraLatest(int slot);
     bool SampleExtra(int slot, double delayMs, CarState& out, double* extrapolatedMs = nullptr);

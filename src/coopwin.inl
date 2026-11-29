@@ -951,14 +951,13 @@ namespace {
 // ---------------------------------------------------------------------------
 namespace {
     // the other player's progress into their racer slot; false when it isn't theirs to write
-    bool WritePeerProgress(void* ri, float* usedPct = nullptr) {
-        const Net::Snapshot& p = Net::Latest();
+    // a player's progress (their snapshot) into their racer slot; the partner's and the other players' (3+)
+    bool WriteSnapProgress(void* ri, const Net::Snapshot& p, int ping, float* usedPct) {
         if (!ri || !Net::Stats().connected || !g_coopLinked || !p.valid || !p.s.inRace || !p.s.eventHash ||
             p.s.eventHash != Game::CurrentEventHash()) return false;
         uint8_t fin = 0;
         if (!Mem::Read((uintptr_t)ri + 0x21, fin) || fin) return false;   // finished: CoopWinTick owns the slot
         float pct = p.s.racePct;
-        int ping = Net::Stats().pingMs;
         Net::RemoteRacePctNow(ping > 0 && ping < 1000 ? ping * 0.5 : 0.0, pct);   // to now: + their one-way delay
         int laps = p.s.laps, cps = p.s.checkpoints;
         float lapPct = p.s.lapPct;
@@ -990,6 +989,21 @@ namespace {
         }
         if (usedPct) *usedPct = pct;
         return true;
+    }
+    bool WritePeerProgress(void* ri, float* usedPct = nullptr) { return WriteSnapProgress(ri, Net::Latest(), Net::Stats().pingMs, usedPct); }
+    // the racer slot of another player (3+): their progress; false when it is no such slot
+    bool WriteExtraProgress(void* ri) {
+        char* rs = nullptr;
+        if (!ri || !Mem::Read(0x91E000, rs) || !rs) return false;
+        for (int k = 1; k < MAX_PLAYERS; ++k) {
+            if (g_xRacerSlot[k] < 0 || ri != rs + 0x18 + g_xRacerSlot[k] * 0x194) continue;
+            // the host: their own ping; a client: relayed by the host, about their ping to it plus ours
+            int ping = g_cfg.isHost ? Net::ExtraPingMs(k) : Net::Stats().pingMs;
+            if (!g_cfg.isHost && ping > 0) ping *= 2;
+            WriteSnapProgress(ri, Net::ExtraLatest(k), ping > 0 ? (ping < 1000 ? ping : 1000) : 0, nullptr);
+            return true;
+        }
+        return false;
     }
     // client: the host's opponents' progress (PKT_RACEPROG), by traffic id
     struct HostRacerProg { uint16_t id; RaceProgEntry e; DWORD at; };
@@ -1029,7 +1043,7 @@ namespace {
         ((RacerUpdateFn)0x5E92E0)(ri, dt);
         __try {
             if (ri && g_ghost && g_ghostKind == GK_RACER && ri == GhostRacerInfo()) WritePeerProgress(ri);
-            else if (ri) WriteHostOpponentProgress(ri);
+            else if (ri && !WriteExtraProgress(ri)) WriteHostOpponentProgress(ri);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 }

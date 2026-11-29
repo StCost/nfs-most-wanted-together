@@ -20,6 +20,7 @@ static int PeerCareerBin() { const Net::Snapshot& p = Net::Latest(); return p.va
 namespace {
     void*    g_lastParms = nullptr;          // race parameters we last saw on this machine
     uint32_t g_handledHash = 0; DWORD g_handledAt = 0;   // invitation we already acted on (repeats are ignored)
+    DWORD    g_followStartAt = 0;            // when we started an event the peer started (before the game's call)
     uint32_t g_curEventHash = 0;             // event we are in (0 = none), sent with our state
     char     g_eventStatus[96] = "";
 
@@ -231,6 +232,7 @@ namespace {
             void* gm = nullptr;
             Mem::Read(0x91E00C, gm);
             if (!gm) { LOG("Event: no GManager"); return false; }
+            g_followStartAt = fromPeer ? (GetTickCount() | 1) : 0;
             ((void(__thiscall*)(void*, uint32_t))0x5FDCB0)(gm, eventHash);
             sprintf_s(g_eventStatus, "starting %s (free roam)", eventId);
             LOG("Event: starting %s from free roam (GManager 0x5FDCB0)", eventId);
@@ -238,6 +240,7 @@ namespace {
         } else if (flow == 3) {
             void* c = ((void*(__thiscall*)(void*, void*))0x603440)(db, parms);
             if (!c) { LOG("Event: could not create the race for %s", eventId); return false; }
+            g_followStartAt = fromPeer ? (GetTickCount() | 1) : 0;
             // challenge events and quick races use context 0 (the world load then builds the preset car), career 2
             ((void(__thiscall*)(void*, void*, int))0x600AB0)(db, c, fromPeer ? JoinUtil::LoadContext(sentContext, IsChallengeEvent(parms)) : (IsChallengeEvent(parms) ? 0 : 2));
             ((void(__thiscall*)(void*, void*))0x5E39E0)(db, c);

@@ -219,14 +219,26 @@ TEST(multi_sample_extra_interpolates) {
     CHECK(!Net::SampleExtra(4, 100.0, out, nullptr));
 }
 
-TEST(multi_host_keeps_events_to_partner) {
+TEST(multi_host_sends_events_to_all_keeps_pursuits_to_partner) {
     Multi f(true);
     Inject(MakeHello("A"));
     Inject(MakeHello("B"), IP3);
     g_to.clear();
-    Net::SendEvent(0x1234u, "e");
+    Net::SendEvent(0x1234u, "e");               // every player follows the host into its races
     CHECK(CountTo(PEER_IP, PKT_EVENT) >= 1);
-    CHECK_EQ(CountTo(IP3, PKT_EVENT), 0);      // the extras don't follow the host into events
+    CHECK(CountTo(IP3, PKT_EVENT) >= 1);
+    Net::SendRestart(0x1234u, 1);
+    CHECK(CountTo(IP3, PKT_RESTART) >= 1);
+    int32_t v[PSTATS_COUNT] = {};
+    Net::SendPursuitStats(7u, v);               // pursuits stay between the host and its partner
+    CHECK(CountTo(PEER_IP, PKT_PSTATS) >= 1);
+    CHECK_EQ(CountTo(IP3, PKT_PSTATS), 0);
+    float pos[3] = { 1.f, 2.f, 3.f };
+    Net::SendGridSlot(0x1234u, pos, false);     // the partner's grid slot: theirs only
+    CHECK_EQ(CountTo(IP3, PKT_GRIDSLOT), 0);
+    Net::SendGridSlotTo(2, 0x1234u, pos);       // a 3rd player's: theirs only
+    CHECK_EQ(CountTo(IP3, PKT_GRIDSLOT), 1);
+    CHECK_EQ(CountTo(PEER_IP, PKT_GRIDSLOT), 1);
 }
 
 TEST(multi_host_rebind_same_game) {
@@ -263,4 +275,77 @@ TEST(multi_client_keeps_relayed_player_through_pings) {
         Net::Tick();
     }
     CHECK(Net::ExtraConnected(2));
+}
+
+namespace {
+    int g_hitFromK = -1, g_hitFromN = 0; float g_hitFromDv0 = 0;
+    void CaptureHitFrom(int k, const float* dv) { g_hitFromK = k; ++g_hitFromN; g_hitFromDv0 = dv[0]; }
+    XHitPacket MakeXHit(uint8_t to, uint32_t hitSeq, uint8_t from = 0) {
+        XHitPacket p{}; p.hit.h = Hdr(PKT_XHIT, hitSeq, 0, from); p.hit.hitSeq = hitSeq;
+        p.hit.dv[0] = 7.f; p.to = to; return p;
+    }
+    const XHitPacket* XHitTo(uint32_t ip) {
+        for (auto& s : g_to)
+            if (s.ip == ip && s.d.size() >= sizeof(XHitPacket) && ((const PacketHeader*)s.d.data())->type == PKT_XHIT)
+                return (const XHitPacket*)s.d.data();
+        return nullptr;
+    }
+}
+
+TEST(multi_host_forwards_hits_between_clients) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    Inject(MakeHello("C"), IP4);
+    g_to.clear();
+    Inject(MakeXHit(2, 50));                  // A (slot 1) hit B (slot 2)
+    REQUIRE(XHitTo(IP3));
+    CHECK_EQ(XHitTo(IP3)->hit.h.from, 1);
+    CHECK(!XHitTo(IP4) && !XHitTo(PEER_IP));
+    g_to.clear();
+    Inject(MakeXHit(1, 51, 5), IP3);          // B hit A; a wrong sender slot is replaced by the real one
+    REQUIRE(XHitTo(PEER_IP));
+    CHECK_EQ(XHitTo(PEER_IP)->hit.h.from, 2);
+    g_to.clear();
+    Inject(MakeXHit(2, 52), IP3);             // to itself: dropped
+    Inject(MakeXHit(0, 53), IP3);             // to the host: that is a plain hit, dropped here
+    Inject(MakeXHit(6, 54), IP3);             // nobody there
+    CHECK(g_to.empty());
+}
+
+TEST(multi_host_hits_extra_directly) {
+    Multi f(true);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    g_to.clear();
+    float dv[3] = { 3, 0, 1 };
+    Net::SendHitTo(2, dv);
+    CHECK_EQ(CountTo(IP3, PKT_HIT, 0), 2);
+    CHECK_EQ(CountTo(PEER_IP, PKT_HIT), 0);
+    g_hitFromN = 0; Net::OnHitFrom = &CaptureHitFrom;
+    HitPacket h{}; h.h = Hdr(PKT_HIT, 60); h.hitSeq = 60; h.dv[0] = 2.f;
+    Inject(h, IP3); Inject(h, IP3);           // B hit us (we are its partner): two copies, one hit
+    CHECK_EQ(g_hitFromN, 1);
+    CHECK_EQ(g_hitFromK, 2);
+    Net::OnHitFrom = nullptr;
+}
+
+TEST(multi_client_gets_hits_from_others) {
+    Multi f(false);
+    HelloPacket hh = MakeHello("Host"); hh.slot = 3; Inject(hh);
+    HelloPacket a = MakeHello("A", 2); a.h.from = 1; Inject(a);
+    g_hitFromN = 0; Net::OnHitFrom = &CaptureHitFrom;
+    Inject(MakeXHit(3, 70, 1)); Inject(MakeXHit(3, 70, 1));   // two copies of one hit from A
+    CHECK_EQ(g_hitFromN, 1);
+    CHECK_EQ(g_hitFromK, 1);
+    CHECK_NEAR(g_hitFromDv0, 7.f, 0.001f);
+    Inject(MakeXHit(2, 71, 1));               // meant for someone else
+    Inject(MakeXHit(3, 72, 4));               // from a player we don't know
+    CHECK_EQ(g_hitFromN, 1);
+    g_to.clear();
+    float dv[3] = { 1, 0, 0 };
+    Net::SendHitTo(1, dv);                    // ours to A goes through the host
+    REQUIRE(XHitTo(PEER_IP));
+    CHECK_EQ(XHitTo(PEER_IP)->to, 1);
+    Net::OnHitFrom = nullptr;
 }

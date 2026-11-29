@@ -522,10 +522,23 @@ TEST(race_grid_slot_staggered_grid) {
     CHECK(fabsf(a + 5.f) < 0.01f && s == 0.f);           // straight behind, one row (5 m) back, is free
 }
 TEST(race_grid_slot_all_taken_falls_back) {
-    GridCar cars[] = { { 0.f, 4.f }, { 0.f, -4.f }, { -6.f, 0.f }, { -6.f, 4.f }, { -6.f, -4.f }, { -12.f, 0.f }, { -12.f, 4.f } };
+    GridCar cars[kGridRows];                    // single file, every row behind us taken
+    for (int i = 0; i < kGridRows; ++i) cars[i] = { -6.f * (i + 1), 0.f };
     float a = 0, s = 0;
-    CHECK(!GridSlotFor(cars, 7, a, s));
+    CHECK(!GridSlotFor(cars, kGridRows, a, s));
     CHECK(a == -kGridDefaultRow && s == 0.f);
+}
+TEST(race_grid_slot_rows_farther_back) {
+    // a full 3-wide grid two rows deep behind us (3+ players): the third row's centre, then its sides
+    GridCar cars[] = { { 0.f, 4.f }, { 0.f, -4.f }, { -6.f, 0.f }, { -6.f, 4.f }, { -6.f, -4.f },
+                       { -12.f, 0.f }, { -12.f, 4.f }, { -12.f, -4.f } };
+    float a = 0, s = 0;
+    CHECK(GridSlotFor(cars, 8, a, s));
+    CHECK(fabsf(a + 18.f) < 0.01f && s == 0.f);
+    GridCar more[] = { { 0.f, 4.f }, { 0.f, -4.f }, { -6.f, 0.f }, { -6.f, 4.f }, { -6.f, -4.f },
+                       { -12.f, 0.f }, { -12.f, 4.f }, { -12.f, -4.f }, { -18.f, 0.f }, { -18.f, 4.f } };
+    CHECK(GridSlotFor(more, 10, a, s));
+    CHECK(fabsf(a + 18.f) < 0.01f && fabsf(s + 4.f) < 0.01f);
 }
 
 // ---- a shared win shows the winner's photo, naming who won ---------------------------------------
