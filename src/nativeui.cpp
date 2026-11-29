@@ -1021,10 +1021,22 @@ namespace {
         g_stack.made = i + 1;
         return true;
     }
+    // shows a name on each copy that has one and hides the rest (copies already made in this menu only)
+    void StackPass(void* pkg, void* box, const std::vector<std::string>& names) {
+        if (!StackValid(pkg, box)) return;
+        bool boxShown = !(*(uint32_t*)(FECopy::B(box) + 0x1C) & 1);
+        for (int i = 0; i < g_stack.made; ++i) {
+            bool want = boxShown && i < (int)names.size();
+            if (want && g_stack.shown[i] != names[i]) { FECopy::PrintfString(g_stack.text[i], names[i].c_str()); g_stack.shown[i] = names[i]; }
+            if (want != g_stack.on[i]) { FECopy::SetVisible(g_stack.copy[i], want); g_stack.on[i] = want; }
+            if (want) FECopy::MatchHidden(box, g_stack.copy[i]);   // (FEngSetVisible shows every child)
+        }
+    }
     // null, or why the names can't be shown in this menu (said once per failure)
     const char* StackShow(void* pkg, const std::vector<std::string>& names) {
         void* box = FECopy::FindByHash(pkg, kProfileBox);
-        if (!box || !FECopy::Sane(box) || StackDead(pkg, box)) return nullptr;
+        if (!box || !FECopy::Sane(box)) return nullptr;
+        if (StackDead(pkg, box)) { StackPass(pkg, box, names); return nullptr; }   // the copies made so far still follow
         if (StackValid(pkg, box)) {
             if (g_stack.made) g_stackRecopied = StackFail{};   // a later reload may copy again
         } else {
@@ -1040,20 +1052,19 @@ namespace {
                 g_stack = NameStack{}; StackMarkDead(pkg, box); return "the profile box is not in the menu's tree";
             }
         }
+        const char* why = nullptr;
         while (g_stack.made < (int)names.size())
-            if (!StackGrow(pkg)) { StackMarkDead(pkg, box); return "the profile box could not be copied"; }
-        if (g_stack.made && g_stackDead.pkg == pkg) g_stackDead = StackFail{};   // a good copy: earlier failures were passing
-        bool boxShown = !(*(uint32_t*)(FECopy::B(box) + 0x1C) & 1);
-        for (int i = 0; i < g_stack.made; ++i) {
-            bool want = boxShown && i < (int)names.size();
-            if (want && g_stack.shown[i] != names[i]) { FECopy::PrintfString(g_stack.text[i], names[i].c_str()); g_stack.shown[i] = names[i]; }
-            if (want != g_stack.on[i]) { FECopy::SetVisible(g_stack.copy[i], want); g_stack.on[i] = want; }
-            if (want) FECopy::MatchHidden(box, g_stack.copy[i]);   // (FEngSetVisible shows every child)
-        }
-        return nullptr;
+            if (!StackGrow(pkg)) { StackMarkDead(pkg, box); why = "the profile box could not be copied"; break; }
+        if (!why && g_stack.made && g_stackDead.pkg == pkg) g_stackDead = StackFail{};   // a good copy: earlier failures were passing
+        StackPass(pkg, box, names);                            // the copies there are, even when one more failed
+        return why;
+    }
+    void StackHideAll(void* pkg) {
+        __try { StackHideOld(pkg); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     void StackDrop(void* pkg) {
         void* box = g_stack.box;
+        StackHideAll(pkg);                                     // none left visible and untracked
         g_stack = NameStack{};
         StackMarkDead(pkg, box);
     }
@@ -1062,6 +1073,8 @@ namespace {
         StackDrop(pkg);
         return "exception";
     }
+    // the main menu was left: its package (and our copies) went with it, and a new one starts with no failures
+    void StackReset() { g_stack = NameStack{}; g_stackDead = StackFail{}; g_stackRecopied = StackFail{}; }
 
     void ProfileTick() {
         static DWORD last = 0;
@@ -1069,7 +1082,9 @@ namespace {
         if (now - last < 250) return;
         last = now;
         void* fe = FE();
-        if (!fe || !IsPackagePushed(fe, kMainMenuFng)) return;
+        static bool wasPushed = false;
+        if (!fe || !IsPackagePushed(fe, kMainMenuFng)) { wasPushed = false; return; }
+        if (!wasPushed) { StackReset(); wasPushed = true; }
         void* pkg = FindPackage(fe, kMainMenuFng);
         if (!pkg) return;
         // every other player: the primary one (Stats) and the extra ones, whichever of them is connected

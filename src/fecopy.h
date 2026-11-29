@@ -106,15 +106,14 @@ namespace FECopy {
         if (on) ((void(__cdecl*)(void*))0x514CC0)(o);                                   // FEngSetVisible
         else ((void(__cdecl*)(void*))0x514C70)(o);                                      // FEngSetInvisible
     }
-    // FEngSetVisible shows every child: the ones the original keeps hidden (+0x1C bit 0) are hidden in the copy again
+    // FEngSetVisible shows every child: each copy child is hidden or shown as its original is (+0x1C bit 0)
     inline void MatchHidden(void* orig, void* copy, int depth = 0) {
         if (Type(orig) != 5 || depth > 8) return;
         void* co = FirstChild(orig); void* cc = FirstChild(copy);
         for (int i = 0, c = ChildCount(orig); i < c && co && cc && i < 64; ++i, co = Next(co), cc = Next(cc)) {
             uint32_t& f = *(uint32_t*)(B(cc) + 0x1C);
             bool hide = (*(uint32_t*)(B(co) + 0x1C) & 1) != 0;
-            uint32_t want = hide ? (f | 0x2400001) : f;
-            if (f != want) f = want;
+            if (((f & 1) != 0) != hide) f = hide ? (f | 0x2400001) : ((f & ~1u) | 0x2400000);
             MatchHidden(co, cc, depth + 1);
         }
     }
