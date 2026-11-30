@@ -96,3 +96,40 @@ TEST(story_skip_vote_with_more_players) {
     CHECK(!AllLeft(h, v8, 0, true));
     CHECK(!AnyVoted(h, &bad, 1));
 }
+
+TEST(story_lead_watcher_with_more_players) {
+    using StorySync::Watcher;
+    // two players: the one partner, whatever they watch
+    Watcher one[] = { { 1, 0x10u, 12, false, false } };
+    CHECK_EQ(LeadWatcher(one, 1, -1), 0);
+    one[0].scene = 0;
+    CHECK_EQ(LeadWatcher(one, 1, 1), -1);
+    one[0] = { 1, 0x10u, 12, true, true };                  // gave up, rival intro: still the one shown
+    CHECK_EQ(LeadWatcher(one, 1, 1), 0);
+    // the player we follow keeps the lead while they watch, else list order
+    Watcher w[] = { { 1, 0x10u, 12, false, false }, { 2, 0x20u, 10, false, false }, { 3, 0, 9, false, false } };
+    CHECK_EQ(LeadWatcher(w, 3, -1), 0);
+    CHECK_EQ(LeadWatcher(w, 3, 2), 1);
+    CHECK_EQ(LeadWatcher(w, 3, 3), 0);                      // slot 3 watches nothing
+    // one we gave up on, or a rival intro we never hold for, yields to another player's scene
+    w[0].gaveUp = true;
+    CHECK_EQ(LeadWatcher(w, 3, 1), 1);
+    w[0].gaveUp = false; w[0].rivalIntro = true;
+    CHECK_EQ(LeadWatcher(w, 3, 1), 1);
+    w[1].gaveUp = true;                                     // waiting beats holdable
+    CHECK_EQ(LeadWatcher(w, 3, 2), 0);
+    CHECK_EQ(LeadWatcher(w, 0, -1), -1);
+}
+TEST(story_scene_bin_needs_everyone_in_it) {
+    using StorySync::Watcher;
+    Watcher w[] = { { 1, 0x10u, 12, false, false }, { 2, 0x10u, 10, false, false }, { 3, 0x20u, 5, false, false } };
+    CHECK_EQ((int)SceneBin(w, 1, 0x10u), 12);               // two players: the partner's rival
+    CHECK_EQ((int)SceneBin(w, 3, 0x10u), 10);               // the furthest career in the scene
+    CHECK_EQ((int)SceneBin(w, 3, 0x20u), 5);
+    CHECK_EQ((int)SceneBin(w, 3, 0x30u), 0);                // nobody in it
+    CHECK_EQ((int)SceneBin(w, 3, 0), 0);
+    w[1].bin = 0;                                           // one in it with no known rival: not played
+    CHECK_EQ((int)SceneBin(w, 3, 0x10u), 0);
+    w[1].bin = 16;
+    CHECK_EQ((int)SceneBin(w, 3, 0x10u), 0);
+}

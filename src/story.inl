@@ -150,11 +150,12 @@ namespace {
         uint32_t n = Game::NisSceneHash();
         return (n && !Game::CurrentEventHash() && StoryNis(n)) ? n : 0;
     }
-    uint32_t PeerStoryScene() {
-        const Net::Snapshot& p = Net::Latest();
+    // a player's story scene (0 = none), outside events
+    uint32_t StorySceneOf(const Net::Snapshot& p) {
         if (!p.valid || !p.s.nisHash || p.s.eventHash) return 0;
         return (KnownMovie(p.s.nisHash) || StoryNis(p.s.nisHash)) ? p.s.nisHash : 0;
     }
+    uint32_t PeerStoryScene() { return StorySceneOf(Net::Latest()); }
 
     // ---- skip vote on movies ----
     using MovieNotifyFn = void(__thiscall*)(void*, uint32_t, void*, uint32_t, uint32_t);
@@ -259,11 +260,34 @@ namespace {
     uint32_t g_cmdPending = 0; DWORD g_cmdAt = 0;   // test command "story <movie>": start pending
     bool     g_screenSeen = false;                  // our last start brought its screen up
     DWORD    g_lastSkipSend = 0, g_peerLeftSince = 0;
-    uint32_t g_gaveUpFor = 0;                 // scene we stopped waiting for (safety limit): not held again
+    uint32_t g_gaveUp = 0;                    // players (bit per slot) we stopped waiting for (safety limit) until their scenes end
+    int      g_leadSlot = -1;                 // the player whose scene we follow (-1 = none)
     uint32_t g_lastWatched = 0; DWORD g_lastWatchedAt = 0;   // a scene we just finished here: not replayed or waited for
     char     g_storyStatus[128] = "";
 
     const char* PeerName() { const std::string& n = Net::Stats().peerName; return n.empty() ? "The other player" : n.c_str(); }
+    const char* LeadName() {
+        if (g_leadSlot < 0 || g_leadSlot == Net::PrimarySlot()) return PeerName();
+        const char* n = Net::SlotName(g_leadSlot);
+        return (n && *n) ? n : "A player";
+    }
+    // the players whose story scenes we follow: on the host every other player, on a client the host
+    int StoryWatchers(StorySync::Watcher* out) {
+        int n = 0;
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            bool primary = k == Net::PrimarySlot();
+            if (!primary && (!g_cfg.isHost || k == Net::SelfSlot() || !Net::ExtraConnected(k))) {
+                g_gaveUp &= ~(1u << k);   // gone: a player who joins this slot later starts fresh
+                continue;
+            }
+            const Net::Snapshot& s = primary ? Net::Latest() : Net::ExtraLatest(k);
+            uint32_t h = StorySceneOf(s);
+            if (!h) g_gaveUp &= ~(1u << k);   // the safety limit holds for a player's whole run of scenes
+            out[n++] = { k, h, (uint8_t)(s.valid ? s.s.pad[2] : 0), (g_gaveUp & (1u << k)) != 0,
+                         StorySync::IsBlacklistRivalMovie(KnownMovie(h)) };
+        }
+        return n;
+    }
 
     void StoryHoldOn() {
         if (g_storyHold) return;
@@ -361,14 +385,29 @@ namespace {
             static uint32_t lastMovie = 0;
             if (g_movieHash != lastMovie) { if (g_movieForceSkip != g_movieHash) g_movieForceSkip = 0; lastMovie = g_movieHash; }
         }
-        const Net::Snapshot& p = Net::Latest();
         uint32_t mine = MyStoryScene();
-        uint32_t peer = (connected && g_cfg.syncStoryScenes > 0) ? PeerStoryScene() : 0;
+        // the scene we follow: with 3+ the host picks one of the players watching and keeps them while
+        // they watch (a scene of our own always comes first: no hold or watch-along while in one)
+        StorySync::Watcher w[MAX_PLAYERS]; int wn = 0;
+        if (connected && g_cfg.syncStoryScenes > 0) wn = StoryWatchers(w); else g_gaveUp = 0;
+        int lead = StorySync::LeadWatcher(w, wn, g_leadSlot);
+        uint32_t peer = lead >= 0 ? w[lead].scene : 0;
         if (peer != g_peerStory) {
-            if (g_peerStory && !peer && g_storyHold) { sprintf_s(g_storyStatus, "%s finished the story scene", PeerName()); g_doneUntil = now + 3000; }
+            if (g_peerStory && !peer && g_storyHold) {
+                sprintf_s(g_storyStatus, "%s finished the story scene", LeadName());
+                g_doneUntil = now + 3000;
+            }
             g_peerStory = peer; g_peerStorySince = now;
-            if (!peer) { g_startedFor = 0; g_startPending = 0; }
-            if (!peer) g_gaveUpFor = 0;   // the safety limit holds for the whole run of scenes, not per scene
+            if (!peer) g_startedFor = 0;
+            if (g_startPending != peer) g_startPending = 0;   // over, or another player's scene now: not started here
+        }
+        {   // another player's scene now: their own safety limit from here
+            int slot = lead >= 0 ? w[lead].slot : -1;
+            if (slot != g_leadSlot && slot >= 0 && g_leadSlot >= 0) {
+                if (g_storyHold) g_storyHoldSince = now;
+                LOG("Story: following %s's story scene (%08X) now", Net::SlotName(slot), peer);
+            }
+            g_leadSlot = slot;
         }
         {   // remember the scene we just finished, so a partner still in it doesn't start it here again
             static uint32_t prevMine = 0;
@@ -383,7 +422,7 @@ namespace {
         const char* movie = peer ? KnownMovie(peer) : nullptr;
         if (movie && StorySync::MayWatchAlong(g_cfg.syncStoryScenes, StorySync::IsBlacklistRivalMovie(movie), justWatched,
                 roaming, Game::LocalPursuitHeat() != 0, g_startedFor == peer || g_startPending != 0) &&
-            now - g_peerStorySince > 300 && CareerHasMovie(movie, p.s.pad[2]) && MovieFileExists(movie)) {
+            now - g_peerStorySince > 300 && CareerHasMovie(movie, StorySync::SceneBin(w, wn, peer)) && MovieFileExists(movie)) {
             g_startPending = peer; g_startAt = now + 400;     // our streamer drops the other player's area first
             g_streamQuiet = true;
             StoryHoldOff("starting the same movie here");   // a pushed screen must find no pause request of ours
@@ -425,11 +464,14 @@ namespace {
         const char* peerName = g_peerStory ? KnownMovie(g_peerStory) : nullptr;
         bool rivalIntro = StorySync::IsBlacklistRivalMovie(peerName);
         bool want = StorySync::MayHoldWorldForPeer(peer != 0, mine != 0, roaming, rivalIntro, justWatched, g_startPending != 0) &&
-                    !g_gaveUpFor && (g_storyHold || now - g_peerStorySince > 700);
+                    !(lead >= 0 && w[lead].gaveUp) && (g_storyHold || now - g_peerStorySince > 700);
         if (want && !g_storyHold) StoryHoldOn();
         if (g_storyHold) {
             if (!want) StoryHoldOff(peer ? "left free roam" : "scene over");
-            else if (now - g_storyHoldSince > 8 * 60 * 1000) { StoryHoldOff("safety limit"); g_startedFor = peer; g_gaveUpFor = peer; }
+            else if (now - g_storyHoldSince > 8 * 60 * 1000) {
+                StoryHoldOff("safety limit"); g_startedFor = peer;
+                if (g_leadSlot >= 0) g_gaveUp |= 1u << g_leadSlot;
+            }
             else { int req = 0; if (Mem::Read(PauseRequests, req) && req <= 0) { req = 1; Mem::Write(PauseRequests, req); } }  // a closed menu took ours
         }
 
@@ -449,9 +491,9 @@ namespace {
         } else g_peerLeftSince = 0;
 
         // status line / notice
-        if (g_storyHold) sprintf_s(g_storyStatus, "%s is watching a story scene - your game waits", PeerName());
-        else if (peer && mine == peer && g_startedFor == peer) sprintf_s(g_storyStatus, "watching %s's story scene here too", PeerName());
-        else if (peer && !mine && !g_startPending) sprintf_s(g_storyStatus, "%s is watching a story scene", PeerName());
+        if (g_storyHold) sprintf_s(g_storyStatus, "%s is watching a story scene - your game waits", LeadName());
+        else if (peer && mine == peer && g_startedFor == peer) sprintf_s(g_storyStatus, "watching %s's story scene here too", LeadName());
+        else if (peer && !mine && !g_startPending) sprintf_s(g_storyStatus, "%s is watching a story scene", LeadName());
         else if (g_doneUntil && (int)(g_doneUntil - now) > 0) {}                 // "... finished" for a moment
         else if (!g_startPending) { g_doneUntil = 0; g_storyStatus[0] = 0; }
     }

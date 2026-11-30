@@ -14,7 +14,7 @@
 //  GRaceParameters::GetEventID      0x5FBA70  thiscall(parms) -> const char*
 //  GRaceParameters::GetStartPosition 0x5FAD10 thiscall(parms, Vector3* out)
 // ---------------------------------------------------------------------------
-static Prologue::Peer PeerPrologue();   // the other player's prologue state (below)
+static Prologue::Peer PeerPrologue(int k = -1);   // a player's prologue state (k: the Net slot; the partner by default; below)
 // the other player's Blacklist rival (CarState pad[2]; 0 = unknown / no state)
 // a player's Blacklist rival (k: the Net slot; the partner when not another connected player)
 static int PeerCareerBin(int k = -1) {
@@ -615,13 +615,16 @@ namespace {
     bool     g_waitPrimary = false;    // the hold still waits for the partner (Net::Latest)
     bool     g_waitExtra[MAX_PLAYERS] = {};          // ... and for these other players (3+)
     CoopRace::HoldClock g_extraClock[MAX_PLAYERS];
+    DWORD    g_extraSince[MAX_PLAYERS] = {};         // when the hold's clock started for them
+    bool     g_extraChain[MAX_PLAYERS] = {};         // waited for by the prologue's rules (on the way by their chain)
+    DWORD    g_extraMenuSince[MAX_PLAYERS] = {};     // ... and in the menus since
 
     void ReleaseHold(const char* why) {
         if (!g_holding) return;
         g_holding = false;
         g_prologueHeld = false;
         g_waitPrimary = false;
-        for (int k = 0; k < MAX_PLAYERS; ++k) g_waitExtra[k] = false;
+        for (int k = 0; k < MAX_PLAYERS; ++k) g_waitExtra[k] = g_extraChain[k] = false;
         int req = 0;
         if (Mem::Read(0x91CAE4, req) && req > 0) { --req; Mem::Write(0x91CAE4, req); }
         g_startStatus[0] = 0;
@@ -739,27 +742,34 @@ static void StartSyncTickImpl(bool connected) {
         if (prologueWait) peerComing = true;           // the prologue: they come to this start by their own chain
         bool peerReady = pr.valid && pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0]);
         bool waitPrimary = peerComing && !peerReady;
-        // 3+ players: each other player on the way here too (not in the prologue: each game runs its own)
-        bool waitExtra[MAX_PLAYERS] = {}; int firstExtra = -1;
-        if (!pst.inPrologue)
-            for (int k = 0; k < MAX_PLAYERS; ++k) {
-                if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
-                const Net::Snapshot& x = Net::ExtraLatest(k);
-                if (!SlotComing(k, x, hash) || (x.s.eventHash == hash && CoopRace::OnGridStage(x.s.pad[0]))) continue;
-                waitExtra[k] = true;
-                if (firstExtra < 0) firstExtra = k;
-            }
+        // 3+ players: each other player on the way here too (in the prologue also by their own chain)
+        bool waitExtra[MAX_PLAYERS] = {}; int firstExtra = -1, firstChain = -1;
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+            const Net::Snapshot& x = Net::ExtraLatest(k);
+            // (only a player whose prologue co-op is on: their game holds for us too, as the partner's link)
+            bool chain = RivalGate::PeerAllowed(x.valid, x.s.pad[1]) &&
+                         Prologue::WaitForPeer(pst.inPrologue, pst.step, PeerPrologue(k), x.valid && x.s.eventHash == hash);
+            if (!(SlotComing(k, x, hash) || chain) || (x.s.eventHash == hash && CoopRace::OnGridStage(x.s.pad[0]))) continue;
+            waitExtra[k] = true;
+            if (firstExtra < 0) firstExtra = k;
+            if (chain && x.s.eventHash != hash && firstChain < 0) firstChain = k;
+        }
         if (connected && g_cfg.startTogether && (waitPrimary || firstExtra >= 0) && !g_holding) {
             int req = 0;
             if (Mem::Read(0x91CAE4, req)) {
                 ++req; Mem::Write(0x91CAE4, req); g_holding = true; g_holdSince = g_peerLoadingAt = now; g_prologueHeld = PrologueHoldOn(hash, pr);
                 g_waitPrimary = waitPrimary;
-                for (int k = 0; k < MAX_PLAYERS; ++k) { g_waitExtra[k] = waitExtra[k]; g_extraClock[k] = CoopRace::HoldClock{}; }
+                for (int k = 0; k < MAX_PLAYERS; ++k) {
+                    g_waitExtra[k] = waitExtra[k]; g_extraClock[k] = CoopRace::HoldClock{};
+                    g_extraSince[k] = now; g_extraChain[k] = false; g_extraMenuSince[k] = 0;
+                }
             }
             const char* who = HoldName(waitPrimary ? Net::PrimarySlot() : firstExtra);
             // only the prologue's wait (minutes, by their own chain) says so; the short wait for a slower load
             // is silent - the loading screens are held for each other already, this only evens out the rest
             if (prologueWait && pr.s.eventHash != hash) sprintf_s(g_startStatus, "waiting for %s to catch up", who);
+            else if (firstChain >= 0) sprintf_s(g_startStatus, "waiting for %s to catch up", HoldName(firstChain));
             else g_startStatus[0] = 0;
             LOG("Start: on the grid first - waiting for %s", who);
         }
@@ -767,7 +777,7 @@ static void StartSyncTickImpl(bool connected) {
     if (g_holding) {
         const char* why = nullptr;      // the last player no longer waited for, and why
         bool status = true;             // the "is loading" line is ours to set (not the prologue's)
-        int loadingSlot = -1;
+        int loadingSlot = -1, firstChainNow = -1;   // (the first other player still coming by their chain)
         if (g_waitPrimary) {
             // the other player still on the way: unloading the last world, loading this one, or in its intro
             bool loading = pr.valid && CoopRace::PeerLoadingToStart(hash, pr.s.eventHash, pr.s.gameFlowState, pr.s.pad[0]);
@@ -803,8 +813,32 @@ static void StartSyncTickImpl(bool connected) {
         for (int k = 0; k < MAX_PLAYERS; ++k) {
             if (!g_waitExtra[k]) continue;
             const Net::Snapshot& x = Net::ExtraLatest(k);
-            CoopRace::HoldPeer hp{ connected && Net::ExtraConnected(k) && x.valid, x.s.eventHash, (int)x.s.gameFlowState, x.s.pad[0], x.s.hasCar != 0 };
-            CoopRace::HoldVerdict v = CoopRace::HoldPeerVerdict(hash, hp, now, g_holdSince, g_extraClock[k]);
+            bool live = connected && Net::ExtraConnected(k) && x.valid;
+            if (live) {   // the prologue: still on the way here by their own chain (as for the partner above)
+                if (x.s.gameFlowState != 3) g_extraMenuSince[k] = 0; else if (!g_extraMenuSince[k]) g_extraMenuSince[k] = now;
+                Game::PrologueState ps = Game::PrologueNow();
+                bool onGrid = x.s.eventHash == hash && CoopRace::OnGridStage(x.s.pad[0]);
+                // (their prologue co-op off: not waited for by the chain, the usual hold)
+                Prologue::ChainWait cw = !RivalGate::PeerAllowed(x.valid, x.s.pad[1]) ? Prologue::ChainWait::Arrived
+                    : Prologue::ChainWaitVerdict(ps.inPrologue, ps.step, PeerPrologue(k), onGrid, now - g_extraSince[k],
+                                                 g_extraMenuSince[k] ? now - g_extraMenuSince[k] : 0);
+                if (cw == Prologue::ChainWait::Wait) {
+                    g_extraChain[k] = true; status = false;
+                    if (firstChainNow < 0) firstChainNow = k;
+                    continue;
+                }
+                if (cw == Prologue::ChainWait::Stop) {
+                    g_waitExtra[k] = false; g_extraChain[k] = false;
+                    why = now - g_extraSince[k] > 15u * 60 * 1000 ? "waited 15 minutes in the prologue"
+                                                                  : "a player is not on the way here";
+                    LOG("Start: not waiting for %s any more (%s)", HoldName(k), why);
+                    continue;
+                }
+                // arrived: the usual 20 s to load from now
+                if (g_extraChain[k]) { g_extraChain[k] = false; g_extraSince[k] = now; g_extraClock[k] = CoopRace::HoldClock{}; }
+            }
+            CoopRace::HoldPeer hp{ live, x.s.eventHash, (int)x.s.gameFlowState, x.s.pad[0], x.s.hasCar != 0 };
+            CoopRace::HoldVerdict v = CoopRace::HoldPeerVerdict(hash, hp, now, g_extraSince[k], g_extraClock[k]);
             if (v == CoopRace::kHoldWait) {
                 if (loadingSlot < 0 && CoopRace::PeerLoadingToStart(hash, hp.event, hp.flow, hp.stage)) loadingSlot = k;
                 continue;
@@ -817,6 +851,8 @@ static void StartSyncTickImpl(bool connected) {
         bool waiting = g_waitPrimary;
         for (int k = 0; k < MAX_PLAYERS; ++k) waiting = waiting || g_waitExtra[k];
         if (!waiting) ReleaseHold(why ? why : "everyone ready");
+        else if (firstChainNow >= 0 && !(g_waitPrimary && g_prologueHeld))   // not the partner's chain: name who it is
+            sprintf_s(g_startStatus, "waiting for %s to catch up", HoldName(firstChainNow));
         else if (status) {
             // still loading (the last race's world, this one, or its intro cutscene): say so after 2 s
             if (loadingSlot >= 0 && now - g_holdSince > 2000) sprintf_s(g_startStatus, "%s is loading", HoldName(loadingSlot));
@@ -967,7 +1003,15 @@ static void RestartTickImpl(bool connected) {
 
 void Game::PauseRuleTick(bool connected) {
     if (!g_ok) return;
-    __try { if (g_holding && GetTickCount() - g_holdSince > (g_prologueHeld ? 15u * 60u * 1000u + 1000u : (DWORD)CoopRace::kStartHoldLoadingMaxMs + 1000u)) ReleaseHold("safety limit"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
+    __try {
+        if (g_holding) {   // each player waited for by their own clock (an extra on the prologue's chain: 15 min)
+            DWORD now = GetTickCount();
+            CoopRace::HoldPart parts[MAX_PLAYERS + 1]; int n = 0;
+            parts[n++] = { g_waitPrimary, now - g_holdSince, g_prologueHeld };
+            for (int k = 0; k < MAX_PLAYERS; ++k) parts[n++] = { g_waitExtra[k], now - g_extraSince[k], g_extraChain[k] };
+            if (CoopRace::StartHoldSafetyOver(parts, n, now - g_holdSince, g_prologueHeld)) ReleaseHold("safety limit");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
     __try {
         StartSyncTickImpl(connected);
         // while we wait on the grid, or a story scene holds / plays over the world, the pause must bite
@@ -1098,7 +1142,12 @@ Game::PrologueState Game::PrologueNow() {
     }
     return g_prologue;
 }
-static Prologue::Peer PeerPrologue() { const Net::Snapshot& p = Net::Latest(); return Prologue::Decode(p.valid, p.s.prologue); }
+static Prologue::Peer PeerPrologue(int k) {
+    if (k >= 0 && k != Net::PrimarySlot() && (k == Net::SelfSlot() || !Net::ExtraConnected(k)))
+        return Prologue::Decode(false, 0);   // nobody there: no state
+    const Net::Snapshot& p = (k < 0 || k == Net::PrimarySlot()) ? Net::Latest() : Net::ExtraLatest(k);
+    return Prologue::Decode(p.valid, p.s.prologue);
+}
 bool Game::CoopAllowed() {
     PrologueState st = PrologueNow();
     return st.careerStarted && (!st.inPrologue || g_cfg.coopPrologue);

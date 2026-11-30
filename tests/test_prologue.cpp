@@ -79,3 +79,20 @@ TEST(boss_event_join_needs_the_same_rival) {
     CHECK(!BossEventJoinable(true, "1.8.1", 1, 2));         // partner at #2: not joined
     CHECK(!BossEventJoinable(true, "4.2.1", 4, 1));         // the partner's rival decides, not the id
 }
+
+TEST(prologue_chain_wait_for_each_player) {
+    const unsigned min15 = 15u * 60 * 1000;
+    Peer behind = Decode(true, Encode(true, 1)), same = Decode(true, Encode(true, 2)), ahead = Decode(true, Encode(true, 3));
+    Peer past = Decode(true, Encode(false, 6));
+    CHECK(ChainWaitVerdict(true, 2, behind, false, 0, 0) == ChainWait::Wait);
+    CHECK(ChainWaitVerdict(true, 2, same, false, 60000, 0) == ChainWait::Wait);      // in our event, still loading
+    CHECK(ChainWaitVerdict(true, 2, same, true, 0, 0) == ChainWait::Arrived);        // on our grid
+    CHECK(ChainWaitVerdict(true, 2, past, false, 0, 0) == ChainWait::Arrived);       // left the prologue: the usual hold
+    CHECK(ChainWaitVerdict(false, 6, behind, false, 0, 0) == ChainWait::Arrived);    // we are past it
+    CHECK(ChainWaitVerdict(true, 2, ahead, false, 0, 0) == ChainWait::Stop);         // past this step: not coming
+    CHECK(ChainWaitVerdict(true, 2, behind, false, min15 + 1, 0) == ChainWait::Stop);
+    CHECK(ChainWaitVerdict(true, 2, behind, false, min15, 0) == ChainWait::Wait);
+    CHECK(ChainWaitVerdict(true, 2, behind, false, 0, 30001) == ChainWait::Stop);    // in the menus
+    CHECK(ChainWaitVerdict(true, 2, behind, false, 0, 30000) == ChainWait::Wait);
+    CHECK(ChainWaitVerdict(true, 2, Decode(true, 0), false, 0, 0) == ChainWait::Arrived);   // an older build
+}

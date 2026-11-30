@@ -18,6 +18,7 @@
 #include "storyutil.h"
 #include "togetherutil.h"
 #include "opponentsutil.h"
+#include "standingsutil.h"
 #include "mem.h"
 #include "log.h"
 #include "config.h"
@@ -1164,7 +1165,8 @@ static void* BuildExtraRacer(SimParam p, VehicleParams* vp, int k) {
 }
 
 // The race HUD's standings list has 4 rows. Its other setters skip a racer past them; these two don't and
-// wrote past the list with 5+ racers (3+ players): the list shows the first 4 that fit, the rest is skipped.
+// wrote past the list with 5+ racers (3+ players): rows past the 4th are skipped (InstallStandingsRows picks
+// which racers the 4 rows show).
 static uintptr_t g_lbBustedOrig = 0, g_lbKoedOrig = 0;
 static void __fastcall hk_LbSetRacerIsBusted(void* lb, void*, int idx, bool on) {
     if (idx >= 0 && idx < 4) ((void(__thiscall*)(void*, int, bool))g_lbBustedOrig)(lb, idx, on);
@@ -1181,6 +1183,43 @@ static void InstallLeaderBoardGuard() {
     g_lbBustedOrig = b; g_lbKoedOrig = k;
     Mem::PatchPointer((void*)0x8A2374, (void*)&hk_LbSetRacerIsBusted);
     Mem::PatchPointer((void*)0x8A2378, (void*)&hk_LbSetRacerIsKoed);
+}
+
+// LocalPlayer::UpdateHud (0x6F13F0) fills the rows: for row 0..3 it looks for the racer whose place
+// (GRacerInfo +0x10) is row + 1 (the compare at 0x6F1EFC), then sets that row's name, place, progress and
+// flags, and SetPlayerIndex(row) for our racer. The hook only changes the place a row looks for, so with
+// 5+ racers our racer stays in the list (Standings::RowPlace); with 4 or fewer nothing changes.
+constexpr uintptr_t LbRowPlaceAt = 0x6F1EFC;
+static int __cdecl LbRowPlace(void* rs, int place, void* localRi) {
+    int racers = 0, local = 0;
+    if (!rs || !localRi || !Mem::Read((uintptr_t)rs + 0x1958, racers) || !Mem::Read((uintptr_t)localRi + 0x10, local)) return place;
+    return Standings::RowPlace(place - 1, racers, local);
+}
+static __declspec(naked) void hk_LbRowPlace() {
+    __asm {
+        mov edx, [esp + 0x2C]          ; row + 1 (the game's [esp+0x28])
+        pushad
+        push dword ptr [esp + 0x60]    ; our GRacerInfo or null (the game's [esp+0x3C])
+        push edx
+        push edi                       ; GRaceStatus
+        call LbRowPlace
+        add esp, 12
+        mov [esp + 0x14], eax          ; edx after popad
+        popad
+        cmp [eax + 0x10], edx          ; the replaced compare; its flags go back to the game
+        ret
+    }
+}
+static bool g_standingsRows = false;   // InstallStandingsRows patched the rows (bosshelper.inl's log)
+static void InstallStandingsRows() {
+    bool& done = g_standingsRows;
+    if (done) return;
+    const uint8_t expect[7] = { 0x8B, 0x54, 0x24, 0x28, 0x39, 0x50, 0x10 };   // mov edx,[esp+28h]; cmp [eax+10h],edx
+    uint8_t bytes[7] = { 0xE8, 0, 0, 0, 0, 0x90, 0x90 };                    // call hook; nop; nop
+    int32_t rel = (int32_t)((uintptr_t)&hk_LbRowPlace - (LbRowPlaceAt + 5));
+    memcpy(bytes + 1, &rel, 4);
+    done = Mem::PatchBytes(LbRowPlaceAt, expect, bytes, 7);
+    if (!done) LOG("Race: standings rows code isn't the expected one - the list shows places 1-4");
 }
 
 static void* __cdecl hk_VehicleConstruct(SimParam p) {
@@ -1395,6 +1434,7 @@ bool Game::InstallVehicleFactoryHook() {
     }
     Mem::PatchPointer((void*)0x92C534, (void*)&hk_VehicleConstruct);
     InstallLeaderBoardGuard();
+    InstallStandingsRows();
     {
         uint8_t op = 0; int32_t rel = 0;
         bool names = Mem::Read(ChooseNameCall, op) && Mem::Read(ChooseNameCall + 1, rel) && op == 0xE8 && ChooseNameCall + 5 + rel == ChooseNameFn;

@@ -790,7 +790,9 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     others[nOthers++] = { Net::PrimarySlot(), &peer, place, on && (freeRoam ? PeerInFreeRoam(peer) : sameEvent) };
     for (int k = 0; k < MAX_PLAYERS; ++k) {
         if (k == Net::SelfSlot() || k == Net::PrimarySlot()) continue;
-        if (!on || !Net::ExtraConnected(k) || !Net::ExtraLatest(k).valid) {
+        // (the prologue: only a player on our step of the chain, as for the partner)
+        if (!on || !Net::ExtraConnected(k) || !Net::ExtraLatest(k).valid ||
+            !Prologue::SameStep(pst.inPrologue, pst.step, PeerPrologue(k))) {
             // gone (or we are alone): a player who comes back starts over
             g_sp.heat[k] = {}; g_sp.bust[k] = {}; g_sp.peerReady[k] = {}; g_sp.eventBust[k] = {};
             g_sp.peerChasedInEvent[k] = g_sp.peerLiveWithOurs[k] = false;

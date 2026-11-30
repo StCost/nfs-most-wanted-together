@@ -144,8 +144,9 @@ namespace {
             g_xOppFirst = total + added; g_xOppN = m;
             LOG("Race: %d racer slot(s) for the other players (opponents %d..%d%s)", m, g_xOppFirst,
                 g_xOppFirst + m - 1, want > m ? ", the rest don't fit" : "");
-            if (have + g_xOppFirst + m > 4)   // the HUD's standings list has 4 rows (InstallLeaderBoardGuard)
-                LOG("Race: %d racers - the standings list shows the first 4", have + g_xOppFirst + m);
+            if (have + g_xOppFirst + m > 4)   // the HUD's standings list has 4 rows (InstallStandingsRows)
+                LOG("Race: %d racers - the standings list shows %s", have + g_xOppFirst + m,
+                    g_standingsRows ? "the leader and the places around ours" : "places 1-4");
             return total + added + m;
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_xOppN = 0; g_peerOpp = -1; return total; }
     }

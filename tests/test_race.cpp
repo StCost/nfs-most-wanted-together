@@ -3,6 +3,7 @@
 #include "mwt_test.h"
 #include "../src/raceutil.h"
 #include "../src/joinutil.h"
+#include "../src/standingsutil.h"
 #include <cstring>
 
 using namespace CoopRace;
@@ -662,6 +663,27 @@ TEST(race_hold_waits_for_each_player) {
     CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0x99u, 6, 3, true }, 6100, 1000, c), (int)kHoldNotJoining);
 }
 
+TEST(race_hold_safety_limit_per_player) {
+    const unsigned long min2 = (unsigned long)kStartHoldLoadingMaxMs + 1000, min15 = 15ul * 60 * 1000 + 1000;
+    // the partner arrived (not waited for); an extra still comes by the prologue's chain: 121 s is not the end
+    HoldPart p[3] = { { false, 200000, false }, { true, 200000, true }, { false, 0, false } };
+    CHECK(!StartHoldSafetyOver(p, 3, 200000, false));
+    CHECK(!StartHoldSafetyOver(p, 3, min2 + 1, false));
+    p[1].heldMs = min15; CHECK(!StartHoldSafetyOver(p, 3, min15, false));
+    p[1].heldMs = min15 + 1; CHECK(StartHoldSafetyOver(p, 3, min15 + 1, false));
+    // the extra arrived (their clock restarted): 2 minutes from then
+    p[1] = { true, 5000, false }; CHECK(!StartHoldSafetyOver(p, 3, 900000, false));
+    p[1].heldMs = min2 + 1; CHECK(StartHoldSafetyOver(p, 3, 900000, false));
+    // the partner on the chain, an extra loading: over only once both are past theirs
+    HoldPart q[2] = { { true, min2 + 1, true }, { true, min2 + 1, false } };
+    CHECK(!StartHoldSafetyOver(q, 2, min2 + 1, true));
+    q[0].heldMs = min15 + 1; CHECK(StartHoldSafetyOver(q, 2, min15 + 1, true));
+    // nobody waited for: the hold's own clock, as before
+    HoldPart none[1] = { { false, 0, false } };
+    CHECK(!StartHoldSafetyOver(none, 1, min2, false)); CHECK(StartHoldSafetyOver(none, 1, min2 + 1, false));
+    CHECK(!StartHoldSafetyOver(none, 1, min2 + 1, true)); CHECK(StartHoldSafetyOver(none, 1, min15 + 1, true));
+}
+
 TEST(race_loading_screen_held_for_any_player) {
     LoadHoldInputs a{}, b{};
     CHECK(!HoldLoadingScreenAny(nullptr, 0));
@@ -727,4 +749,33 @@ TEST(race_restart_copies_kept_per_player) {
     p.Take(0, 5); p.Ran(0, 1000);
     CHECK(!p.Repeat(0, 6)); CHECK(!p.JustRan(0, 1100));
     CHECK(r.Repeat(-1, 1)); CHECK(r.Repeat(MAX_PLAYERS, 1));
+}
+
+TEST(race_standings_rows_follow_the_local_racer) {
+    using Standings::RowPlace;
+    // 4 racers or fewer, or our racer in the top 4: the game's rows
+    for (int racers = 0; racers <= 8; ++racers)
+        for (int local = 0; local <= 4; ++local)
+            for (int row = 0; row < 4; ++row) CHECK(RowPlace(row, racers, local) == row + 1);
+    for (int local = 0; local <= 9; ++local)
+        for (int row = 0; row < 4; ++row) CHECK(RowPlace(row, 4, local) == row + 1);
+    // further back: the leader, then the places around ours
+    CHECK(RowPlace(0, 8, 5) == 1); CHECK(RowPlace(1, 8, 5) == 4); CHECK(RowPlace(2, 8, 5) == 5); CHECK(RowPlace(3, 8, 5) == 6);
+    CHECK(RowPlace(1, 8, 7) == 6); CHECK(RowPlace(2, 8, 7) == 7); CHECK(RowPlace(3, 8, 7) == 8);
+    CHECK(RowPlace(1, 8, 8) == 6); CHECK(RowPlace(2, 8, 8) == 7); CHECK(RowPlace(3, 8, 8) == 8);
+    CHECK(RowPlace(0, 5, 5) == 1); CHECK(RowPlace(1, 5, 5) == 3); CHECK(RowPlace(3, 5, 5) == 5);
+    // every case: 4 different places in order, the leader first and ours among them
+    for (int racers = 5; racers <= 11; ++racers)
+        for (int local = 1; local <= racers; ++local) {
+            bool ours = false;
+            for (int row = 0; row < 4; ++row) {
+                int p = RowPlace(row, racers, local);
+                CHECK(p >= 1 && p <= racers);
+                if (row) CHECK(p > RowPlace(row - 1, racers, local));
+                ours = ours || p == local;
+            }
+            CHECK(RowPlace(0, racers, local) == 1 && ours);
+        }
+    // odd input: the game's rows
+    CHECK(RowPlace(2, 8, 9) == 3); CHECK(RowPlace(2, 8, -1) == 3); CHECK(RowPlace(4, 8, 6) == 5); CHECK(RowPlace(-1, 8, 6) == 0);
 }

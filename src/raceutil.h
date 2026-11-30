@@ -386,6 +386,22 @@ namespace CoopRace {
         if (elsewhere && now - c.elsewhereSince > 1500) { c.elsewhereSince = 0; return kHoldNotJoining; }
         return kHoldWait;
     }
+    // The start hold's safety limit (PauseRuleTick): over once each player still waited for is past theirs,
+    // counted from their own clock - 2 minutes, or 15 minutes for one coming by the prologue's chain (+1 s
+    // each, after the hold's own rules). With nobody waited for: the hold's clock and the partner's limit.
+    struct HoldPart { bool waited; unsigned long heldMs; bool chain; };
+    inline unsigned long HoldSafetyLimitMs(bool chain) {
+        return chain ? 15ul * 60 * 1000 + 1000 : (unsigned long)kStartHoldLoadingMaxMs + 1000;
+    }
+    inline bool StartHoldSafetyOver(const HoldPart* parts, int n, unsigned long holdMs, bool prologueHeld) {
+        bool any = false;
+        for (int i = 0; i < n; ++i) {
+            if (!parts[i].waited) continue;
+            any = true;
+            if (parts[i].heldMs <= HoldSafetyLimitMs(parts[i].chain)) return false;
+        }
+        return any || holdMs > HoldSafetyLimitMs(prologueHeld);
+    }
     // The loading screen waits while any other player in the event is still loading (HoldLoadingScreen each).
     inline bool HoldLoadingScreenAny(const LoadHoldInputs* in, int n) {
         for (int i = 0; i < n; ++i) if (HoldLoadingScreen(in[i])) return true;

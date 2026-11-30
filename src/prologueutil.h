@@ -73,4 +73,17 @@ namespace Prologue {
         if (!inPrologue) return !peer.inPrologue;
         return peer.inPrologue && peer.step == myStep;
     }
+
+    // The start hold for each other player (event.inl). While a player comes here by their own chain the
+    // hold has no 20 s limit: Wait. Arrived = on our grid, or no longer in the prologue: the usual hold
+    // from now. Stop = waited 15 minutes, they are past this step, or 30 s in the menus.
+    enum class ChainWait { Wait, Arrived, Stop };
+    inline ChainWait ChainWaitVerdict(bool inPrologue, int myStep, const Peer& peer, bool peerOnOurGrid,
+                                      unsigned heldMs, unsigned menuMs) {
+        if (!inPrologue || !peer.inPrologue || peerOnOurGrid) return ChainWait::Arrived;
+        if (heldMs > 15u * 60 * 1000) return ChainWait::Stop;
+        if (!WaitForPeer(true, myStep, peer, false)) return ChainWait::Stop;
+        if (menuMs > 30000u) return ChainWait::Stop;
+        return ChainWait::Wait;
+    }
 }
