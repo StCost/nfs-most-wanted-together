@@ -73,18 +73,19 @@ TEST(milestone_tracker_new_list_is_a_baseline) {
 }
 
 TEST(milestone_tracker_mass_change_is_a_reload) {
-    Tracker tr; Msg out[16];
+    Tracker tr; Msg out[MAX_PER_TICK + 1];
     Snap a[MAX_PER_TICK + 1];
     for (int i = 0; i < MAX_PER_TICK + 1; ++i) a[i] = Ms((uint32_t)(i + 1), MS_AVAILABLE);
-    tr.Update(a, MAX_PER_TICK + 1, out, 16);
+    tr.Update(a, MAX_PER_TICK + 1, out, MAX_PER_TICK + 1);
     for (auto& s : a) s = Ms(s.key, MS_DONE);
-    CHECK_EQ(tr.Update(a, MAX_PER_TICK + 1, out, 16), -1);    // a career reset, not play
+    CHECK_EQ(tr.Update(a, MAX_PER_TICK + 1, out, MAX_PER_TICK + 1), -1);    // a career reset, not play
     // up to MAX_PER_TICK at once is still play (a pursuit ending pays several)
     Tracker t2;
     for (int i = 0; i < MAX_PER_TICK; ++i) a[i] = Ms((uint32_t)(i + 1), MS_REACHED);
-    t2.Update(a, MAX_PER_TICK, out, 16);
+    t2.Update(a, MAX_PER_TICK, out, MAX_PER_TICK + 1);
     for (int i = 0; i < MAX_PER_TICK; ++i) a[i] = Ms((uint32_t)(i + 1), MS_DONE);
-    CHECK_EQ(t2.Update(a, MAX_PER_TICK, out, 16), MAX_PER_TICK);
+    CHECK_EQ(t2.Update(a, MAX_PER_TICK, out, MAX_PER_TICK + 1), MAX_PER_TICK);
+    CHECK(MAX_PER_TICK >= 8);                         // a long pursuit can pay five or more at once
 }
 
 TEST(milestone_tracker_limits_output_and_odd_values) {

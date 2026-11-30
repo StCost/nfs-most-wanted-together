@@ -136,7 +136,6 @@ void Config::Load(const char* ini) {
     ghostEnabled = ReadInt(ini, "Ghost", "Enabled", 1) != 0;
     interpDelayMs= ReadInt(ini, "Ghost", "InterpDelayMs", 100);
     ghostCollisions = ReadInt(ini, "Ghost", "Collisions", 1) != 0;
-    // [Ghost] SafeDistance in older inis is ignored: collisions resume when the boxes no longer overlap.
     if (sendRateHz < 1) sendRateHz = 1;
     if (sendRateHz > 120) sendRateHz = 120;
     if (maxPlayers < 2) maxPlayers = 2;

@@ -159,7 +159,10 @@ namespace {
         std::string err = Validate(ed);
         if (!err.empty()) return err;
         Settings cur = Together::Current();
-        for (const IniLine& l : ToIni(ed)) WritePrivateProfileStringA(l.section, l.key, l.value.c_str(), g_ini.c_str());
+        for (const IniLine& l : ToIni(ed)) {
+            if (!connect && !g_setupDone && strcmp(l.key, "TogetherSetupDone") == 0) continue;   // only Host / Join ends the setup
+            WritePrivateProfileStringA(l.section, l.key, l.value.c_str(), g_ini.c_str());
+        }
         KeepWidescreenFixMovies();
         bool net = NetworkChanged(cur, ed) || (connect && !g_netRunning);
         if (!g_netRunning && !connect) net = false;     // not connected yet (waiting for Host / Join): just remember
@@ -168,8 +171,7 @@ namespace {
         g_cfg.friendMarker = ed.marker;                 // the marker follows at once
         if (net) g_netChange = true;
         else ApplyNetwork(ed);
-        if (connect) g_chosen = true;
-        g_setupDone = true;
+        if (connect) { g_chosen = true; g_setupDone = true; }
         LOG("Together: saved - %s%s, port %s%s%s", ed.host ? "host" : "join ",
             ed.host ? "" : Trim(ed.hostIp).c_str(), Trim(ed.port).c_str(), ed.autoConnect ? ", reconnect on launch" : "",
             net ? ", connecting" : "");
@@ -406,7 +408,6 @@ Settings Together::Current() {
     return s;
 }
 std::string Together::Apply(const Settings& s, bool connect) { return ApplySettings(s, connect); }
-std::string Together::LocalAddresses() { return LocalIps(); }
 bool Together::Connected() { return g_netRunning && Net::Stats().connected; }
 bool Together::SessionActive() { return g_netRunning || g_netChange; }
 
@@ -426,6 +427,11 @@ bool Together::TakeNetworkChange() {
     ApplyNetwork(g_pendingNet);     // right before the reconnect, so the old connection never sees the new settings
     g_netRunning = true;
     return true;
+}
+void Together::NetworkResult(bool ok) {
+    if (ok || !g_netRunning) return;
+    g_netRunning = false;     // the row offers Host / Connect again; main.cpp shows Net::LastError
+    LOG("Together: the session could not start (%s)", Net::LastError());
 }
 bool Together::TakeNetworkStop() {
     if (!g_netStop) return false;

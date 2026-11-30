@@ -143,10 +143,11 @@ int16_t Game::LocalPursuitHeat() {
 static void PursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer);
-static bool PeerBarNativeSet(int kind, int value, int own);
-static bool GameHudOff();                                         // peerbar.inl: the game switched its whole HUD off (look-back)      // peerbar.inl: the copy of the game's own meter (guards itself)
-static bool PeerBarForced(int* kind, int* value);       // test: DebugPeerBar
-static void HidePeerBar() { PeerBarNativeSet(0, 0, 0); }
+struct PeerBarWant { int value; uint32_t color; };   // one chased player's strip (value -100..100; colour 0: the game's own)
+static int PeerBarNativeSet(const PeerBarWant* w, int n, int own);   // peerbar.inl: copies of the game's own meter (guards itself)
+static bool GameHudOff();                                         // peerbar.inl: the game switched its whole HUD off (look-back)
+static bool PeerBarForced(PeerBarWant* w, int* n);      // test: DebugPeerBar
+static void HidePeerBar() { PeerBarNativeSet(nullptr, 0, 0); }
 static void ApplyPeerBreakers();   // pursuit breakers: the partner's, on our map
 
 void Game::PursuitTick(bool connected, const Net::Snapshot& peer) {
@@ -713,12 +714,12 @@ namespace {
 static void SharedTallyTick(void* pursuit, void* perp, bool live, bool joint) {
     using namespace SharedPursuit;
     DWORD now = GetTickCount();
-    if ((int)(now - g_tallyNext) < 0) return;
+    if (!Tick::Due(now, g_tallyNext)) return;
     g_tallyNext = now + 250;
     int32_t cur[T_COUNT];
     if (live && pursuit != g_tallyPursuit) {
         g_tallyPursuit = pursuit;
-        ++g_tallyId;
+        g_tallyId = g_tallyId ? g_tallyId + 1 : (GetTickCount() | 1);   // first id from the clock: a restarted game does not reuse old ids
         if (TallyRead(pursuit, perp, cur)) TallyStart(g_tally, cur);
     }
     if (!live) {
@@ -746,7 +747,7 @@ static void SharedTallyTick(void* pursuit, void* perp, bool live, bool joint) {
             add[T_BOUNTY28] + add[T_BOUNTY24], cost);
     }
     static DWORD nextSend = 0;
-    if ((g_tally.live || (int)(g_tallySendUntil - now) > 0) && (int)(now - nextSend) >= 0) {
+    if ((g_tally.live || Tick::Before(now, g_tallySendUntil)) && Tick::Due(now, nextSend)) {
         nextSend = now + 500;
         Net::SendPursuitStats(g_tallyId, g_tally.own);
     }
@@ -756,7 +757,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     using namespace SharedPursuit;
     DWORD now = GetTickCount();
     static DWORD next = 0;
-    if ((int)(now - next) < 0) return;
+    if (!Tick::Due(now, next)) return;
     next = now + 50;
     // (in the prologue only while both are on the same step of its chain: a pursuit there must not pull a
     // player who is in another scripted part of it)
@@ -859,17 +860,35 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     static bool peerWasActive = false; static DWORD peerStartAt = 0, ownEndAt = 0; static bool hadOwn = false;
     bool peerActive = peer.valid && (peer.s.pursuitFlags & PURSUIT_ACTIVE) && peer.s.gameFlowState == 6 &&
                       (!peer.s.eventHash || (sameEvent && peer.s.eventHash == Game::CurrentEventHash()));
-    if (peerActive && !peerWasActive) {
-        peerStartAt = now;
-        // say so when it's news: not in an event, not while we're chased ourselves, not again within 15 s
-        static DWORD lastSaid = 0;
-        if (!peer.s.eventHash && !pursuit && (!lastSaid || now - lastSaid > 15000)) {
-            lastSaid = now;
-            const std::string& n = Net::Stats().peerName;
-            Game::QueueNotice((n.empty() ? std::string("The other player") : n) + " spotted by the police", true, Game::IconCops);
-        }
-    }
+    if (peerActive && !peerWasActive) peerStartAt = now;
     peerWasActive = peerActive;
+    // "<name> spotted by the police", on every player's screen, the spotted one's too: for the player whose
+    // pursuit starts while nobody else's runs (one pulled into it is not news), in free roam, once in 15 s
+    if (on) {
+        static bool was[MAX_PLAYERS + 1] = {};      // net slots, then us
+        bool act[MAX_PLAYERS + 1] = {}, free[MAX_PLAYERS + 1] = {};
+        std::string name[MAX_PLAYERS + 1];
+        auto chased = [](const Net::Snapshot& p) { return p.valid && (p.s.pursuitFlags & PURSUIT_ACTIVE) && p.s.gameFlowState == 6; };
+        int ps = Net::PrimarySlot();
+        if (connected && chased(peer)) { act[ps] = true; free[ps] = !peer.s.eventHash; name[ps] = Net::Stats().peerName; }
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (k == ps || k == Net::SelfSlot() || !Net::ExtraConnected(k)) continue;
+            const Net::Snapshot& xs = Net::ExtraLatest(k);
+            if (chased(xs)) { act[k] = true; free[k] = !xs.s.eventHash; name[k] = Net::ExtraName(k); }
+        }
+        act[MAX_PLAYERS] = pursuit != nullptr; free[MAX_PLAYERS] = !Game::CurrentEventHash(); name[MAX_PLAYERS] = g_cfg.playerName;
+        static DWORD lastSaid = 0;
+        for (int i = 0; i <= MAX_PLAYERS; ++i) {
+            if (!act[i] || was[i] || !free[i] || (lastSaid && now - lastSaid <= 15000)) continue;
+            bool other = false;
+            for (int j = 0; j <= MAX_PLAYERS; ++j) other |= j != i && was[j] && act[j];
+            if (other) continue;
+            lastSaid = now;
+            Game::QueueNotice((name[i].empty() ? std::string("A player") : name[i]) + " spotted by the police", true, Game::IconCops);
+            break;
+        }
+        memcpy(was, act, sizeof(was));
+    }
     if (hadOwn && !pursuit) ownEndAt = now;
     hadOwn = pursuit != nullptr;
     if (me && g_sp.peerCopsEngage && !pursuit && peerActive && now - peerStartAt < 30000 && (!ownEndAt || now - ownEndAt > 30000)) {
@@ -879,7 +898,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
             void* orb = RigidBodyOf(g_ghost); void* mrb = RigidBodyOf(me);
             if (orb && mrb) peerDist = Dist(RB_GetVec(orb, RB_GetPosition), RB_GetVec(mrb, RB_GetPosition));
         }
-        if ((int)(now - nextJoin) >= 0 && SharedPursuit::JoinTheirPursuit(openWorld, true, peerDist)) {
+        if (Tick::Due(now, nextJoin) && SharedPursuit::JoinTheirPursuit(openWorld, true, peerDist)) {
             nextJoin = now + 20000;   // if the game starts none (no cops around yet), try again later
             bool ok = DebugForcePursuitImpl();
             LOG("Pursuit: the other player is chased%s - %s", openWorld ? "" : " close to us in this event",
@@ -890,7 +909,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     if (me && !pursuit && g_sp.peerCopsEngage) {
         static DWORD nextSpot = 0;
         void* myRb = RigidBodyOf(me);
-        if (myRb && (int)(now - nextSpot) >= 0) {
+        if (myRb && Tick::Due(now, nextSpot)) {
             const float* mp = RB_GetVec(myRb, RB_GetPosition);
             const float* mv = RB_GetVec(myRb, RB_GetLinearVelocity);
             float speed = sqrtf(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
@@ -916,7 +935,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                 float facing = d > 0.01f ? (fwd[0] * to[0] + fwd[1] * to[1] + fwd[2] * to[2]) / d : 1.f;
                 if (d <= SharedPursuit::PATROL_SEES_M) {   // reported: their patrol cops never chase us - why not, when one is close
                     static DWORD nextNearLog = 0;
-                    if ((int)(now - nextNearLog) >= 0) {
+                    if (Tick::Due(now, nextNearLog)) {
                         nextNearLog = now + 10000;
                         LOG("Pursuit: the other player's patrol cop %u is %.0f m from us (%s of it, %.0f km/h, heat %.1f) - %s", (unsigned)m.id, d,
                             facing >= 0.f ? "in front" : "behind", speed * 3.6f, heat,
@@ -1068,6 +1087,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         g_sp.heat = {}; g_sp.bust = {}; g_sp.pendingBustUntil = 0; g_sp.lastCool = -1; g_sp.peerCopsEngage = false;
         g_sp.holdValid = false; g_sp.coolPrevLeft = -1.f; g_sp.coolPerTick = 0.f; g_sp.coolSkipRate = false;
         g_sp.sentEvaded = false;
+        g_sp.boardHoldEvade = false; g_sp.peerCopsNow = g_sp.peerCopsInvolved = 0;   // the board stops counting them
         if (g_sp.sharedHidePerp) UnforceBoardHidden();
         g_sp.sharedHidePerp = nullptr;
         g_sp.peerCopHitAt = 0; g_sp.peerSpotting = false;
@@ -1124,7 +1144,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                 g_sp.bustingForPeerAt = now;
             } else if (!pursuitAll && !g_sp.pendingEvent) {
                 g_sp.pendingBustUntil = 0;          // free roam: our pursuit ended meanwhile - nothing to bust
-            } else if (!pursuitAll && (int)(now - g_sp.nextForce) >= 0) {
+            } else if (!pursuitAll && Tick::Due(now, g_sp.nextForce)) {
                 g_sp.nextForce = now + 2500;
                 bool ok = DebugForcePursuitImpl();
                 if (!g_sp.pendingStarted) LOG("Pursuit: starting a pursuit to bust us with the other player - %s", ok ? "requested" : "no cop manager");
@@ -1305,7 +1325,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
 
     // status line every 5 s while either of you is chased
     static DWORD nextLog = 0;
-    if ((pursuit || (peer.valid && (peer.s.pursuitFlags & PURSUIT_ACTIVE))) && (int)(now - nextLog) > 0) {
+    if ((pursuit || (peer.valid && (peer.s.pursuitFlags & PURSUIT_ACTIVE))) && Tick::Due(now, nextLog)) {
         nextLog = now + 5000;
         uint8_t pf = peer.valid ? peer.s.pursuitFlags : 0;
         LOG("Pursuit: shared - here %s%s%s, %.1f s left, heat %.2f | there %s%s%s, %.1f s left, heat %.2f",
@@ -1317,43 +1337,49 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
 }
 
 // ---- cops of our pursuit go after whichever player is closer (SharedPursuit::CopChasesPeer) ----
-// ---- the other player's pursuit strip under ours (bottom centre; peerbar.inl: a copy of the game's own) ----
-// Shown while they are chased in the same place as us (free roam, or the same event), over the plain
-// HUD only (not over menus, the map or a cutscene).
+// ---- the other players' pursuit strips under ours (bottom centre; peerbar.inl: copies of the game's own) ----
+// One for each player chased in the same place as us (free roam, or the same event), the partner first, over
+// the plain HUD only (not over menus, the map or a cutscene).
 static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
-    static int lastKind = -1;
+    static int lastShown = -1;
     static const char* lastWhy = "";
-    struct { int kind = 0, value = 0; } b;
-    int forceKind = 0, forceValue = 0;
-    bool forced = PeerBarForced(&forceKind, &forceValue);     // test: a fixed bar, no partner needed
+    PeerBarWant w[MAX_PLAYERS - 1] = {};
+    int n = 0;
+    bool forced = PeerBarForced(w, &n);                       // test: fixed bars, no other player needed
+    if (!forced) {
+        auto chased = [](const Net::Snapshot& p) {
+            return p.valid && p.s.pursuitBarKind == 1 && SharedPlaceNow(p) != SharedPursuit::Place::None;
+        };
+        if (connected && chased(peer)) { w[n].value = peer.s.pursuitBar; w[n].color = Game::PeerBlipColor(); ++n; }
+        for (int k = 0; k < MAX_PLAYERS && n < MAX_PLAYERS - 1; ++k) {
+            if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+            const Net::Snapshot& xs = Net::ExtraLatest(k);
+            if (chased(xs)) { w[n].value = xs.s.pursuitBar; w[n].color = ExtraColor(k); ++n; }
+        }
+    }
     // (1.8.0 asked FEScreens::ListAll for exactly the plain HUD - never true in a pursuit, so it never showed)
     const char* why = forced ? nullptr : !g_cfg.sharedPursuits ? "SharedPursuits=0" : !connected || !g_coopLinked ? "not linked"
-                    : !peer.valid ? "no state" : !peer.s.pursuitBarKind ? "they are not chased (or an older build)" : nullptr;
+                    : !n ? "nobody is chased here" : nullptr;
     if (!why) why = Game::GameFlowState() != 6 || !LocalVehicle() ? "not in the world" : NisActive() ? "a cutscene"
                     : g_sp.localBusted ? "we are busted"
-                    : !forced && SharedPlaceNow(peer) == SharedPursuit::Place::None ? "not in the same place"
                     : !FEScreens::IsPushed("HUD_SingleRace.fng") ? "no HUD"
                     : GameHudOff() ? "the game's HUD is off (look-back)"
                     : FEScreens::InGameMenuOpen() ? "a menu is open"
                     : nullptr;
-    bool show = why == nullptr;
-    if (!show && strcmp(why, lastWhy)) { lastWhy = why; if (peer.valid && peer.s.pursuitBarKind) LOG("Pursuit: the other player's bar not shown - %s", why); }
-    if (show) lastWhy = "";
-    if (show) {
-        b.kind = forced ? forceKind : peer.s.pursuitBarKind; b.value = forced ? forceValue : peer.s.pursuitBar;
-    }
-    if (b.kind == 2) b.kind = 0;        // (shared cooldown)
+    if (why && strcmp(why, lastWhy)) { lastWhy = why; if (n) LOG("Pursuit: the other players' bars not shown - %s", why); }
+    if (!why) lastWhy = "";
+    else n = 0;
     int own = 0;                         // our own meter on screen: 1 the chase, 2 the cooldown, 3 the chase + backup timer
-    if (void* mp = b.kind ? PursuitOf(LocalVehicle()) : nullptr) {
+    if (void* mp = n ? PursuitOf(LocalVehicle()) : nullptr) {
         int st = PRead<int>(mp, P_Status);
         own = st == PS_COOLDOWN ? 2 : st == PS_BACKUP ? 3 : st == PS_CHASE ? 1 : 0;
     }
     // in an event with no pursuit of ours the game shows no police HUD (a race): theirs neither
-    if (b.kind && !forced && own == 0 && Game::CurrentEventHash()) b.kind = 0;
-    if (!PeerBarNativeSet(b.kind, b.value, own)) b.kind = 0;      // no copy of the meter (said in the log once): nothing shown
-    if (b.kind != lastKind) {
-        lastKind = b.kind;
-        LOG("Pursuit: the other player's bar %s", b.kind == 1 ? "shown (chase)" : "hidden");
+    if (n && !forced && own == 0 && Game::CurrentEventHash()) n = 0;
+    int shown = PeerBarNativeSet(w, n, own);   // (no copy of the meter: said in the log once, nothing shown)
+    if (shown != lastShown) {
+        lastShown = shown;
+        if (shown) LOG("Pursuit: the other players' bars shown (%d)", shown); else LOG("Pursuit: the other players' bars hidden");
     }
 }
 
@@ -1414,7 +1440,7 @@ static void PursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     {   // one status line every 5 s while either of us is being chased
         static DWORD nextLog = 0;
         int n0 = 0; if (pursuit) Mem::Read((uintptr_t)pursuit + 0x20, n0);
-        if ((pursuit || (peer.valid && peer.s.pursuitHeat > 0)) && (int)(GetTickCount() - nextLog) > 0) {
+        if ((pursuit || (peer.valid && peer.s.pursuitHeat > 0)) && Tick::Due(GetTickCount(), nextLog)) {
             nextLog = GetTickCount() + 5000;
             int mirrors = 0; for (auto& m : g_mirrors) if (m.used && m.iv && m.n && (m.s[m.n - 1].e.flags & 1)) ++mirrors;
             LOG("Pursuit: mine %s (%d cops, %d on the other player, heat %.1f) | theirs heat %.1f, %d of their cops shown here",

@@ -385,7 +385,7 @@ static void EventTickImpl(bool connected) {
             !JoinUtil::KeepPending(g_pending, now, pr.valid ? pr.s.eventHash : 0, pr.valid && pr.s.gameFlowState == 6, g_curEventHash == g_pending.hash)) {
             if (g_curEventHash != g_pending.hash) LOG("Event: stopped working towards %s (partner left it, or it took too long)", g_pendingId);
             g_pending = JoinUtil::Pending{};
-        } else if (now - flowSince > 2000 && (int)(now - nextTry) >= 0) {   // a new screen settles first (the main menu)
+        } else if (now - flowSince > 2000 && Tick::Due(now, nextTry)) {   // a new screen settles first (the main menu)
             nextTry = now + 1000;
             bool keep = false;
             __try { keep = OnEventPacket(g_pending.hash, g_pendingId, true, g_pending.context); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Event: exception joining"); }
@@ -619,7 +619,7 @@ namespace {
     void LearnRideHeight() {
         static DWORD next = 0;
         DWORD now = GetTickCount();
-        if ((int)(now - next) < 0) return;
+        if (!Tick::Due(now, next)) return;
         next = now + 500;
         void* me = LocalVehicle(); void* rb = me ? RigidBodyOf(me) : nullptr;
         if (!rb || g_curEventHash) return;

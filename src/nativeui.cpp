@@ -1195,9 +1195,11 @@ namespace {
     void* g_qmTramp = nullptr;
 
     void __fastcall hk_QueueMessage(void* fe, void*, uint32_t msg, const char* pkg, void* obj, uint32_t p) {
-        if (msg == LEAVE_SCREEN && g_screen && pkg && !g_allowLeave) {
-            const char* ours = PkgName(g_screen);
-            if (ours && _stricmp(pkg, ours) == 0) {
+        if (msg == LEAVE_SCREEN && g_screen && pkg && !g_allowLeave && OurScreenUp()) {
+            bool drop = false;
+            __try { const char* ours = PkgName(g_screen); drop = ours && _stricmp(pkg, ours) == 0; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { g_screen = nullptr; }
+            if (drop) {
                 LOG("Native: dropped LEAVE_SCREEN (stay on the Together screen)");
                 return;
             }
@@ -1322,6 +1324,19 @@ void NativeUI::Tick() {
                 LOG("Native: edit row %d [%s]%s", g_editRow, g_value[g_editRow], g_softEdit ? " (soft)" : "");
             }
 #endif
+        }
+        // a load straight out of the front end frees the screen without EXITCOMPLETE: forget it
+        if (g_screen) {
+            static DWORD noPkgSince = 0;
+            void* fe = FE();
+            if (!fe || IsPackagePushed(fe, kOptionsFng) || IsPackagePushed(fe, kPauseOptionsFng)) noPkgSince = 0;
+            else if (!noPkgSince) noPkgSince = GetTickCount() | 1;
+            else if (GetTickCount() - noPkgSince > 500) {
+                LOG("Native: the Together screen is gone without its exit - forgetting it");
+                g_screen = nullptr; noPkgSince = 0;
+                g_editRow = -1; g_softEdit = false; g_nativeEdit = false; g_softWaitRelease = false;
+                g_padSwallow = false;
+            }
         }
         // our category lives on in the game's options settings: back to Audio once our screen is gone
         int cat = Category();

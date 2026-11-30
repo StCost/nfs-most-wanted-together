@@ -386,7 +386,7 @@ namespace {
 
     LRESULT CALLBACK CursorWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         // Alt+F4 / X button / game quit: let the other player know right away.
-        if ((msg == WM_CLOSE || msg == WM_DESTROY || msg == WM_ENDSESSION || (msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_CLOSE)) && g_onClose) {
+        if ((msg == WM_CLOSE || msg == WM_DESTROY || (msg == WM_ENDSESSION && w) || (msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_CLOSE)) && g_onClose) {
             static int logged = 0;
             if (logged++ < 4) LOG("Window: closing message %04X (w %08X l %08X) from %p", msg, (unsigned)w, (unsigned)l, _ReturnAddress());
             if (msg == WM_DESTROY) Game::LogStack("Window: WM_DESTROY");   // who destroyed it (the exe: its exit flag was set)

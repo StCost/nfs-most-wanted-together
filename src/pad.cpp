@@ -374,6 +374,7 @@ namespace {
     uint32_t g_sig = 0;
     bool     g_sigInit = false;
     DWORD    g_lastCheck = 0, g_lastScan = 0;
+    bool     g_scanPending = false;   // a rescan was asked for; kept until one really runs
 }
 
 bool Pad::InstallHooks() {
@@ -423,7 +424,7 @@ void Pad::Tick(int flow) {
     void* L = nullptr;
     if (!Mem::Read(A_InputLib, L) || !L) return;
     DWORD now = GetTickCount();
-    bool scan = false;
+    bool& scan = g_scanPending;
     LONG dc = g_devChangeAt;
     // (signed: the window thread may stamp it after our `now` was read - unsigned that wrapped to "long ago")
     if (dc && (int)(now - (DWORD)dc) > 700) { InterlockedExchange(&g_devChangeAt, 0); scan = true; }   // let the driver settle
@@ -438,6 +439,7 @@ void Pad::Tick(int flow) {
     uint8_t remap = 0;
     if (gdev && Mem::Read((uintptr_t)gdev + 0x183C, remap) && remap) return;   // the player is binding a key right now
     g_lastScan = now;
+    scan = false;
     int r = RescanRaw();
     if (r < 0) LOG("Pad: exception while checking controllers");
 }

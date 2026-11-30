@@ -2,6 +2,7 @@
 // both are in, escape when both finish, safehouse hidden until then, and the pursuit fields of the state packet.
 #include "net_helpers.h"
 #include "../src/pursuitutil.h"
+#include "../src/tickutil.h"
 #include <limits>
 
 using namespace SharedPursuit;
@@ -732,4 +733,19 @@ TEST(pursuit_cooldown_grace) {
     CHECK(InCooldownGrace(true, COOLDOWN_GRACE_MS - 1));
     CHECK(!InCooldownGrace(true, COOLDOWN_GRACE_MS));
     CHECK(!InCooldownGrace(false, 10));
+}
+
+// ---- tick deadlines (src/tickutil.h) ----------------------------------------------------------
+TEST(tick_deadlines_work_past_24_days_of_uptime) {
+    const uint32_t late = 0x90000000u;                 // GetTickCount after ~28 days
+    CHECK(Tick::Due(late, 0));                         // never set: due
+    CHECK(Tick::Due(5, 0));
+    CHECK(!Tick::Due(late, late + 500));
+    CHECK(Tick::Due(late + 500, late + 500));
+    CHECK(Tick::Due(10, 0xFFFFFF00u));                 // across the wrap
+    CHECK(!Tick::Before(late, 0));                     // no hold set
+    CHECK(!Tick::Before(5, 0));
+    CHECK(Tick::Before(late, late + 1000));
+    CHECK(!Tick::Before(late + 1000, late + 1000));
+    CHECK(Tick::Before(0xFFFFFF00u, 10));              // across the wrap
 }

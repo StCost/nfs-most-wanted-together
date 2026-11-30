@@ -47,7 +47,7 @@ static void ReleaseExtra(int k, const char* why, bool kill = true) {
 static void ExtraCollisions(int k, ExtraGhost& g, void* rb, const Net::Snapshot& snap) {
     DWORD now = GetTickCount();
     bool hitch = HitUtil::StateHitch(snap.valid && snap.s.hasCar, now - snap.recvTick);
-    bool hold = (int)(g.holdUntil - now) > 0 || g_protectHolding || (int)(g_noHitUntil - now) > 0;
+    bool hold = Tick::Before(now, g.holdUntil) || g_protectHolding || Tick::Before(now, g_noHitUntil);
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {
         const float* lp = RB_GetVec(lrb, RB_GetPosition);
@@ -80,8 +80,8 @@ static void ExtraHitsTick() {
     const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
     if (!lp || !lv) return;
     DWORD now = GetTickCount();
-    if ((int)(g_noHitUntil - now) > 0 || g_pushFrom) hitT0 = 0;
-    if (!hitT0 && !g_hitT0 && (int)(g_noHitUntil - now) <= 0 && !g_pushFrom && prevT && now - prevT < 100 && now - lastSent > 600) {
+    if (Tick::Before(now, g_noHitUntil) || g_pushFrom) hitT0 = 0;
+    if (!hitT0 && !g_hitT0 && !Tick::Before(now, g_noHitUntil) && !g_pushFrom && prevT && now - prevT < 100 && now - lastSent > 600) {
         float d0[3] = { prevV[0] - lv[0], 0, prevV[2] - lv[2] };
         if (sqrtf(d0[0] * d0[0] + d0[2] * d0[2]) > 3.f) {
             float best = 6.f;
@@ -113,7 +113,7 @@ static void OnExtraHit(int k, const float* dv) {
     __try {
         void* lrb = RigidBodyOf(LocalVehicle());
         if (!lrb || Game::GameFlowState() != 6) return;
-        if ((int)(g_noHitUntil - GetTickCount()) > 0) return;
+        if (Tick::Before(GetTickCount(), g_noHitUntil)) return;
         const float* lp = RB_GetVec(lrb, RB_GetPosition);
         const float* peerPos = nullptr; const float* peerVel = nullptr; float ageS = 0.f;
         void* xrb = g_xg[k].iv ? RigidBodyOf(g_xg[k].iv) : nullptr;

@@ -11,6 +11,7 @@
 #include "groundutil.h"
 #include "hitutil.h"
 #include "noticeutil.h"
+#include "tickutil.h"
 #include "paintutil.h"
 #include "feutil.h"
 #include "exitutil.h"
@@ -228,13 +229,6 @@ namespace {
     // IRBVehicle slot 4 SetInvulnerability(type, seconds) (0x6B7CB0 on RBVehicle: stores +0x44/+0x48).
     // INVULNERABLE_FROM_RESET (2) is the game's post-reset state: the car blinks and ghosts through
     // other cars. On the remote-player body class this slot is an empty stub (harmless).
-    void SetInvulnerable(void* iv, int type, float seconds) {
-        void* r = RBVehicleOf(iv);
-        if (!r) return;
-        using Fn = void(__thiscall*)(void*, int, float);
-        VCall<Fn>(r, 4)(r, type, seconds);
-    }
-
     void* LocalVehicle() {
         // The players list also holds remote-player cars we spawned (DRIVER_REMOTE): pick the human one.
         void** b = nullptr;
@@ -476,7 +470,7 @@ static void AutopilotNos(void* iv, void* hai) {
     if (pressing) {
         if (!straight || tank < 0.10f || mode != 1) { setNos(false); coolUntil = now + 2000; }
         else setNos(true);                     // keep it pressed in case the AI cleared the controls
-    } else if (mode == 1 && straight && now - straightSince > 1500 && tank >= 0.5f && speed < 72.0f /*~260 km/h*/ && (int)(now - coolUntil) > 0) {
+    } else if (mode == 1 && straight && now - straightSince > 1500 && tank >= 0.5f && speed < 72.0f /*~260 km/h*/ && Tick::Due(now, coolUntil)) {
         setNos(true);
         if (now - lastLog > 30000) { lastLog = now; LOG("Autopilot: nitrous on a straight at %.0f km/h (%.0f%% in the tank)", speed * 3.6f, tank * 100.0f); }
     }
@@ -891,7 +885,7 @@ namespace {
     int CopyCarCap() { return g_cfg.maxCars; }   // [Traffic] MaxCars
     bool g_tablesBig = false;       // every car table has its big buffer now
     bool g_copySpawn = false;       // SpawnVehicle is building one of the other player's cars
-    int  CopyCarLimit() { return g_tablesBig ? CopyCarCap() : kGameCarLimit; }
+    int  CopyCarLimit();            // budget.inl: MaxCars once the tables are grown, else the game's 20
     void* SpawnVehicle(uint32_t carKey, const void* custom, const float pos[3], const float dir[3], int driverClass) {
         uint32_t typeHash = 0;
         ((uint32_t* (__cdecl*)(uint32_t*))Addr::VehicleParamsType)(&typeHash);
@@ -1423,7 +1417,7 @@ bool Game::InstallVehicleFactoryHook() {
         __try {
             void* lrb = RigidBodyOf(LocalVehicle());
             if (!lrb || Game::GameFlowState() != 6) return;
-            if ((int)(g_noHitUntil - GetTickCount()) > 0) return;   // teleport / restart / cutscene
+            if (Tick::Before(GetTickCount(), g_noHitUntil)) return;   // teleport / restart / cutscene
             const float* lp = RB_GetVec(lrb, RB_GetPosition);
             // Prefer the interpolated ghost (already at "now"); fall back to their last snapshot,
             // extrapolated by how long ago we got it. Do not require g_ghostCollide: the impact
@@ -1680,7 +1674,7 @@ static void HostGridSlotTick(const Net::Snapshot& latest) {
         else LOG("Start: the client starts on a free slot of our grid, %.1f m %s, %.1f m %s of us (%d car(s) around) - telling them",
                  fabsf(along), along < 0 ? "behind" : "ahead", fabsf(side), side < 0 ? "left" : "right", n);
     }
-    if (g_clientSlotEvent == ev && sendUntil && (int)(now - sendUntil) < 0 && (int)(now - nextSend) >= 0) {
+    if (g_clientSlotEvent == ev && Tick::Before(now, sendUntil) && Tick::Due(now, nextSend)) {
         Net::SendGridSlot(ev, g_clientSlot, g_clientSlotRacer);
         nextSend = now + 500;
     }
@@ -1704,7 +1698,7 @@ static void HostExtraSlotsTick() {
     lastRestart = restart;
     if (!ev) return;
     for (int k = 2; k < MAX_PLAYERS; ++k)
-        if (slotEv[k] == ev && sendUntil[k] && (int)(now - sendUntil[k]) < 0 && (int)(now - nextSend[k]) >= 0) {
+        if (slotEv[k] == ev && Tick::Before(now, sendUntil[k]) && Tick::Due(now, nextSend[k])) {
             Net::SendGridSlotTo(k, ev, slot[k]); nextSend[k] = now + 500;
         }
     // decided on a standing grid (as the client's), after the client's slot when they race with us
@@ -2196,8 +2190,8 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
         DWORD tnow = GetTickCount();
         // an impact takes several frames: note the velocity when it begins, send the total loss 250 ms later
-        if ((int)(g_noHitUntil - tnow) > 0) hitT0 = 0;
-        if (!hitT0 && (int)(g_noHitUntil - tnow) <= 0 && !g_pushFrom && g_ghostCollide && prevT && tnow - prevT < 100 && sep < 6.f && tnow - lastHitSent > 600) {
+        if (Tick::Before(tnow, g_noHitUntil)) hitT0 = 0;
+        if (!hitT0 && !Tick::Before(tnow, g_noHitUntil) && !g_pushFrom && g_ghostCollide && prevT && tnow - prevT < 100 && sep < 6.f && tnow - lastHitSent > 600) {
             float d0[3] = { prevV[0] - lv[0], 0, prevV[2] - lv[2] };
             if (sqrtf(d0[0] * d0[0] + d0[2] * d0[2]) > 3.f && HitPointsAt(d0, RB_GetVec(lrb, RB_GetPosition), newPos)) { hitT0 = tnow; memcpy(hitV0, prevV, 12); }
         }

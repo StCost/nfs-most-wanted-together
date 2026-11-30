@@ -1331,17 +1331,27 @@ static int MaintainMirrors(double now) {
                 if (!m.iv && !m.fails) {   // log once why it found no partner
                     m.fails = 1;
                     char ours[200] = ""; size_t L = 0;
-                    for (int i = 0; i < cnt && L < 180; ++i) { void* r = ListGet(VL_AIRACERS, i); if (r) L += sprintf_s(ours + L, sizeof(ours) - L, " %s=%08X%s", VehName(r), ModelKeyOf(r), r == g_ghost ? "(ghost)" : IsMirrorCar(r) ? "(bound)" : ""); }
+                    for (int i = 0; i < cnt && L < 180; ++i) {
+                        void* r = ListGet(VL_AIRACERS, i); if (!r) continue;
+                        int w = _snprintf_s(ours + L, sizeof(ours) - L, _TRUNCATE, " %s=%08X%s", VehName(r), ModelKeyOf(r), r == g_ghost ? "(ghost)" : IsMirrorCar(r) ? "(bound)" : "");
+                        if (w < 0) break;   // full: the line is cut
+                        L += (size_t)w;
+                    }
                     LOG("Race: no racer of model %08X for host opponent %u; ours:%s", m.model, m.id, ours);
                 }
             }
             if (m.iv && !NisActive()) DriveMirror(m, renderSend);
-            if (m.iv && m.name[0]) if (void* ri = RacerInfoOf(m.iv)) { const char* nm = m.name; Mem::Write((uintptr_t)ri + 0x08, nm); }
+            if (m.iv && m.name[0]) if (void* ri = RacerInfoOf(m.iv)) {
+                // the game keeps this pointer after the mirror is gone: point it at a buffer per racer slot
+                static char names[16][32];
+                int slot = RacerSlotOfInfo(ri);
+                if (slot >= 0) { memcpy(names[slot], m.name, sizeof(m.name)); names[slot][sizeof(m.name)] = 0; const char* nm = names[slot]; Mem::Write((uintptr_t)ri + 0x08, nm); }
+            }
             if (m.iv) ++alive;
             continue;
         }
         if (g_ghostStarved && m.iv && freed < 2 && !NisActive()) { KillVehicle(m.iv); m.iv = nullptr; m.localSince = m.localUntil = 0; m.localTouched = false; ++freed; continue; }   // (room for the ghost: after a cutscene)
-        if (!m.iv && m.n && mayspawn && spawned < 2 && m.fails < 3) {
+        if (!m.iv && m.n && mayspawn && spawned < 2) {
             const TrafficEntry& e = m.s[m.n - 1].e;
             // never create a car inside a player (it would fling them): wait until it has moved on
             void* lrb = RigidBodyOf(LocalVehicle());
@@ -1373,7 +1383,11 @@ static int MaintainMirrors(double now) {
             float dir[3] = { 1, 0, 0 };
             m.iv = SpawnVehicle(e.model, nullptr, e.pos, dir, g_cfg.trafficMirrorClass);
             ++spawned;
-            if (!m.iv) { ++m.fails; LOG("Traffic: mirror spawn of %08X failed (%d)", e.model, m.fails); continue; }
+            if (!m.iv) {   // try again in 1.5 s (as the peer car does), not never
+                ++m.fails; m.noSpawnUntil = Net::LocalClockMs() + 1500.0;
+                if (m.fails <= 3) LOG("Traffic: mirror spawn of %08X failed (%d), retrying in 1.5 s", e.model, m.fails);
+                continue;
+            }
             m.trailerSnap = true;   // a truck builds its trailer facing our spawn direction: put it at the hitch once the truck is in place
             if (e.flags & 1) RepairCar(m.iv, "copy of the partner's cop, from the car pool");
             if (e.flags & 1) LOG("Cops: showing the other player's police car (id %u, model %08X%s%s)", (unsigned)m.id, e.model,
@@ -1569,7 +1583,7 @@ static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
         BubbleSlot& b = g_bub[k];
         int want = k;
         if (!in[k]) want = k;
-        else if (withHost[k]) want = 0;
+        else if (withHost[k]) want = (hostPos && Dist(hostPos, pos[k]) < (b.src == 0 ? 450.f : 350.f)) ? 0 : k;   // the host feeds only within 450 m
         else if (racing[k]) want = k;
         else {
             bool hostOk = hostPos && (!hostEv || k == Net::PrimarySlot());   // (the first client: as before, also while the host races)
@@ -1586,7 +1600,8 @@ static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
             }
         }
         if (want == b.src) continue;
-        bool must = b.src < 0 || !valid(k, b.src) || !in[k] || withHost[k] || racing[k];
+        // (leaving the host's traffic is at once: the host stops sending there, its copies would freeze)
+        bool must = b.src < 0 || b.src == 0 || !valid(k, b.src) || !in[k] || withHost[k] || racing[k];
         if (!must && wall - b.changedAt < 15000) continue;
         if (want == 0 || want == k) LOG("Traffic: bubbles - player %d shows %s", k, want == 0 ? "the host's traffic" : "its own traffic");
         else LOG("Traffic: bubbles - player %d shows the traffic of player %d", k, want);
@@ -1782,7 +1797,8 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     // bubbles the host keeps to that itself
     static double lastFlip = -1e9;
     if (lastFlip > now) lastFlip = -1e9;                         // the sim clock restarted (world reload)
-    if (!bubbled && isNear != g_trafficNear && now - lastFlip < 15000) { isNear = g_trafficNear; src = g_trafficSrc; }   // (keep the bubble we were in)
+    // (only for coming near: past 450 m the host sends nothing, so leaving is at once)
+    if (!bubbled && isNear && !g_trafficNear && now - lastFlip < 15000) { isNear = g_trafficNear; src = g_trafficSrc; }   // (keep the bubble we were in)
     bool srcChanged = isNear && g_trafficNear && src != g_trafficSrc;   // from one bubble's traffic to another's
     if (isNear != g_trafficNear || srcChanged) {
         lastFlip = now;
@@ -1863,6 +1879,8 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     if (smooth) g_hoRetiredGone += TickRetired(cam);
     if (!isNear) {   // race opponents only; our cars to the players of our bubble
         if (uint16_t members = Net::BubbleMembers()) { if (sendNow) SendToBubble(members); }
+        // none of ours for the host, but say so: it drops the copies of our cops it still shows
+        if (sendNow) { TrafficEntry none[1]; Net::SendTraffic(none, 0, Game::SimTimeSec()); }
         g_sentCount = 0; g_mirrorCount = MaintainMirrors(now); return;
     }
 
@@ -1913,7 +1931,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
 // About to hit a car the other game owns: our physics takes the copy over for a moment (HitUtil::TakeLocalOnApproach).
 // Their race opponents are left to the network (they race on both screens).
 static void TakeLocalHits(void* lrb, DWORD now) {
-    if ((int)(g_noHitUntil - now) > 0) return;
+    if (Tick::Before(now, g_noHitUntil)) return;
     const float* lp = RB_GetVec(lrb, RB_GetPosition);
     const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
     for (auto& m : g_mirrors) {
@@ -1960,11 +1978,11 @@ static void MirrorHitTick() {
         if (jumped || restartPending || NisActive() || Game::RaceStage() == 1) g_noHitUntil = now + 1000;
         memcpy(lastPos, lp, 12); have = true;
     }
-    if ((int)(g_noHitUntil - now) > 0) t0 = 0;
+    if (Tick::Before(now, g_noHitUntil)) t0 = 0;
     TakeLocalHits(lrb, now);
     void* grb0 = RigidBodyOf(g_ghost);
     bool playerNear = grb0 && Dist(RB_GetVec(grb0, RB_GetPosition), lp) < 6.f;    // then it is the player-to-player case
-    if (!t0 && !playerNear && (int)(g_noHitUntil - now) <= 0 && prevT && now - prevT < 100 && now - lastSent > 600) {
+    if (!t0 && !playerNear && !Tick::Before(now, g_noHitUntil) && prevT && now - prevT < 100 && now - lastSent > 600) {
         float d0[3] = { prevV[0] - lv[0], 0, prevV[2] - lv[2] };
         if (sqrtf(d0[0] * d0[0] + d0[2] * d0[2]) > 3.f) {
             float best = 5.5f; uint16_t id = 0;

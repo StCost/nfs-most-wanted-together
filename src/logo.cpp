@@ -34,7 +34,6 @@ namespace {
     uint8_t* g_plat = nullptr;                            // the TextureInfo's platform info we put it in
     DWORD    g_last = 0;
     bool     g_resizeOk = false;                          // FEng size functions checked out
-    bool     g_resizeTried = false;
 
     template <class F> F Slot(void* com, int i) { return (F)(*(void***)com)[i]; }
 
@@ -119,9 +118,9 @@ namespace {
         if (!(w > 1.f && w < 2000.f && h > 1.f && h < 2000.f)) return;
         // The vanilla logo texture is 4:1. Keep this object's width and the scale the
         // 4:1 lettering already has, and grow the height for the extra Together line.
-        static uint8_t* last = nullptr; static float origH = 0;
-        if (obj != last) { last = obj; origH = 0; }
-        if (origH <= 0 || h + 0.5f < origH) origH = h;          // fresh object, or the package reset it
+        static uint8_t* last = nullptr; static float origH = 0, setH = 0;
+        if (obj != last) { last = obj; origH = 0; setH = 0; }
+        if (origH <= 0 || fabsf(h - setH) >= 0.5f) origH = h;  // fresh object, or the package reset it (not our own height)
         float newH = origH * (float)g_contentH * 4.f / (float)g_info.width;
         if (newH < 1.f || newH > 2000.f) return;
         if (fabsf(h - newH) < 0.5f) return;
@@ -129,7 +128,7 @@ namespace {
         ((GetCenter_t)kGetCenter)(obj, &cx, &cy);
         // FEng: origin at the screen centre, +Y down. Top stays, height grows downward.
         float top = cy - h * 0.5f;
-        *(float*)(node + 0x3C) = newH;
+        *(float*)(node + 0x3C) = newH; setH = newH;
         ((SetCenter_t)kSetCenter)(obj, cx, top + newH * 0.5f);
         LOG("Logo: MainMenu logo %g x %g -> %g x %g (top kept)", w, h, w, newH);
     }

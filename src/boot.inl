@@ -1,25 +1,10 @@
 // Included from game.cpp (after stream.inl).
 // ---------------------------------------------------------------------------
-// Fast start leftovers: [Start] SkipLoadComplete (dev builds only) confirms the profile load screen.
-// DebugFreeRoam (test command) can still jump into career free roam. The old SkipIntro /
-// DirectFreeRoam / SkipLeaveSafeHouseDialog settings and hooks are gone.
+// Boot: confirms the profile load screen ([Start] SkipLoadComplete, dev builds), remembers the profile;
+// DebugFreeRoam (test command) jumps into career free roam.
 // ---------------------------------------------------------------------------
 static DWORD g_watchLoadUntil = 0;   // test command "watchload"
 namespace {
-    using ReactFn = int(__thiscall*)(void*, const char*, uint32_t, void*, uint32_t, uint32_t);
-    ReactFn g_origResumeFreeRoamReact = nullptr;
-    int __fastcall hk_ResumeFreeRoamReact(void* self, void*, const char* pkg, uint32_t msg, void* obj, uint32_t p1, uint32_t p2) {
-        if (msg == 0x0C407210) {   // the option was activated: answer the dialog's Yes ourselves
-            void* fe = nullptr;
-            if (Mem::Read(0x91CADC, fe) && fe) {
-                ((void(__thiscall*)(void*, uint32_t, const char*, uint32_t))0x516C50)(fe, 0xD05FC3A3, pkg, 0xFF);
-                LOG("Start: Resume Free Roam without the leave-safe-house dialog");
-                return 1;
-            }
-        }
-        return g_origResumeFreeRoamReact(self, pkg, msg, obj, p1, p2);
-    }
-
     bool RaceDone(const char* id) {
         void* db = nullptr;
         if (!Mem::Read(0x91E004, db) || !db) return false;
@@ -45,7 +30,6 @@ namespace {
     // 0x564070). We watch both to know the live screen object and, when the game has no focus, hand
     // it the messages Enter on the OK button (name hash 0xB8A7C6CD) produces - see McNotify.
     enum class Boot { Waiting, Settling, Done } g_boot = Boot::Waiting;
-    DWORD g_bootReadyAt = 0;
 
     using NotifyFn = void(__thiscall*)(void*, uint32_t, void*, uint32_t, uint32_t);
     NotifyFn g_origMcNotify[2] = {};
@@ -164,63 +148,6 @@ namespace {
         } while (FindNextFileA(h, &fd));
         FindClose(h);
         return out;
-    }
-    // the game's list entries, raw (filled into a fixed table so this can run under SEH)
-    int GameProfileListRaw(char (*names)[16], int max) {
-        int n = 0;
-        __try {
-            uint8_t* mc = nullptr; uint8_t* card = nullptr; void* rdr = nullptr;
-            if (!Mem::Read(0x91CB20, mc) || !mc || !Mem::Read((uintptr_t)mc + 0xCC, card) || !card || !Mem::Read((uintptr_t)mc + 0xD0, rdr) || !rdr) return 0;
-            const char* pre = ((const char*(__thiscall*)(void*))0x6CBE20)(rdr);
-            size_t pl = pre ? strlen(pre) : 0;
-            uint8_t* head = card + 0x7C; uint8_t* node = nullptr;
-            Mem::Read((uintptr_t)head, node);
-            for (int guard = 0; node && node != head && guard < 64 && n < max; ++guard) {
-                const char* nm = (const char*)node + 8 + pl;
-                size_t l = strnlen(nm, 15);
-                if (l < 15) { memcpy(names[n], nm, l + 1); if (Profiles::Listed(names[n])) ++n; }
-                if (!Mem::Read((uintptr_t)node, node)) break;
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-        return n;
-    }
-    std::vector<std::string> GameProfileList() {
-        char names[32][16] = {};
-        int n = GameProfileListRaw(names, 32);
-        return std::vector<std::string>(names, names + n);
-    }
-    void QueueFeMessage(uint32_t msg, const char* pkg) {
-        void* fe = nullptr;
-        if (Mem::Read(0x91CADC, fe) && fe) ((void(__thiscall*)(void*, uint32_t, const char*, uint32_t))0x516C50)(fe, msg, pkg, 0xFF);
-    }
-    // MC_List up: walk to the remembered profile and pick it (one step per call, ~4 per second)
-    bool PickProfileStep(void* fe) {
-        static int state = 0, target = -1, sent = 0; static DWORD since = 0, last = 0;
-        if (state == 3) return false;                                  // done (or left to the player)
-        bool up = ((bool(__thiscall*)(void*, const char*))0x516B50)(fe, "MC_List.fng");
-        if (!up) { since = 0; return false; }
-        if (!since) since = GetTickCount();
-        if (state == 0) {
-            if (GetTickCount() - since < 400) return true;            // let the list fill in
-            std::vector<std::string> list = GameProfileList();
-            std::string names;
-            for (auto& s : list) names += (names.empty() ? "" : ", ") + s;
-            target = Profiles::IndexOf(list, g_cfg.lastProfile);
-            {
-                LOG("Start: profile list [%s] - left to the player", names.c_str());
-                state = 3; return true;
-            }
-            LOG("Start: profile list [%s] - picking %s (row %d)", names.c_str(), g_cfg.lastProfile.c_str(), target + 1);
-            state = 1; sent = 0; last = GetTickCount();
-            return true;
-        }
-        if (GetTickCount() - last < 250) return true;
-        last = GetTickCount();
-        if (state == 1 && sent < target) { QueueFeMessage(0x911C0A4B /*PAD_DOWN*/, "MC_List.fng"); ++sent; return true; }
-        if (state == 1) { state = 2; return true; }                     // one more pause after the last step
-        QueueFeMessage(0x406415E3 /*PAD_ACCEPT*/, "MC_List.fng");
-        state = 3;
-        return true;
     }
     // Once a profile is loaded: remember which one ([Start] LastProfile) for the next start.
     void RememberLoadedProfile(uint8_t* fedb) {
@@ -414,7 +341,7 @@ static void LogLoadStateSafe() {
 void Game::LoadStateTick() {
     static DWORD next = 0;
     if (!g_ok || !g_watchLoadUntil || (int)(GetTickCount() - g_watchLoadUntil) > 0) return;
-    if ((int)(GetTickCount() - next) < 0) return;
+    if (!Tick::Due(GetTickCount(), next)) return;
     next = GetTickCount() + 1000;
     LogLoadStateSafe();
 }
@@ -694,7 +621,7 @@ namespace {
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_hudHoldUntil = 0; }
     }
     char g_stickyText[64] = {};                 // Game::StickyNotice: shown whenever nothing else is
-    struct QueuedNotice { std::string full; std::vector<std::string> parts; size_t next; bool warn; DWORD at; int icon; };
+    struct QueuedNotice { std::string full; std::vector<std::string> parts; size_t next; bool warn; DWORD at; int icon; bool started = false; };
     std::deque<QueuedNotice> g_notices;
     DWORD g_noticeNext = 0;
 }
@@ -757,7 +684,7 @@ void Game::NoticeTick() {
         static DWORD nextTry = 0;
         bool ours = g_hudHoldUntil && strcmp(g_hudText, g_stickyText) == 0;
         if (ours) g_hudHoldUntil = (now + 1000) | 1;
-        else if (!g_hudHoldUntil && (int)(now - nextTry) >= 0) {
+        else if (!g_hudHoldUntil && Tick::Due(now, nextTry)) {
             int r = HudMessageRaw(g_stickyText, true);
             if (r == 1) g_hudHoldUntil = (now + 1000) | 1;
             nextTry = now + (r == 0 ? 300 : 1000);
@@ -765,8 +692,9 @@ void Game::NoticeTick() {
     }
     if (g_notices.empty()) return;
     if (!g_cfg.gameNotices) { g_notices.clear(); return; }
-    if ((int)(now - g_noticeNext) < 0) return;
+    if (!Tick::Due(now, g_noticeNext)) return;
     QueuedNotice& q = g_notices.front();
+    if (!q.started) { q.started = true; q.at = now; }                // the age counts from its turn, not from the queue
     if (now - q.at > 20000) { LOG("Notice: not shown in 20 s, dropped: %s", q.full.c_str()); g_notices.pop_front(); return; }
     int r = (GameFlowState() == 6 && !NisActive()) ? HudMessageRaw(q.parts[q.next].c_str(), q.warn, q.icon) : -1;
     if (r == 1) {
@@ -774,13 +702,18 @@ void Game::NoticeTick() {
         DWORD partMs = (DWORD)g_cfg.noticeSeconds * 1000u / (DWORD)q.parts.size();
         if (partMs < 3000) partMs = 3000;
         g_hudHoldUntil = (now + partMs) | 1;
+        q.at = now;
         if (++q.next >= q.parts.size()) g_notices.pop_front();
         g_noticeNext = now + partMs;
     } else if (r == 0) {
         g_noticeNext = now + 300;                                       // a race message is up: right after it
-    } else if (ShowChyron("Most Wanted Together", q.full.c_str(), "")) {   // no HUD here: the song banner
+    } else if (q.next > 0 && g_chyronHoldUntil) {
+        g_noticeNext = now + 300;                                       // our banner still shows the earlier parts
+    } else if (ShowChyron("Most Wanted Together", q.parts[q.next].c_str(), q.next + 1 < q.parts.size() ? q.parts[q.next + 1].c_str() : "")) {   // no HUD here: the song banner, two parts at a time
         LOG("Notice: in the game banner (no HUD here): %s", q.full.c_str());
-        g_notices.pop_front();
+        q.at = now;
+        q.next += 2;
+        if (q.next >= q.parts.size()) g_notices.pop_front();
         g_noticeNext = now + 1000;
     } else g_noticeNext = now + 500;
 }

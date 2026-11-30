@@ -132,8 +132,8 @@ namespace {
         int n = MsReadAllRaw();
         if (n < 0) { g_msTracker.Reset(); return; }
         bool had = g_msTracker.have;
-        SM::Msg done[8];
-        int k = g_msTracker.Update(g_msSnaps, n, done, 8);
+        SM::Msg done[SM::MAX_PER_TICK];
+        int k = g_msTracker.Update(g_msSnaps, n, done, SM::MAX_PER_TICK);
         if (k < 0) {
             if (had) LOG("Milestones: the lists changed (career loaded?) - %d entries, nothing sent for this change", n);
             return;
@@ -158,8 +158,9 @@ namespace {
         if (g_sp.lastStatus >= 0) noPursuitSince = 0;
         else if (!noPursuitSince) noPursuitSince = now;
         if (!noPursuitSince || now - noPursuitSince < 1500) { for (auto& it : g_msIn.items) it.at = now; return; }
+        if (!MsFreeRoam()) { for (auto& it : g_msIn.items) it.at = now; return; }   // wait for free roam (not a race / cutscene); no ageing meanwhile
         g_msIn.DropOld(now);
-        if (g_msIn.items.empty() || !MsFreeRoam()) return;               // wait for free roam (not a race / cutscene)
+        if (g_msIn.items.empty()) return;
         uint8_t ourBin = MsOurBin();
         while (!g_msIn.items.empty()) {
             if (now - g_msIn.items[0].at < 1000) return;              // debounce: our own may still come in
@@ -192,11 +193,16 @@ namespace {
 
 void Game::MilestoneTick(bool linked) {
     if (!g_ok || !g_msReady || !g_cfg.sharedMilestones) return;
-    if (GameFlowState() != 6) { g_msTracker.Reset(); return; }
     DWORD now = GetTickCount();
+    if (GameFlowState() != 6) {
+        g_msTracker.Reset();
+        g_msIn.seen.Clear(); g_msApplied.Clear();            // another save may load here: its milestones are new
+        for (auto& it : g_msIn.items) it.at = now;            // held messages don't age outside the world
+        return;
+    }
     if (linked) g_msOut.Flush(now, [](const SM::Msg& m, uint32_t id) { Net::SendMilestone(id, m.kind, m.key, m.bin, m.value); });
     else g_msOut.Clear();
-    if ((int32_t)(now - g_msNextPoll) < 0) return;
+    if (!Tick::Due(now, g_msNextPoll)) return;
     g_msNextPoll = now + 250;
     MsPoll(linked);
     MsApplyInbox();

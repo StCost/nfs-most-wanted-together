@@ -1,6 +1,4 @@
-// NFS MW Together (MWT) for Need for Speed: Most Wanted (2005) v1.3
-// Step 1: plugin loads, shows overlay, networking between two game instances.
-// Step 2: "ghost car" - the other player's car is shown and moved in your world.
+// NFS MW Together (MWT) for Need for Speed: Most Wanted (2005) v1.3: plugin entry, per-frame tick, test commands.
 
 #include <winsock2.h>
 #include <windows.h>
@@ -28,8 +26,8 @@
 namespace {
     char     g_dir[MAX_PATH];
     bool     g_netOk = false;
+    bool     g_netUsed = false;   // a session ran: the co-op ticks keep running after it stops, to clean up
     bool     g_gameOk = false;
-    uint32_t g_lastSend = 0;
     uint32_t g_lastOverlay = 0;
     bool     g_keyWasDown = false;
     bool     g_ghostKeyWasDown = false;
@@ -105,14 +103,18 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             // Host / Join and the Together settings in the game's own menus (all patches checked first;
             // if they can't be made, the overlay page is the way in)
             Together::SetNativeMenus(g_gameOk && NativeUI::Install());
-            if (Together::NetAtStart()) g_netOk = Net::Init();
+            if (Together::NetAtStart()) { g_netOk = Net::Init(); Together::NetworkResult(g_netOk); }
             else LOG("Net: waiting for Host / Join in the main menu");
         }
         // the in-game settings page saved a new name / colour / mode / address / port: reconnect (first thing in
         // the frame, before anything talks to the network)
-        if (Together::TakeNetworkChange()) g_netOk = Net::Restart();
+        if (Together::TakeNetworkChange()) {
+            g_netOk = Net::Restart();
+            Together::NetworkResult(g_netOk);   // a failed start must not look like a running session
+        }
         if (Together::TakeNetworkStop()) {
-            if (g_netOk) { Net::SendBye(); Net::Shutdown(); g_netOk = false; }
+            // as if the others left: the ticks below see "not connected" and clean up
+            if (g_netOk) { Net::SendBye(); Net::Stop(); g_netOk = false; }
             LOG("Net: session stopped from the Together menu");
         }
         // [Window] StartInBackground: once the game window exists, hand the focus back to the window
@@ -358,6 +360,8 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         Prologue::Peer peerPro = Prologue::Decode(peerSnap.valid, peerSnap.s.prologue);
         bool phaseOk = Prologue::PhaseMatches(g_inPrologue, peerPro);      // both in the prologue, or both past it
         bool linked = st.connected && g_coopHere && peerAllowed && phaseOk;
+        if (g_netOk) g_netUsed = true;
+        const bool netTicks = g_netOk || g_netUsed;   // after Stop Host / Disconnect: run unlinked, like a peer that left
         if (g_gameOk) Game::SetCoopLinked(linked);
         if (g_gameOk) Game::RivalGateTick(linked);         // our Blacklist rival race waits for a partner who isn't ready
         {
@@ -446,7 +450,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                          : !phaseOk ? (g_inPrologue ? "off - you are in the prologue, the other player is past it" : "off - the other player is in the prologue") : "";
         }
         { Perf::Scope perfGhost(Perf::Ghost);
-        if (g_netOk && g_gameOk) Game::UpdateExtras();
+        if (netTicks && g_gameOk) Game::UpdateExtras();
         if (g_netOk && g_gameOk && linked) {
             ghostStatus = Game::UpdateGhost(Net::Latest(), Net::Previous(), g_ghostOn && g_cfg.ghostEnabled);
             {   // the log says why the other car isn't there (the overlay may be hidden)
@@ -465,21 +469,21 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             Game::ReleaseGhost();
         }
         }
-        { Perf::Scope p(Perf::Traffic); if (g_netOk && g_gameOk) Game::TrafficTick(linked, Net::Latest()); }
-        { Perf::Scope p(Perf::Pursuit); if (g_netOk && g_gameOk) Game::PursuitTick(linked, Net::Latest()); }
+        { Perf::Scope p(Perf::Traffic); if (netTicks && g_gameOk) Game::TrafficTick(linked, Net::Latest()); }
+        { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::PursuitTick(linked, Net::Latest()); }
         { Perf::Scope p(Perf::Marker); if (g_gameOk) Game::MarkerTick(g_netOk && linked && Net::Stats().connected); }
-        { Perf::Scope p(Perf::Pursuit); if (g_netOk && g_gameOk) Game::RoadblockTick(linked && Net::Stats().connected); }
+        { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::RoadblockTick(linked && Net::Stats().connected); }
         { Perf::Scope perfRules(Perf::Rules);
-        if (g_netOk && g_gameOk) Game::EventTick(linked);
-        if (g_netOk && g_gameOk) Game::CoopRulesTick(linked);
-        if (g_netOk && g_gameOk) Game::WeatherTick(linked);
-        if (g_netOk && g_gameOk) Game::FollowTick(linked);
-        if (g_netOk && g_gameOk) Game::PauseRuleTick(linked);
+        if (netTicks && g_gameOk) Game::EventTick(linked);
+        if (netTicks && g_gameOk) Game::CoopRulesTick(linked);
+        if (netTicks && g_gameOk) Game::WeatherTick(linked);
+        if (netTicks && g_gameOk) Game::FollowTick(linked);
+        if (netTicks && g_gameOk) Game::PauseRuleTick(linked);
         if (g_gameOk) Game::AutopilotTick();
-        if (g_netOk && g_gameOk) Game::NisTick(linked);
-        if (g_netOk && g_gameOk) Game::StoryTick(linked);
-        if (g_netOk && g_gameOk) Game::CoopWinTick(linked, Net::Latest());
-        if (g_netOk && g_gameOk) Game::MilestoneTick(linked);
+        if (netTicks && g_gameOk) Game::NisTick(linked);
+        if (netTicks && g_gameOk) Game::StoryTick(linked);
+        if (netTicks && g_gameOk) Game::CoopWinTick(linked, Net::Latest());
+        if (netTicks && g_gameOk) Game::MilestoneTick(linked);
         Macro::Tick();
         }
 
@@ -492,7 +496,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             std::string joined = Notice::JoinTick(join, st.connected, st.peerName, GetTickCount());
             if (!joined.empty()) Toast(joined);
             if (st.connected != wasConnected) {
-                if (!st.connected) Toast((lastPeer.empty() ? std::string("The other player") : lastPeer) + (Net::PeerSaidBye() ? " left" : " lost connection"), true);
+                if (!st.connected && g_netOk) Toast((lastPeer.empty() ? std::string("The other player") : lastPeer) + (Net::PeerSaidBye() ? " left" : " lost connection"), true);   // not after our own Stop
                 wasConnected = st.connected;
             }
         }
@@ -536,7 +540,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         }
         {   // connection problems the player should know about (shown once per message)
             static std::string lastErr;
-            std::string ne = (g_netOk && !st.connected && !Net::VersionMismatch()[0]) ? Net::LastError() : "";   // a version mismatch has its own warning
+            std::string ne = (!st.connected && !Net::VersionMismatch()[0]) ? Net::LastError() : "";   // also a failed start; a version mismatch has its own warning
             if (ne != lastErr) { if (!ne.empty()) Toast("Can't connect: " + ne, true); lastErr = ne; }
         }
         {   // waiting on the grid for the other player

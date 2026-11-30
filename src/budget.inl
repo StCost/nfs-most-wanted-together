@@ -121,6 +121,8 @@ namespace {
         if (tight != was) LOG("Budget: %u MB of 2048 MB address space in use - room above 20 cars %s", mb, tight ? "NOT used now (memory)" : "used again");
         return tight;
     }
+    // the copies' limit as the budget hook sets it (hk_BudgetCheck's "roomy")
+    int CopyCarLimit() { return g_tablesBig && g_limitPatchOk && !AddressSpaceTight() ? CopyCarCap() : kGameCarLimit; }
 
     // which cars an eviction took (names, ours / a copy / a cop), for the log - noted before the check, as
     // an evicted car is freed by then

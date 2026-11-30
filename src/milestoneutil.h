@@ -21,7 +21,7 @@ namespace SharedMilestones {
     enum : uint16_t { ST_UNLOCKED = 1, ST_ACTIVE = 2, ST_DONE = 4 };
 
     constexpr int MAX_ENTRIES = 1024;    // more than that in GManager = not the list we know
-    constexpr int MAX_PER_TICK = 4;      // more completions at once = a career load / reset, not play
+    constexpr int MAX_PER_TICK = 16;     // more completions at once = a career load / reset, not play (a pursuit end pays several)
     constexpr uint16_t MAX_BIN = 64;
     constexpr float MAX_VALUE = 1e7f;
 

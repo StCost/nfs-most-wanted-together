@@ -51,7 +51,12 @@ namespace {
             // when F1 is pressed again - it stayed hidden until the next pause otherwise
             auto it = g_hudWasHidden.find(o);
             if (it != g_hudWasHidden.end()) it->second = false;
-            HideObj(o); return;
+            HideObj(o);
+            if (!(ObjFlags(o) & 0x40) && ObjType(o) == 5) {   // the game shows a group's parts too: mark them the same way
+                int c = *(int*)((uint8_t*)o + 0x60); void* ch = *(void**)((uint8_t*)o + 0x64);
+                for (; c > 0 && ch; --c, ch = *(void**)((uint8_t*)ch + 4)) hk_FEngSetVisible(ch);
+            }
+            return;
         }
         uint32_t& f = *(uint32_t*)((uint8_t*)o + 0x1C);
         if (f & 0x40) return;
@@ -158,6 +163,12 @@ namespace {
     }
     int ApplyHudSafeImpl(bool hide, bool log) { __try { return ApplyHud(hide, log); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
     int ApplyHudSafe(bool hide, bool log) { int r = ApplyHudSafeImpl(hide, log); if (r < 0) { g_hudSet.clear(); g_hudWasHidden.clear(); } return r; }
+    // out of the world the HUD packages are freed: forget their objects without touching them
+    void ForgetHud() {
+        if (!g_hudSet.empty()) g_hudSet.clear();
+        if (!g_hudWasHidden.empty()) g_hudWasHidden.clear();
+        if (!g_hudSeen.empty()) g_hudSeen.clear();
+    }
 }
 
 // test command "hudscan": every object of the pushed HUD package - depth, name hash, type, flags, child
@@ -203,14 +214,18 @@ std::string Game::DebugHudScan() { int n = HudScanSafe(); return "hud scan: " + 
 std::string Game::ToggleHud() {
     if (!g_ok) return "game not recognised";
     g_hudHidden = !g_hudHidden;
-    int n = ApplyHudSafe(g_hudHidden, true);
+    int n = 0;
+    if (GameFlowState() == 6) n = ApplyHudSafe(g_hudHidden, true);
+    else ForgetHud();                       // no HUD here: only the flag (HudTick applies it in the world)
     return std::string(g_hudHidden ? "HUD: minimap and speedometer hidden" : "HUD: minimap and speedometer shown") + " (" + std::to_string(n) + ")";
 }
 // while hidden: a new HUD package (an event loaded) gets the same treatment, once a second
 void Game::HudTick() {
-    if (!g_ok || !g_hudHidden || GameFlowState() != 6) return;
+    if (!g_ok) return;
+    if (GameFlowState() != 6) { ForgetHud(); return; }
+    if (!g_hudHidden) return;
     static DWORD next = 0;
-    if ((int)(GetTickCount() - next) < 0) return;
+    if (!Tick::Due(GetTickCount(), next)) return;
     next = GetTickCount() + 1000;
     ApplyHudSafe(true, false);
 }

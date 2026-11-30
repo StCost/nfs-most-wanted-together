@@ -246,6 +246,8 @@ namespace {
     bool  g_byeRecent = false; // the peer said bye: ignore its leftover packets for a moment
     uint32_t g_byeAt = 0;
     uint32_t g_peerInstId = 0;      // host: the primary client's game instance id
+    volatile uint32_t g_lastTickCall = 0;   // last Net::Tick (the keep-alive thread pings while it stalls)
+    bool g_pollAfterStall = false;  // this Poll reads packets queued while our frame loop was stalled
     // host: extras that just said bye - their packets still in flight must not make them the primary
     struct RecentBye { sockaddr_in a{}; uint32_t at = 0; bool used = false; };
     RecentBye g_xBye[4]; int g_xByeNext = 0;
@@ -442,6 +444,7 @@ namespace {
             if (!same && primaryFree) {
                 g_peer = from;
                 g_havePeer = true;
+                g_peerInstId = 0;               // the old primary's id must not win the slot back (its hello sets it)
                 LOG("Host: peer is now %s", AddrToStr(from).c_str());
             } else if (!same) {
                 if (h->type != PKT_HELLO || len < (int)sizeof(HelloPacket)) return;   // only a hello opens a slot
@@ -539,6 +542,7 @@ namespace {
             int rtt = (int)(NowMs32() - p->echoTimeMs);
             if (rtt < 0 || rtt > 60000) break;   // not an echo of one of our pings
             g_stats.peerHearsUsTick = Tick32();     // our ping reached them
+            if (g_pollAfterStall) break;            // it waited in the socket while we stalled: not a ping time
             g_stats.pingMs = (g_stats.pingMs < 0) ? rtt : (g_stats.pingMs * 3 + rtt) / 4;
             break;
         }
@@ -814,7 +818,7 @@ namespace {
             LOG("Peer said bye");
             g_stats.connected = false;
             g_latest.valid = g_prev.valid = false;
-            if (g_cfg.isHost) g_havePeer = false;
+            if (g_cfg.isHost) { g_havePeer = false; g_peerInstId = 0; }
             break;
         }
     }
@@ -997,10 +1001,21 @@ void Net::SetDataDir(const char* dir) {
 
 static DWORD WINAPI KeepAliveThread(void*);
 static volatile LONG g_netGen = 0;   // Net::Restart: the old keep-alive thread sees a newer generation and ends
+static bool g_wsaUp = false;         // one WSAStartup of ours at a time (Shutdown may run twice: Stop, then Restart)
+static bool InitSocket();
 
 bool Net::Init() {
+    if (InitSocket()) return true;
+    if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; }   // a failed start keeps no socket
+    return false;
+}
+
+static bool InitSocket() {
     WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { strcpy_s(g_err, "WSAStartup failed"); return false; }
+    if (!g_wsaUp) {
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { strcpy_s(g_err, "WSAStartup failed"); return false; }
+        g_wsaUp = true;
+    }
 
     g_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (g_sock == INVALID_SOCKET) { sprintf_s(g_err, "socket() failed: %d", WSAGetLastError()); return false; }
@@ -1091,11 +1106,18 @@ void Net::Shutdown() {
         closesocket(g_sock);
         g_sock = INVALID_SOCKET;
     }
-    WSACleanup();
+    if (g_wsaUp) { WSACleanup(); g_wsaUp = false; }
 }
 
 void Net::Poll() {
     if (g_sock == INVALID_SOCKET) return;
+    // we were stalled ourselves (Poll runs before Tick): the queued packets must not find the peers timed out
+    uint32_t now = Tick32();
+    g_pollAfterStall = g_lastTickCall && now - g_lastTickCall > 250;
+    if (g_lastTickCall && now - g_lastTickCall > 2000) {
+        g_stats.lastRecvTick = now;
+        for (auto& r : g_rem) if (r.used) r.lastRecvTick = now;
+    }
     char buf[1500];
     for (int i = 0; i < 1024; ++i) {
         sockaddr_in from{}; int fromLen = sizeof(from);
@@ -1110,11 +1132,11 @@ void Net::Poll() {
     NetSimFlushOutgoing();
     NetSimDeliverIncoming();
 #endif
+    g_pollAfterStall = false;
 }
 
 // While the game is paused (alt-tab, world map, loading) its frame loop stops and so does Net::Tick.
 // This thread keeps pinging the peer meanwhile so neither side times out.
-namespace { volatile uint32_t g_lastTickCall = 0; }
 static DWORD WINAPI KeepAliveThread(void* arg) {
     const LONG gen = (LONG)(intptr_t)arg;
     for (;;) {
@@ -1162,7 +1184,7 @@ void Net::Tick() {
         g_stats.connected = false;
         g_stats.pingMs = -1;
         g_latest.valid = g_prev.valid = false;
-        if (g_cfg.isHost) RelayBye(1);
+        if (g_cfg.isHost) { RelayBye(1); g_peerInstId = 0; }
     }
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         Remote& r = g_rem[k];
@@ -1598,6 +1620,13 @@ bool Net::PeerSaidBye() { return g_peerSaidBye; }
 // The settings changed in the game (Together page): leave the current connection (the peer gets a bye) and
 // start again with the new mode / address / port / name. Callbacks, our car and the data dir are kept.
 bool Net::Restart() {
+    Stop();
+    LOG("Net: restarting with the new settings (%s, port %d)", g_cfg.isHost ? "host" : "client", g_cfg.port);
+    return Init();
+}
+
+// Close the socket and forget the connection, as if every peer had left (Stop Host / Disconnect, and Restart).
+void Net::Stop() {
     Shutdown();
     g_peer = sockaddr_in{};
     g_havePeer = false;
@@ -1616,8 +1645,8 @@ bool Net::Restart() {
     g_offsetEst = g_offsetAt = 0;
     g_haveOffset = false;
     ResetRemotes();
-    LOG("Net: restarting with the new settings (%s, port %d)", g_cfg.isHost ? "host" : "client", g_cfg.port);
-    return Init();
+    g_peerInstId = 0;
+    g_pollAfterStall = false;
 }
 
 #ifdef MWT_TESTS

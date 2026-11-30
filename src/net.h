@@ -17,27 +17,26 @@ enum PacketType : uint8_t {
     PKT_ROSTER  = 9, // one AI opponent of the event the sender starts (sent before PKT_EVENT)
     PKT_RACERNAME = 10, // host -> client: display name of a race opponent (by traffic id)
     PKT_RESTART = 11,   // "I restarted the current race" (EventPacket layout)
-    PKT_NISSKIP = 12,   // "I want to skip this cutscene" (EventPacket layout, eventHash = scene hash); no longer
-                        // sent by the game layer: votes travel in CarState::nisHash / nisVote
-    // 13..16: the career save kept on the host, up to 1.7.5. Only answered now (net.cpp HandleFilePacket).
+    PKT_NISSKIP = 12,   // unused: skip votes travel in CarState::nisHash / nisVote
+    // 13..16: save sync of builds <= 1.7.5; only answered (net.cpp HandleFilePacket)
     PKT_FILE    = 13,   // one chunk of a save (FileChunkPacket) - acknowledged, dropped
     PKT_FILEACK = 14,   // "I have the whole file with this hash" - our answer to each chunk
     PKT_FILEREQ = 15,   // "send me the save you keep for me" - answered with PKT_NOFILE
     PKT_NOFILE  = 16,
-    PKT_CARPART = 19,
-    PKT_WEATHER = 20,   // host -> client: rain / cloud targets (older builds ignore it)   // PKT_CAR in 4 small pieces (some VPNs drop the 436-byte packet); older builds ignore it
-    PKT_CARHIT  = 18,   // "my car hit YOUR traffic car / cop / racer <id> and lost this much velocity"
     PKT_HIT     = 17,   // "my car just lost this much velocity hitting yours" (momentum for the car that was hit)
-    PKT_FOLLOW  = 22,   // "I was moved to a Blacklist pursuit (milestone / bounty) here - come along" (older builds ignore it)
-    PKT_MILESTONE = 21, // "I completed this milestone / speed trap" ([Career] SharedMilestones; older builds ignore it)
-    PKT_TRAILER = 23,   // the trailers of the trucks in the PKT_TRAFFIC sent just before (older builds ignore it)
-    PKT_RACEPROG = 24,  // host -> client: race progress of the host's AI opponents (older builds ignore it)
-    PKT_PSTATS  = 25,   // what the sender earned itself in its current pursuit (cost to state, bounty; older builds ignore it)
-    PKT_GRIDSLOT = 26,  // host -> client: the grid slot the client starts on at this event start (older builds ignore it)
-    PKT_ROADBLOCK = 27, // a police roadblock the sender's game built (or removed): its sawhorses / spike strips (older builds ignore it)
-    PKT_CARHOLD = 28,   // "my physics moves YOUR car <id> after a hit: it is here now" - the owner follows it (older builds ignore it)
+    PKT_CARHIT  = 18,   // "my car hit YOUR traffic car / cop / racer <id> and lost this much velocity"
+    PKT_CARPART = 19,   // PKT_CAR in 4 small pieces (some VPNs drop the 436-byte packet)
+    PKT_WEATHER = 20,   // host -> client: rain / cloud targets
+    PKT_MILESTONE = 21, // "I completed this milestone / speed trap" ([Career] SharedMilestones)
+    PKT_FOLLOW  = 22,   // "I was moved to a Blacklist pursuit (milestone / bounty) here - come along"
+    PKT_TRAILER = 23,   // the trailers of the trucks in the PKT_TRAFFIC sent just before
+    PKT_RACEPROG = 24,  // host -> client: race progress of the host's AI opponents
+    PKT_PSTATS  = 25,   // what the sender earned itself in its current pursuit (cost to state, bounty)
+    PKT_GRIDSLOT = 26,  // host -> client: the grid slot the client starts on at this event start
+    PKT_ROADBLOCK = 27, // a police roadblock the sender's game built (or removed): its sawhorses / spike strips
+    PKT_CARHOLD = 28,   // "my physics moves YOUR car <id> after a hit: it is here now" - the owner follows it
+    PKT_BREAKER = 29,   // the sender set off a pursuit breaker here: its map icon goes off for both
     PKT_XHIT    = 30,   // a player hit (HitPacket + target slot) between players other than host + partner, relayed by the host
-    PKT_BREAKER = 29,   // the sender set off a pursuit breaker here: its map icon goes off for both (older builds ignore it)
     PKT_BUBBLE  = 31,   // host -> client: whose traffic it shows (BubblePacket); client -> host: "I do traffic bubbles"
     PKT_XFWD    = 32,   // client -> host: a traffic / trailer packet for another client (FwdPacket + the packet)
 };
@@ -290,7 +289,7 @@ struct CarHitPacket {
     PacketHeader h;
     uint32_t hitSeq;
     uint16_t id;           // TrafficEntry id of the car that was hit (owned by the receiver)
-    uint16_t pad;          // bit0: CARHIT_WRECKED - "our hit wrecked your cop here": wreck it there too (older builds ignore it)
+    uint16_t pad;          // bit0: CARHIT_WRECKED - "our hit wrecked your cop here": wreck it there too
     float    dv[3];
 };
 struct CarHoldPacket {
@@ -401,7 +400,8 @@ namespace Net {
     bool Init();        // binds socket according to g_cfg
     void SetDataDir(const char* dir); // where to keep the remembered peer car (scripts\)
     void Shutdown();
-    bool Restart();     // Shutdown + Init with the current g_cfg (settings changed in the game); a clean start of the connection
+    void Stop();        // Shutdown + forget the connection and the other players (as if they all left)
+    bool Restart();    // Shutdown + Init with the current g_cfg (settings changed in the game); a clean start of the connection
     void SendBye();     // tell the peer we're leaving (window closing); safe to call more than once
     void Poll();        // receive everything pending, handle hello/ping
     void SendState(const CarState& s);

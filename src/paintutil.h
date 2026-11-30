@@ -6,7 +6,6 @@
 #include <cstring>
 
 namespace Paint {
-    constexpr int kNumCarSlots = 139;
     constexpr int kBasePaintSlot = 76;
     constexpr int kBasePaintOff = kBasePaintSlot * 2; // 0x98
 
