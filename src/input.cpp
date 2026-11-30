@@ -4,6 +4,8 @@
 #include <string>
 #include <windows.h>
 #include <dinput.h>
+#include <psapi.h>
+#include <cctype>
 #include <cstring>
 #include <cstdio>
 #include "input.h"
@@ -208,15 +210,150 @@ bool Input::Tap(unsigned char dik) {
 
 bool Input::Busy() { return g_down; }
 
-void Input::Tick() {
+static void TapTick() {
     if (g_down && GetTickCount() - g_downAt > 120) {             // hold ~120 ms, then release
         g_down = false;
         SendScan(g_dik, true);                                    // release even if focus moved
     }
 }
 #else
-void Input::Tick() {}
+static void TapTick() {}
 #endif
+
+// ---------------------------------------------------------------------------
+// Input plugins that replace the game's DirectInput (NFS-XtendedInput, also in the 360 Stuff Pack).
+// The game then has no DirectInput keyboard, so the hooks above get no keys and can't hold the pad.
+// The plugin's own key and pad imports are hooked instead; our keys come from its GetAsyncKeyState.
+namespace {
+    using Async_t = SHORT(WINAPI*)(int);
+    using KbState_t = BOOL(WINAPI*)(PBYTE);
+    using XGetState_t = DWORD(WINAPI*)(DWORD, void*);
+    Async_t     o_xAsync = nullptr;
+    KbState_t   o_xKbState = nullptr;
+    XGetState_t o_xPad = nullptr;
+    HMODULE     g_plugin = nullptr;
+    DWORD       g_pluginScanAt = 0, g_pluginScans = 0;
+    unsigned char g_dikVk[256] = {};   // DIK_* -> virtual key
+    bool  g_vkDown[256] = {};          // the real keys at the last refresh
+    bool  g_vkBlock[256] = {};         // keys the game must not see now (taken by our menus)
+    bool  g_focused = false;
+    DWORD g_kbAt = 0;
+
+    void BuildDikTable() {
+        for (int d = 1; d < 256; ++d) {
+            UINT scan = (d & 0x7F) | ((d & 0x80) ? 0xE000 : 0);
+            g_dikVk[d] = (unsigned char)MapVirtualKeyA(scan, MAPVK_VSC_TO_VK_EX);
+        }
+        // the number pad (not extended) is its own key, not the arrow / Home / End block
+        const unsigned char pad[][2] = { {0x47, VK_NUMPAD7}, {0x48, VK_NUMPAD8}, {0x49, VK_NUMPAD9}, {0x4B, VK_NUMPAD4},
+            {0x4C, VK_NUMPAD5}, {0x4D, VK_NUMPAD6}, {0x4F, VK_NUMPAD1}, {0x50, VK_NUMPAD2}, {0x51, VK_NUMPAD3},
+            {0x52, VK_NUMPAD0}, {0x53, VK_DECIMAL} };
+        for (auto& e : pad) g_dikVk[e[0]] = e[1];
+    }
+
+    // Our keyboard state from the real keys (only while the game is focused), through the same filters
+    // as on the DirectInput path; whatever they take is kept from the plugin, and so from the game.
+    void RefreshKb() {
+        if (g_keyboard || !o_xAsync) return;
+        g_kbAt = GetTickCount();
+        HWND w = Overlay::GameWindow();
+        g_focused = w && GetForegroundWindow() == w;
+        for (int v = 1; v < 256; ++v) g_vkDown[v] = g_focused && (o_xAsync(v) & 0x8000) != 0;
+        unsigned char state[256] = {};
+        for (int d = 1; d < 256; ++d) if (g_dikVk[d] && g_vkDown[g_dikVk[d]]) state[d] = 0x80;
+        memcpy(g_kb, state, 256);
+        NativeUI::FilterKeyboardState(state);
+        Together::OnKeyboard(state);
+        memset(g_vkBlock, 0, sizeof(g_vkBlock));
+        for (int d = 1; d < 256; ++d)
+            if ((g_kb[d] & 0x80) && !(state[d] & 0x80)) g_vkBlock[g_dikVk[d]] = true;
+    }
+
+    SHORT WINAPI hk_xAsync(int vk) {
+        SHORT r = o_xAsync(vk);
+        if (g_keyboard) return Together::CapturesInput() ? 0 : r;
+        // once per tick, and at once when this key changed since: a new press is filtered before it is passed on
+        bool in = vk > 0 && vk < 256;
+        if (GetTickCount() != g_kbAt || (in && g_vkDown[vk] != (g_focused && (r & 0x8000) != 0))) RefreshKb();
+        if (Together::CapturesInput() || (in && g_vkBlock[vk])) return 0;
+        return r;
+    }
+    BOOL WINAPI hk_xKbState(PBYTE k) {
+        BOOL ok = o_xKbState(k);
+        if (!ok || !k) return ok;
+        if (g_keyboard) { if (Together::CapturesInput()) for (int v = 0; v < 256; ++v) k[v] &= 0x7F; return ok; }
+        bool changed = GetTickCount() != g_kbAt;
+        for (int v = 1; v < 256 && !changed; ++v) changed = g_vkDown[v] != (g_focused && (k[v] & 0x80) != 0);
+        if (changed) RefreshKb();
+        bool all = Together::CapturesInput();
+        for (int v = 0; v < 256; ++v) if (all || g_vkBlock[v]) k[v] &= 0x7F;   // keep the toggle bit
+        return ok;
+    }
+    DWORD WINAPI hk_xPad(DWORD i, void* st) {
+        DWORD r = o_xPad(i, st);
+        if (r == ERROR_SUCCESS && st && (Together::CapturesInput() || NativeUI::CapturesPad()))
+            memset((char*)st + 4, 0, 12);   // XINPUT_STATE.Gamepad: no buttons, triggers or sticks for the game
+        return r;
+    }
+
+    // Point one import of module m at a hook; returns the original (nullptr: not imported).
+    void* PatchImport(HMODULE m, const char* dllPrefix, const char* name, WORD ordinal, void* hook) {
+        auto* base = (unsigned char*)m;
+        auto* dos = (IMAGE_DOS_HEADER*)base;
+        if (!Mem::IsReadable(dos, sizeof(*dos)) || dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+        auto* nt = (IMAGE_NT_HEADERS32*)(base + dos->e_lfanew);
+        if (!Mem::IsReadable(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+        const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!dir.VirtualAddress) return nullptr;
+        size_t plen = strlen(dllPrefix);
+        for (auto* d = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); d->Name; ++d) {
+            if (_strnicmp((const char*)(base + d->Name), dllPrefix, plen) != 0) continue;
+            auto* look = (IMAGE_THUNK_DATA32*)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+            auto* iat = (IMAGE_THUNK_DATA32*)(base + d->FirstThunk);
+            for (; look->u1.AddressOfData; ++look, ++iat) {
+                bool match;
+                if (IMAGE_SNAP_BY_ORDINAL32(look->u1.Ordinal)) match = ordinal && IMAGE_ORDINAL32(look->u1.Ordinal) == ordinal;
+                else match = strcmp((const char*)((IMAGE_IMPORT_BY_NAME*)(base + look->u1.AddressOfData))->Name, name) == 0;
+                if (match && (void*)(uintptr_t)iat->u1.Function != hook) return Mem::PatchPointer(&iat->u1.Function, hook);
+            }
+        }
+        return nullptr;
+    }
+
+    // ASI plugins are loaded before the first frame; look a few times in the first minute.
+    void HookInputPlugin() {
+        if (g_plugin || g_pluginScans >= 30 || (g_pluginScans && GetTickCount() - g_pluginScanAt < 2000)) return;
+        g_pluginScanAt = GetTickCount(); ++g_pluginScans;
+        HMODULE mods[512]; DWORD need = 0;
+        if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) return;
+        for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512; ++i) {
+            char path[MAX_PATH] = {};
+            if (!GetModuleFileNameA(mods[i], path, MAX_PATH)) continue;
+            const char* file = strrchr(path, '\\'); file = file ? file + 1 : path;
+            char low[MAX_PATH] = {};
+            for (int c = 0; file[c] && c < MAX_PATH - 1; ++c) low[c] = (char)tolower((unsigned char)file[c]);
+            if (!strstr(low, "xtendedinput")) continue;
+            g_plugin = mods[i];
+            BuildDikTable();
+            o_xAsync = (Async_t)PatchImport(g_plugin, "user32", "GetAsyncKeyState", 0, (void*)&hk_xAsync);
+            o_xKbState = (KbState_t)PatchImport(g_plugin, "user32", "GetKeyboardState", 0, (void*)&hk_xKbState);
+            // by ordinal only where XInputGetState is ordinal 2 (xinput1_3 / 1_4); by name anywhere
+            for (const char* dll : { "xinput1_4", "xinput1_3" })
+                if (!o_xPad) o_xPad = (XGetState_t)PatchImport(g_plugin, dll, "XInputGetState", 2, (void*)&hk_xPad);
+            if (!o_xPad) o_xPad = (XGetState_t)PatchImport(g_plugin, "xinput", "XInputGetState", 0, (void*)&hk_xPad);
+            LOG("Input: %s replaces the game's input - hooked its keys %s/%s, pad %s%s", file,
+                o_xAsync ? "yes" : "no", o_xKbState ? "yes" : "no", o_xPad ? "yes" : "no",
+                g_keyboard ? " (the game's DirectInput keyboard is there too)" : "");
+            return;
+        }
+    }
+}
+
+void Input::Tick() {
+    TapTick();
+    HookInputPlugin();
+    if (o_xAsync && !g_keyboard && GetTickCount() != g_kbAt) RefreshKb();   // F8 / the page also when the plugin polls nothing
+}
 
 // ---------------------------------------------------------------------------
 // FE screens
