@@ -11,7 +11,7 @@ The mod aims for the best vanilla experience in co-op: the game's own menus, scr
 
 **Get it:** [GitHub releases](https://github.com/StCost/nfs-most-wanted-together/releases/latest) · [Nexus Mods](https://www.nexusmods.com/needforspeedmostwanted2005/mods/366) · [NFSMods](https://nfsmods.xyz/mod/8207)
 
-**Tested by the developers:** the Blacklist up to #10 and the Challenge Series up to #16, all in co-op. Playable and fun, 9/10. Minor sync issues remain on the joining player's side only: physics, traffic and police movement can be slightly off compared to the host. Playtesting and fixes continue until the whole game is completed together.
+**Tested by the developers:** the Blacklist up to #8, in co-op. Playable and fun, 9/10. Minor sync issues remain on the joining player's side only: physics, traffic and police movement can be slightly off compared to the host. Playtesting and fixes continue until the whole game is completed together.
 
 <table>
 <tr><td><img src="docs/screenshots/01_race_start_side_by_side.jpg" alt="Race start together"></td><td><img src="docs/screenshots/02_start_grid_together.jpg" alt="On the grid together"></td></tr>
