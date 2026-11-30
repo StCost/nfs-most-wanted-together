@@ -64,17 +64,6 @@ You can play the prologue (the opening BMW races) together too: start a new care
 
 </details>
 
-<details open><summary><h2>Known issues</h2></summary>
-
-
-Things we know about but can't fix yet:
-
-- **Side hits from your partner.** When your partner rams you from the side, your car can be thrown hard or off the road instead of nudged.
-- **Joining player's spot on the start line.** At a race start the joining player's car can stand on the player's spot for a moment before it moves to its own slot.
-
-
-</details>
-
 <details open><summary><h2>Community</h2></summary>
 
 
