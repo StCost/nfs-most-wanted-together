@@ -53,7 +53,7 @@ namespace SharedMilestones {
     }
 
     // What travels: "I completed this one".
-    struct Msg { uint8_t kind = 0; uint32_t key = 0; uint16_t bin = 0; float value = 0; };
+    struct Msg { uint8_t kind = 0; uint32_t key = 0; uint16_t bin = 0; float value = 0; int from = -1; };   // from: the sender's slot (-1 unknown)
 
     inline bool ValidMsg(uint8_t kind, uint32_t key, uint16_t bin, float value) {
         return kind < KIND_COUNT && key != 0 && bin <= MAX_BIN && std::isfinite(value) && std::fabs(value) <= MAX_VALUE;

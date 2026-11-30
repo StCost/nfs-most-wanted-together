@@ -141,6 +141,29 @@ namespace SharedPursuit {
         v.hiding = (flags & PURSUIT_HIDING) != 0 && v.cooling;
         return v;
     }
+    // Three or more players: the others as one partner for DecideCooldown / CooldownFinished. Only those in
+    // the chase count (one busted or out of it leaves it to the rest, as PeerAllowsSolo does for one partner):
+    // ready and cooling only when all of them are, seen when any is, the most cooldown left (finished only
+    // when all are), an escape of any. One player: their view as it is.
+    inline View MergePeers(const View* v, int n) {
+        if (n <= 0) return View{};
+        if (n == 1) return v[0];
+        View m{};
+        bool any = false;
+        for (int i = 0; i < n; ++i) {
+            m.evaded = m.evaded || v[i].evaded;
+            if (!v[i].inPursuit || v[i].busted) continue;
+            if (!any) { any = true; m.inPursuit = m.ready = m.cooling = true; m.left = 0.f; }
+            m.seen = m.seen || v[i].seen;
+            m.ready = m.ready && v[i].ready;
+            m.cooling = m.cooling && v[i].cooling;
+            m.hiding = m.hiding || v[i].hiding;
+            if (v[i].left > m.left) m.left = v[i].left;
+        }
+        if (!any) for (int i = 0; i < n; ++i) m.busted = m.busted || v[i].busted;
+        m.hiding = m.hiding && m.cooling;
+        return m;
+    }
     inline uint16_t LeftToWire(float left) {
         if (!(left > 0.f)) return 0;
         float l = left * 10.f + 0.5f;
@@ -466,15 +489,23 @@ namespace SharedPursuit {
     // (and in the same place). While joint, all of their count not credited yet is credited, also
     // what they got before (1.9.3). Each of their gains is credited once, to one pursuit of ours: a
     // new pursuit of ours does not get their earlier gains again.
-    inline void TallyPeer(TallyShare& t, uint32_t id, const int32_t theirs[T_COUNT], bool joint) {
-        if (id != t.peerId) { t.peerId = id; for (int i = 0; i < T_COUNT; ++i) t.peerCred[i] = 0; }
+    inline void TallyCredit(TallyShare& t, uint32_t& peerId, int32_t peerCred[T_COUNT], uint32_t id, const int32_t theirs[T_COUNT], bool joint) {
+        if (id != peerId) { peerId = id; for (int i = 0; i < T_COUNT; ++i) peerCred[i] = 0; }
         if (!joint || !t.live) return;
         for (int i = 0; i < T_COUNT; ++i) {
             int32_t v = ClampTally(theirs[i]);
-            if (v <= t.peerCred[i]) continue;           // old / reordered copy, or nothing new
-            t.owed[i] = ClampTally((int64_t)t.owed[i] + (v - t.peerCred[i]));
-            t.peerCred[i] = v;
+            if (v <= peerCred[i]) continue;             // old / reordered copy, or nothing new
+            t.owed[i] = ClampTally((int64_t)t.owed[i] + (v - peerCred[i]));
+            peerCred[i] = v;
         }
+    }
+    inline void TallyPeer(TallyShare& t, uint32_t id, const int32_t theirs[T_COUNT], bool joint) {
+        TallyCredit(t, t.peerId, t.peerCred, id, theirs, joint);
+    }
+    // a third (fourth ...) player's counts: the same, with what we credited of them kept apart
+    struct TallyFrom { uint32_t id = 0; int32_t cred[T_COUNT] = {}; };
+    inline void TallyPeerFrom(TallyShare& t, TallyFrom& f, uint32_t id, const int32_t theirs[T_COUNT], bool joint) {
+        TallyCredit(t, f.id, f.cred, id, theirs, joint);
     }
     // what to add to our counters now; call TallyGave with the same values once they are added
     inline bool TallyToAdd(const TallyShare& t, int32_t add[T_COUNT]) {

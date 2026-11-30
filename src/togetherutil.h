@@ -184,4 +184,23 @@ inline bool PatchWidescreenFixIniText(std::string& all) {
     return changed;
 }
 
+// The page's "Connected to ..." line: the players we are linked with (the partner first), each with its
+// ping when known (< 0: none). One player reads as before; more are listed while they fit in maxLen,
+// else the first one + how many more.
+struct ConnPeer { std::string name; int pingMs = -1; };
+inline std::string ConnectedText(const std::vector<ConnPeer>& peers, size_t maxLen = 64) {
+    auto one = [](const ConnPeer& p) {
+        std::string s = p.name.empty() ? std::string("the other player") : p.name;
+        if (p.pingMs >= 0) s += " (" + std::to_string(p.pingMs) + " ms)";
+        return s;
+    };
+    if (peers.empty()) return "Connected";
+    std::string s = "Connected to " + one(peers[0]);
+    if (peers.size() == 1) return s;
+    std::string all = s;
+    for (size_t i = 1; i < peers.size(); ++i) all += (i + 1 == peers.size() ? " and " : ", ") + one(peers[i]);
+    if (all.size() <= maxLen) return all;
+    return s + " + " + std::to_string(peers.size() - 1) + " more";
+}
+
 }  // namespace TogetherUtil

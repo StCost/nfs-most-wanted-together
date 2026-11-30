@@ -61,3 +61,15 @@ TEST(opponents_new_build) {
     CHECK(!NewBuild(5, 5, 200));                 // the same build (racers come one after another)
     CHECK(NewBuild(5, 5, kNewBuildGapMs));       // a restart of the same event
 }
+
+TEST(opponents_ai_dropped_for_players_that_dont_fit) {
+    CHECK_EQ(AiOpponentsToDrop(1, 3, 7), 0);        // 3 AI + 8 players: 11 skins, fits
+    CHECK_EQ(AiOpponentsToDrop(1, 5, 7), 1);        // 5 AI: 6 skins free, one AI makes room
+    CHECK_EQ(AiOpponentsToDrop(1, 7, 7), 3);
+    CHECK_EQ(AiOpponentsToDrop(1, 10, 7), 6);
+    CHECK_EQ(AiOpponentsToDrop(10, 6, 7), 5);       // one AI always stays
+    CHECK_EQ(AiOpponentsToDrop(1, 1, 7), 0);
+    CHECK_EQ(AiOpponentsToDrop(1, 0, 7), 0);
+    CHECK_EQ(AiOpponentsToDrop(1, 6, 0), 0);
+    CHECK_EQ(AiOpponentsToDrop(10, 5, 3), 2);       // racer room (16) is the limit here
+}

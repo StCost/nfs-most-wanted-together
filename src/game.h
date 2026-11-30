@@ -103,10 +103,10 @@ namespace Game {
     const char* StoryStatus();
     std::string DebugIcons();                  // test: log the minimap icons drawn in the next second (GPS target etc.)
     std::string DebugStory(const char* arg);   // test: "story" state / "story <movie>" play a movie here
-    bool TakeRestartIgnoredNotice();    // true once after the partner restarted while our race was over
+    bool TakeRestartIgnoredNotice(std::string* who = nullptr);    // true once after the partner restarted while our race was over (who: another player's name, "" = the partner)
     bool InstallSharedMilestones();     // [Career] SharedMilestones (milestone.inl)
     void MilestoneTick(bool linked);    // find our completions, send them, apply the other player's
-    std::string TakeMilestoneNotice();  // "milestone - it counts for you too" once after one was applied here
+    std::string TakeMilestoneNotice(std::string* who = nullptr);  // "milestone - it counts for you too" once after one was applied here (who: as above)
     std::string DebugGround();                      // test: ground height / physics mode of our car and the AI cars
     std::string DebugRoadblock(const char* arg);    // test: build a roadblock now ("plain" / "spikes"), or "list"
     std::string DebugRivalGate(const char* arg);    // test: rival gate state; "force" gates as if the partner weren't ready, "auto" undoes it

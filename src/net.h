@@ -61,6 +61,7 @@ struct HelloPacket {
                             // of another version reads it here to say which version the other player has.
 };
 constexpr int MAX_PLAYERS = 8;   // the host and up to 7 clients
+static_assert(Roadblock::MAX_PEER == Roadblock::MAX_PER_SENDER * (MAX_PLAYERS - 1), "room for everyone else's roadblocks");
 
 struct PingPacket {
     PacketHeader h;
@@ -232,7 +233,8 @@ constexpr uint16_t TE_WRECKED = 0x20;   // a cop car wrecked in the owner's game
 struct EventPacket {
     PacketHeader h;
     uint32_t eventHash;   // Attrib::StringHash32 of the event ID
-    char     eventId[40]; // e.g. "1.2.3"; [39] = 0x80 | race context (JoinUtil::ContextToWire), 0 from older builds
+    char     eventId[40]; // e.g. "1.2.3"; [39] = 0x80 | race context (JoinUtil::ContextToWire), 0 from older builds;
+                          // [38] = 0x80 | the other players its AI make room for (NetUtil::EventPlayersToWire), 0 = not sent
 };
 struct RosterPacket {
     PacketHeader h;
@@ -274,7 +276,7 @@ struct BubblePacket {
     uint8_t  pad;
     uint16_t members;      // host -> client: bit k = slot k shows the receiver's traffic (it sends its cars there)
 };
-struct FwdPacket {         // followed by a whole PKT_TRAFFIC / PKT_TRAILER packet; the host sends that on with from = the sender
+struct FwdPacket {         // followed by a whole PKT_TRAFFIC / PKT_TRAILER / PKT_CARHIT / PKT_CARHOLD packet; the host sends that on with from = the sender
     PacketHeader h;
     uint8_t  to;           // the slot it is for
     uint8_t  pad[3];
@@ -431,6 +433,8 @@ namespace Net {
     int  LastEventFrom();      // the Net slot of the player who sent the last event
     int  LastRosterFrom();     // ... and the last roster packet
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)
+    int  EventPlayers(uint32_t eventHash);              // the other players that event's AI make room for (-1 = not decided)
+    void SetEventPlayers(uint32_t eventHash, int n);    // (the game that starts it decides; the host passes it on)
     extern void (*OnEvent)(uint32_t eventHash, const char* eventId);
     void SendRoster(const RosterPacket& p);                 // header is filled in here; sent 3x
     extern void (*OnRoster)(const RosterPacket& p);
@@ -440,6 +444,8 @@ namespace Net {
     void SendPursuitStats(uint32_t pursuitId, const int32_t* v);   // PSTATS_COUNT values
     // the latest one from the peer; recvCount goes up by one for every packet taken
     bool PeerPursuitStats(uint32_t& pursuitId, int32_t* v, uint32_t& recvCount);
+    // the same from any player by slot (the primary one's is PeerPursuitStats)
+    bool PursuitStatsOf(int slot, uint32_t& pursuitId, int32_t* v, uint32_t& recvCount);
     void SendGridSlot(uint32_t eventHash, const float* pos, bool fromRacer);   // host
     void SendGridSlotTo(int slot, uint32_t eventHash, const float* pos);       // host: to one extra client (slot 2+)
     bool PeerGridSlot(uint32_t eventHash, float* pos, bool* fromRacer = nullptr);   // client: the host's slot for us in this event
@@ -451,11 +457,12 @@ namespace Net {
     extern void (*OnRoadblock)(const Roadblock::Desc& d, int msg, bool ownerDodged);
     bool PeerWeather(float& rain, float& cloud);              // the host's, if one came in the last 3 s      // a repeat carries the same seq
     void SendNisSkip(uint32_t sceneHash);
-    void SendCarHit(uint16_t id, const float* dv);
+    // owner: the slot whose car it is (a client: its bubble owner's cars go to that player through the host)
+    void SendCarHit(uint16_t id, const float* dv, int owner = 0);
     extern void (*OnCarHit)(uint16_t id, const float* dv);
-    void SendCarWreck(uint16_t id);
+    void SendCarWreck(uint16_t id, int owner = 0);
     extern void (*OnCarWreck)(uint16_t id);
-    void SendCarHold(uint16_t id, bool last, const float* pos, const float* rot, const float* vel, const float* av);
+    void SendCarHold(uint16_t id, bool last, const float* pos, const float* rot, const float* vel, const float* av, int owner = 0);
     extern void (*OnCarHold)(const CarHoldPacket& p);
     void SendBreaker(const float* pos, float radius);          // sent 3 times (hiding an icon twice is harmless)
     extern void (*OnBreaker)(const float* pos, float radius);
@@ -490,6 +497,7 @@ namespace Net {
     int  MaxPlayers();            // host: its MaxPlayers; client: what the host told us (8 before that)
     int  PlayerCount();           // connected players counting us
     bool ExtraConnected(int slot);
+    bool ExtraBecamePrimary(int slot);                // host: that player just took the primary's place (2 s)
     const char* ExtraName(int slot);                  // "" if none
     int ExtraPingMs(int slot);                        // host: round trip to that player (-1 unknown)
     const CarInfo* ExtraCar(int slot);                // nullptr until it told us its car
@@ -504,6 +512,10 @@ namespace Net {
     int  BubbleSource();                                          // client: whose traffic we show (-1: no word lately - the old rule)
     uint16_t BubbleMembers();                                     // client: the slots that show our traffic
     int  TrafficFrom();                                           // the slot the traffic / trailer packet being handled comes from
+    // in a callback: the slot of the player whose packet it is (pursuit stats, milestones, follows,
+    // roadblocks, breakers, restarts, intro skips come from every player, relayed by the host)
+    int  PacketFrom();
+    const char* SlotName(int slot);                               // the partner's or an extra player's name ("" if none)
     bool ExtraClockOffsetMs(int k, double& out);                  // our clock minus player k's (from its relayed states)
     // client: our traffic / trailers for another client of our bubble (through the host)
     void SendTrafficVia(int slot, const TrafficEntry* e, int count, float simTime);

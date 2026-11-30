@@ -298,13 +298,19 @@ namespace {
     std::string ConnText() {
         const NetStats& st = Net::Stats();
         char b[160];
-        if (st.connected) sprintf_s(b, "Connected to %s", st.peerName.empty() ? "the other player" : st.peerName.c_str());
-        else if (g_cfg.isHost) sprintf_s(b, "Hosting: waiting for the other player (UDP %d)", g_cfg.port);
-        else sprintf_s(b, "Joining %s:%d - no answer yet", g_cfg.peerIp.c_str(), g_cfg.port);
-        std::string s = b;
-        if (st.connected && st.pingMs >= 0) s += " (" + std::to_string(st.pingMs) + " ms)";
+        std::string s;
+        if (st.connected || (g_cfg.isHost && Net::PlayerCount() > 1)) {   // (the host keeps the others while the partner is gone)
+            std::vector<TogetherUtil::ConnPeer> peers;
+            if (st.connected) peers.push_back({ st.peerName, st.pingMs });
+            for (int k = 0; k < MAX_PLAYERS; ++k) if (Net::ExtraConnected(k)) peers.push_back({ Net::ExtraName(k), Net::ExtraPingMs(k) });
+            s = TogetherUtil::ConnectedText(peers);
+        } else {
+            if (g_cfg.isHost) sprintf_s(b, "Hosting: waiting for the other player (UDP %d)", g_cfg.port);
+            else sprintf_s(b, "Joining %s:%d - no answer yet", g_cfg.peerIp.c_str(), g_cfg.port);
+            s = b;
+        }
         int n = Net::PlayerCount();
-        if (n > 2 || (g_cfg.isHost && st.connected))
+        if (n > 2 || (g_cfg.isHost && (st.connected || n > 1)))
             s += " - " + std::to_string(n) + " of " + std::to_string(Net::MaxPlayers()) + " players";
         return s;
     }

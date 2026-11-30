@@ -211,16 +211,20 @@ namespace {
             if (g_cfg.syncStoryScenes <= 0 || !g_nisConnected) return true;
             PollMovie(true);
             uint32_t h = g_movieHash;
-            const Net::Snapshot& p = Net::Latest();
-            uint32_t peerMovie = p.valid ? p.s.nisHash : 0, peerVote = p.valid ? p.s.nisVote : 0;
-            if (StorySync::AllowSkipButton(true, p.valid, h, peerMovie, peerVote, g_movieForceSkip)) {
-                if (h && (peerVote == h || g_movieForceSkip == h)) {
+            // every other player on this movie has to agree (with 2: the partner)
+            StorySync::SceneVoter v[MAX_PLAYERS]; int n = SceneVoters(v, false);
+            bool allow = true;
+            for (int i = 0; i < n; ++i)
+                allow = allow && StorySync::AllowSkipButton(true, v[i].valid, h, v[i].valid ? v[i].scene : 0,
+                                                            v[i].valid ? v[i].vote : 0, g_movieForceSkip);
+            if (allow) {
+                if (h && (StorySync::AnyVoted(h, v, n) || g_movieForceSkip == h)) {
                     LOG("Story: %s - skipping %s", g_movieForceSkip == h ? "the other player is past it" : "both voted", g_movieName);
                     g_movieForceSkip = 0; Skipped(h);
                 }
                 return true;               // watching alone, or both agreed: like the game
             }
-            if (g_myVote != h) { g_myVote = h; LOG("Story: voted to skip %s - waiting for the other player", g_movieName); }
+            if (g_myVote != h) { g_myVote = h; LOG("Story: voted to skip %s - waiting for %s", g_movieName, WaitingFor()); }
             return false;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return true; }
     }
@@ -429,11 +433,12 @@ namespace {
             else { int req = 0; if (Mem::Read(PauseRequests, req) && req <= 0) { req = 1; Mem::Write(PauseRequests, req); } }  // a closed menu took ours
         }
 
-        // my vote on a movie: skip once the other player votes too, or has left it
+        // my vote on a movie: skip once the others vote too, or have left it
         if (g_myVote && g_myVote == g_movieHash && connected) {
-            bool gone = !p.valid || p.s.nisHash != g_myVote;
+            StorySync::SceneVoter v[MAX_PLAYERS]; int vn = SceneVoters(v, false);
+            bool gone = vn == 0 || StorySync::AllLeft(g_myVote, v, vn, true);
             if (!gone) g_peerLeftSince = 0; else if (!g_peerLeftSince) g_peerLeftSince = now;
-            bool go = (p.valid && p.s.nisVote == g_myVote) || (gone && now - g_peerLeftSince > 500);
+            bool go = StorySync::AllVoted(g_myVote, v, vn) || (gone && now - g_peerLeftSince > 500);
             if (go && g_moviePkg && now - g_lastSkipSend > 500) {
                 g_lastSkipSend = now;
                 g_movieForceSkip = g_myVote;

@@ -240,7 +240,7 @@ namespace {
     void OnRoadblockPacket(const Roadblock::Desc& d, int msg, bool ownerDodged) {
         if (!g_rbOn || !g_coopLinked) return;
         if (msg == Net::RB_MSG_DODGED) {   // (older builds) they drove through one of ours: counted there, ours stays ours
-            LOG("Roadblock: the other player drove through our roadblock #%u - counted there, ours still counts here", d.id);
+            LOG("Roadblock: %s drove through our roadblock #%u - counted there, ours still counts here", SenderName().c_str(), d.id);
             return;
         }
         bool alive = msg == Net::RB_MSG_ALIVE;
@@ -253,12 +253,13 @@ namespace {
         }
         if (i < 0) {
             bool evicted = false;
-            i = g_rbPeer.Alloc(&evicted);
+            i = g_rbPeer.Alloc(Net::PacketFrom(), &evicted);
             if (evicted) RbForget(i, false, "makes room for a newer one");
             g_rbPeer.e[i] = Roadblock::PeerEntry{};
             g_rbPeer.e[i].used = true;
+            g_rbPeer.e[i].from = Net::PacketFrom();
             g_rbPeer.e[i].d = d;
-            LOG("Roadblock: the other player's game built roadblock #%u at %.1f %.1f %.1f", d.id, d.centre[0], d.centre[1], d.centre[2]);
+            LOG("Roadblock: %s's game built roadblock #%u at %.1f %.1f %.1f", SenderName().c_str(), d.id, d.centre[0], d.centre[1], d.centre[2]);
         }
         g_rbPeer.e[i].lastMs = GetTickCount() ? GetTickCount() : 1;
         if (ownerDodged) g_rbPeer.e[i].ownerDodged = true;

@@ -61,3 +61,38 @@ TEST(story_other_player_finishing_does_not_auto_skip_ours) {
     CHECK(AllowSkipButton(false, true, movie, movie, 0, 0));
     CHECK(AllowSkipButton(true, false, movie, movie, 0, 0));
 }
+
+TEST(story_skip_vote_with_more_players) {
+    const uint32_t h = 0x5151u;
+    SceneVoter a{ true, h, 0, false }, b{ true, h, 0, false }, gone{ true, 0, 0, false }, bad{ false, h, h, false };
+    SceneVoter v1[] = { a };
+    CHECK(AnyInScene(h, v1, 1));
+    CHECK(!AllVoted(h, v1, 1));
+    v1[0].vote = h;
+    CHECK(AllVoted(h, v1, 1));
+    // three players: one vote is not enough while another is still watching
+    SceneVoter v2[] = { { true, h, h, false }, b };
+    CHECK(!AllVoted(h, v2, 2));
+    CHECK(AnyVoted(h, v2, 2));
+    v2[1].vote = h;
+    CHECK(AllVoted(h, v2, 2));
+    // one not in the scene has no say; one loading into it does
+    SceneVoter v3[] = { { true, h, h, false }, gone };
+    CHECK(AllVoted(h, v3, 2));
+    SceneVoter v4[] = { { true, h, h, false }, { true, 0, 0, true } };
+    CHECK(!AllVoted(h, v4, 2));
+    // a player who skipped already still shows the vote
+    SceneVoter v5[] = { { true, 0, h, false } };
+    CHECK(AllVoted(h, v5, 1));
+    CHECK(!AllVoted(0, v5, 1));
+    // left: everyone out of the scene
+    SceneVoter v6[] = { gone, { true, 0x99u, 0, false } };
+    CHECK(AllLeft(h, v6, 2, false));
+    SceneVoter v7[] = { gone, b };
+    CHECK(!AllLeft(h, v7, 2, false));
+    SceneVoter v8[] = { gone, bad };
+    CHECK(!AllLeft(h, v8, 2, false));
+    CHECK(AllLeft(h, v8, 2, true));
+    CHECK(!AllLeft(h, v8, 0, true));
+    CHECK(!AnyVoted(h, &bad, 1));
+}

@@ -75,7 +75,8 @@ void Game::InstallFollow() {
         memcpy(g_follow.pos, pos, 12); memcpy(g_follow.fwd, fwd, 12); memcpy(g_follow.right, right, 12); memcpy(g_follow.quat, quat, 16);
         g_follow.loadAt = GetTickCount(); g_follow.moveAt = g_follow.loadAt + 4000; g_follow.pending = true;
         StreamHoldAt(pos, 20000);                                            // load the world there first
-        LOG("Follow: the other player went to a Blacklist pursuit - loading the world there, moving in 4 s");
-        { std::string m = (Net::Stats().peerName.empty() ? std::string("The other player") : Net::Stats().peerName) + " started a Blacklist pursuit"; Game::QueueNotice(m, false, Game::IconCops); }
+        LOG("Follow: %s went to a Blacklist pursuit - loading the world there, moving in 4 s", SenderName().c_str());
+        const char* who = Net::SlotName(Net::PacketFrom());
+        Game::QueueNotice((who[0] ? std::string(who) : std::string("The other player")) + " started a Blacklist pursuit", false, Game::IconCops);
     };
 }

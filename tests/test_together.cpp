@@ -388,3 +388,12 @@ TEST(caret_empty_text_and_other_strings_untouched) {
     std::wstring on = NativeUtil::SteadyCaretText(L"|", f), off = NativeUtil::SteadyCaretText(L" ", f);
     CHECK(f(on) == f(off));                        // nothing typed yet
 }
+
+TEST(together_connected_text) {
+    CHECK_STR(ConnectedText({ { "Ann", 40 } }).c_str(), "Connected to Ann (40 ms)");
+    CHECK_STR(ConnectedText({ { "", -1 } }).c_str(), "Connected to the other player");
+    CHECK_STR(ConnectedText({ { "Ann", 40 }, { "Bob", -1 }, { "Cy", 55 } }).c_str(), "Connected to Ann (40 ms), Bob and Cy (55 ms)");
+    std::vector<ConnPeer> many;
+    for (int i = 0; i < 7; ++i) many.push_back({ "Player" + std::to_string(i), 100 + i });
+    CHECK_STR(ConnectedText(many).c_str(), "Connected to Player0 (100 ms) + 6 more");
+}

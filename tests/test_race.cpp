@@ -636,3 +636,95 @@ TEST(race_out_is_never_reported_as_a_win) {
     CHECK_EQ((int)FinishRankAfterOut(3, true), 3);
     CHECK_EQ((int)FinishRankAfterOut(0, true), 0);
 }
+
+TEST(race_hold_waits_for_each_player) {
+    const uint32_t ev = 0x1234u;
+    HoldClock c{};
+    // on the grid: ready
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, ev, 6, 2, true }, 1000, 0, c), (int)kHoldReady);
+    // gone
+    CHECK_EQ((int)HoldPeerVerdict(ev, { false, ev, 6, 1, true }, 1000, 0, c), (int)kHoldGone);
+    // loading into it: wait, and the clock keeps up
+    c = HoldClock{};
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, ev, 6, 1, true }, 1000, 1000, c), (int)kHoldWait);
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, ev, 6, 1, true }, 60000, 1000, c), (int)kHoldWait);
+    CHECK_EQ((unsigned)c.loadingAt, 60000u);
+    // still loading after 2 minutes: timed out
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, ev, 6, 1, true }, 1000 + kStartHoldLoadingMaxMs, 1000, c), (int)kHoldTimedOut);
+    // in the menus, not loading, for 20 s: timed out
+    c = HoldClock{};
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0, 3, 0, false }, 5000, 1000, c), (int)kHoldWait);
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0, 3, 0, false }, 1000 + kStartHoldMs, 1000, c), (int)kHoldTimedOut);
+    // driving in another event: not joining after 3 s + 1.5 s
+    c = HoldClock{};
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0x99u, 6, 3, true }, 2000, 1000, c), (int)kHoldWait);
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0x99u, 6, 3, true }, 4500, 1000, c), (int)kHoldWait);
+    CHECK_EQ((int)HoldPeerVerdict(ev, { true, 0x99u, 6, 3, true }, 6100, 1000, c), (int)kHoldNotJoining);
+}
+
+TEST(race_loading_screen_held_for_any_player) {
+    LoadHoldInputs a{}, b{};
+    CHECK(!HoldLoadingScreenAny(nullptr, 0));
+    LoadHoldInputs none[] = { a, b };
+    CHECK(!HoldLoadingScreenAny(none, 2));
+    // the second player still loading holds it like with two players
+    b.enabled = true; b.event = 0x10u; b.peerValid = true; b.peerComing = true; b.peerEvent = 0x10u; b.peerFlow = 5; b.peerStage = 1;
+    LoadHoldInputs one[] = { a, b };
+    CHECK_EQ(HoldLoadingScreenAny(one, 2), HoldLoadingScreen(b));
+    CHECK(HoldLoadingScreenAny(one, 2));
+}
+
+TEST(race_group_loss_needs_every_racer_out) {
+    // 2 players: as before
+    LossReport lost{ true, true, true }, racing{ true, true, false }, notLive{ false, true, true }, outsider{ true, false, false };
+    LossReport r1[] = { lost };
+    CHECK(GroupLossOf(r1, 1) == GroupLoss::Lost);
+    LossReport r2[] = { racing };
+    CHECK(GroupLossOf(r2, 1) == GroupLoss::No);
+    LossReport r3[] = { notLive };
+    CHECK(GroupLossOf(r3, 1) == GroupLoss::Unknown);
+    // 3+: one still racing - not lost; all out - lost; an unknown state waits
+    LossReport r4[] = { lost, racing };
+    CHECK(GroupLossOf(r4, 2) == GroupLoss::No);
+    LossReport r5[] = { lost, lost };
+    CHECK(GroupLossOf(r5, 2) == GroupLoss::Lost);
+    LossReport r6[] = { lost, notLive };
+    CHECK(GroupLossOf(r6, 2) == GroupLoss::Unknown);
+    // one who didn't race it with us has no say
+    LossReport r7[] = { lost, outsider };
+    CHECK(GroupLossOf(r7, 2) == GroupLoss::Lost);
+    LossReport r8[] = { outsider };
+    CHECK(GroupLossOf(r8, 1) == GroupLoss::No);
+}
+
+TEST(race_group_loss_with_the_partner_not_in_the_race) {
+    // the partner in the menus (no live report) and not racing it with us: the extras' loss still counts
+    LossReport partner = LossReportOf(false, false, false), extra = LossReportOf(true, true, true);
+    CHECK(partner.live);
+    LossReport r1[] = { partner, extra };
+    CHECK(GroupLossOf(r1, 2) == GroupLoss::Lost);
+    // a partner who raced it with us still waits for a live report
+    LossReport racedNotLive = LossReportOf(true, false, true);
+    LossReport r2[] = { racedNotLive, extra };
+    CHECK(GroupLossOf(r2, 2) == GroupLoss::Unknown);
+    // 2 players: a partner who didn't race it never loses it for us
+    LossReport r3[] = { partner };
+    CHECK(GroupLossOf(r3, 1) == GroupLoss::No);
+}
+
+TEST(race_restart_copies_kept_per_player) {
+    RestartSeen r;
+    // A (slot 1) and B (slot 2) restart at once; their copies come interleaved
+    CHECK(!r.Repeat(1, 0x100)); r.Take(1, 0x100); r.Ran(1, 1000);
+    CHECK(!r.Repeat(2, 0x200)); r.Take(2, 0x200);
+    CHECK(r.JustRan(2, 1100));                     // B's is the same restart: not run again
+    CHECK(r.Repeat(1, 0x100)); CHECK(r.Repeat(2, 0x200));
+    CHECK(r.Repeat(1, 0x100)); CHECK(r.Repeat(2, 0x200));
+    // a later restart of B's runs
+    CHECK(!r.Repeat(2, 0x201)); CHECK(!r.JustRan(2, 1000 + kRestartSameMs));
+    // 2 players: the partner's own next restart is never held back
+    RestartSeen p;
+    p.Take(0, 5); p.Ran(0, 1000);
+    CHECK(!p.Repeat(0, 6)); CHECK(!p.JustRan(0, 1100));
+    CHECK(r.Repeat(-1, 1)); CHECK(r.Repeat(MAX_PLAYERS, 1));
+}

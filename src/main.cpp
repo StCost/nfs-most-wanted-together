@@ -500,42 +500,72 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                 wasConnected = st.connected;
             }
         }
-        {   // connected from the menus while the partner is racing: say so - nothing here joins or presses anything
-            static ExitUtil::BusyNotice busy;
-            const Net::Snapshot& p = Net::Latest();
-            if (g_gameOk && ExitUtil::PeerBusyInMenuTick(busy, st.connected, Game::GameFlowState(), p.valid,
-                    p.valid ? p.s.gameFlowState : 0, p.valid ? p.s.eventHash : 0, p.valid && p.s.inRace && !p.s.finished)) {
-                Toast((st.peerName.empty() ? std::string("The other player") : st.peerName) + " is in an event - you'll go together in the next one");
-                LOG("Co-op: connected in the menus while the other player is in an event (%08X) - waiting", p.s.eventHash);
+        {   // 3+ players: the same for each other player
+            static Notice::JoinNotice xJoin[MAX_PLAYERS];
+            static bool xWas[MAX_PLAYERS] = {};
+            static std::string xLast[MAX_PLAYERS];
+            for (int k = 0; k < MAX_PLAYERS; ++k) {
+                if (k == Net::PrimarySlot() || k == Net::SelfSlot()) continue;
+                bool c = g_netOk && (g_cfg.isHost || st.connected) && Net::ExtraConnected(k);   // (the host keeps the others when the primary drops)
+                std::string name = c ? Net::ExtraName(k) : "";
+                if (!name.empty()) xLast[k] = name;
+                std::string joined = Notice::JoinTick(xJoin[k], c, name, GetTickCount(), Notice::JoinNameWaitMs, "A player");
+                if (!joined.empty()) Toast(joined);
+                if (xWas[k] && !c && (g_cfg.isHost ? g_netOk : st.connected) && !Net::ExtraBecamePrimary(k)) Toast((xLast[k].empty() ? std::string("A player") : xLast[k]) + " left", true);   // (all at once when we go: that has its own notice)
+                if (!c) xLast[k].clear();
+                xWas[k] = c;
             }
         }
-        // --- the other player is in an event while we roam (or back): say so ---
-        // Debounced: the new state must hold for 3 s while we have been roaming for 3 s, so the
-        // start and end of a shared event (both switch within moments) say nothing.
-        {
-            static int shown = -1, pending = -1;
-            static uint32_t pendingAt = 0, meRacingAt = 0;
-            const Net::Snapshot& pr = Net::Latest();
-            uint32_t nowT = GetTickCount();
-            bool meRacing = (haveLocal && local.inRace) || Game::CurrentEventHash() != 0;   // also while loading into an event
-            if (meRacing || !haveLocal) meRacingAt = nowT;
-            if (!st.connected) { shown = pending = -1; }
-            else if (pr.valid && pr.s.hasCar && pr.s.gameFlowState == 6) {     // only clear samples count
-                int v = (pr.s.inRace && !pr.s.finished) ? 1 : 0;   // finished = on the results screen, not racing
-                if (shown < 0) shown = v;
-                if (v != pending) { pending = v; pendingAt = nowT; }
-                if (pending != shown && nowT - pendingAt > 3000 && nowT - meRacingAt > 3000) {
-                    shown = pending;
-                    std::string who = st.peerName.empty() ? std::string("The other player") : st.peerName;
-                    Toast(shown ? who + " is in a race - you'll go together in the next event" : who + " is back in free roam", false,
-                          shown ? Game::IconTimer : Game::IconNone);
+        {   // connected from the menus while another player is racing: say so - nothing here joins or presses anything
+            static ExitUtil::BusyNotice busy[MAX_PLAYERS];
+            for (int k = 0; k < MAX_PLAYERS; ++k) {
+                bool primary = k == Net::PrimarySlot();
+                if (k == Net::SelfSlot() && !primary) continue;
+                bool c = primary ? st.connected : Net::ExtraConnected(k);
+                const Net::Snapshot& p = primary ? Net::Latest() : Net::ExtraLatest(k);
+                if (g_gameOk && ExitUtil::PeerBusyInMenuTick(busy[k], c, Game::GameFlowState(), p.valid,
+                        p.valid ? p.s.gameFlowState : 0, p.valid ? p.s.eventHash : 0, p.valid && p.s.inRace && !p.s.finished)) {
+                    std::string name = primary ? st.peerName : Net::ExtraName(k);
+                    Toast((name.empty() ? std::string("The other player") : name) + " is in an event - you'll go together in the next one");
+                    LOG("Co-op: connected in the menus while %s is in an event (%08X) - waiting", primary ? "the other player" : Net::ExtraName(k), p.s.eventHash);
                 }
             }
         }
-        if (g_gameOk && Game::TakeRestartIgnoredNotice()) Toast((st.peerName.empty() ? std::string("Your partner") : st.peerName) + " restarted the race - press Restart to race again");
+        // --- another player is in an event while we roam (or back): say so ---
+        // Debounced: the new state must hold for 3 s while we have been roaming for 3 s, so the
+        // start and end of a shared event (both switch within moments) say nothing.
+        {
+            static int shown[MAX_PLAYERS], pending[MAX_PLAYERS];
+            static bool init = false;
+            if (!init) { init = true; for (int k = 0; k < MAX_PLAYERS; ++k) shown[k] = pending[k] = -1; }
+            static uint32_t pendingAt[MAX_PLAYERS] = {}, meRacingAt = 0;
+            uint32_t nowT = GetTickCount();
+            bool meRacing = (haveLocal && local.inRace) || Game::CurrentEventHash() != 0;   // also while loading into an event
+            if (meRacing || !haveLocal) meRacingAt = nowT;
+            for (int k = 0; k < MAX_PLAYERS; ++k) {
+                bool primary = k == Net::PrimarySlot();
+                if (k == Net::SelfSlot() && !primary) continue;
+                const Net::Snapshot& pr = primary ? Net::Latest() : Net::ExtraLatest(k);
+                if (primary ? !st.connected : !Net::ExtraConnected(k)) { shown[k] = pending[k] = -1; }
+                else if (pr.valid && pr.s.hasCar && pr.s.gameFlowState == 6) {     // only clear samples count
+                    int v = (pr.s.inRace && !pr.s.finished) ? 1 : 0;   // finished = on the results screen, not racing
+                    if (shown[k] < 0) shown[k] = v;
+                    if (v != pending[k]) { pending[k] = v; pendingAt[k] = nowT; }
+                    if (pending[k] != shown[k] && nowT - pendingAt[k] > 3000 && nowT - meRacingAt > 3000) {
+                        shown[k] = pending[k];
+                        std::string name = primary ? st.peerName : Net::ExtraName(k);
+                        std::string who = name.empty() ? std::string("The other player") : name;
+                        Toast(shown[k] ? who + " is in a race - you'll go together in the next event" : who + " is back in free roam", false,
+                              shown[k] ? Game::IconTimer : Game::IconNone);
+                    }
+                }
+            }
+        }
+        std::string who;
+        if (g_gameOk && Game::TakeRestartIgnoredNotice(&who)) Toast((!who.empty() ? who : st.peerName.empty() ? std::string("Your partner") : st.peerName) + " restarted the race - press Restart to race again");
         if (g_gameOk) {
-            std::string ms = Game::TakeMilestoneNotice();
-            if (!ms.empty()) Toast((st.peerName.empty() ? std::string("Your partner") : st.peerName) + " " + ms, false,
+            std::string ms = Game::TakeMilestoneNotice(&who);
+            if (!ms.empty()) Toast((!who.empty() ? who : st.peerName.empty() ? std::string("Your partner") : st.peerName) + " " + ms, false,
                                    ms.find("speed trap") != std::string::npos ? Game::IconSpeedTrap : Game::IconNone);
         }
         {   // connection problems the player should know about (shown once per message)

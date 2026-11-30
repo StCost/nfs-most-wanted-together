@@ -12,7 +12,8 @@ namespace Roadblock {
     // most 3 of them; 4 leaves room.
     enum PieceKind : uint8_t { PIECE_NONE = 0, PIECE_SAWHORSE = 1, PIECE_SPIKES = 2 };
     constexpr int MAX_PIECES = 4;
-    constexpr int MAX_PEER = 4;              // the other player's roadblocks we keep at once
+    constexpr int MAX_PER_SENDER = 4;        // one other player's roadblocks we keep at once
+    constexpr int MAX_PEER = MAX_PER_SENDER * 7;   // everyone else's
     constexpr int MAX_OURS = 4;              // our own roadblocks we announce at once
     constexpr int SETUPS_NORMAL = 15, SETUPS_SPIKES = 9;   // usable entries of the two setup lists
     constexpr float kPlaceRange = 500.f;     // their pieces are built here once we are this close
@@ -92,6 +93,7 @@ namespace Roadblock {
         float    lastAlong = 0.f;
         bool     dodged = false;   // we drove through it: counted once
         bool     ownerDodged = false; // the owner's player drove through it first: their game counted it (shared)
+        int      from = 0;         // the owner's net slot
     };
 
     // ---- driving through one of theirs counts as a roadblock dodged here too --------------------
@@ -124,17 +126,22 @@ namespace Roadblock {
             for (int i = 0; i < MAX_PEER; ++i) if (e[i].used && e[i].d.id == id) return i;
             return -1;
         }
-        // A slot for a new one: a free one, else the one heard of longest ago (*evicted = true: the game
-        // layer removes what it built for that one first).
-        int Alloc(bool* evicted) const {
+        // A slot for a new one of player `from`: a free one, else the one heard of longest ago - of that same
+        // player once they have MAX_PER_SENDER (*evicted = true: the game layer removes what it built for
+        // that one first).
+        int Alloc(int from, bool* evicted) const {
             if (evicted) *evicted = false;
-            int oldest = 0;
+            int mine = 0, oldestMine = -1, oldest = -1, freeAt = -1;
             for (int i = 0; i < MAX_PEER; ++i) {
-                if (!e[i].used) return i;
-                if ((int32_t)(e[i].lastMs - e[oldest].lastMs) < 0) oldest = i;
+                if (!e[i].used) { if (freeAt < 0) freeAt = i; continue; }
+                if (oldest < 0 || (int32_t)(e[i].lastMs - e[oldest].lastMs) < 0) oldest = i;
+                if (e[i].from != from) continue;
+                ++mine;
+                if (oldestMine < 0 || (int32_t)(e[i].lastMs - e[oldestMine].lastMs) < 0) oldestMine = i;
             }
+            if (mine < MAX_PER_SENDER && freeAt >= 0) return freeAt;
             if (evicted) *evicted = true;
-            return oldest;
+            return mine >= MAX_PER_SENDER ? oldestMine : oldest;
         }
         int Live() const { int n = 0; for (const auto& x : e) n += x.used ? 1 : 0; return n; }
     };

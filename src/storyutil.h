@@ -62,4 +62,33 @@ namespace StorySync {
         if (peerVote == localMovie || forceSkip == localMovie) return true;
         return false;
     }
+
+    // Skip votes with more players (src/nis.inl, story.inl): each other player's scene and vote.
+    // loading = on the way into a scene (counts as in it).
+    struct SceneVoter { bool valid; uint32_t scene, vote; bool loading; };
+    inline bool InScene(uint32_t h, const SceneVoter& v) { return v.valid && h && (v.scene == h || v.loading); }
+    inline bool AnyInScene(uint32_t h, const SceneVoter* v, int n) {
+        for (int i = 0; i < n; ++i) if (InScene(h, v[i])) return true;
+        return false;
+    }
+    inline bool AnyVoted(uint32_t h, const SceneVoter* v, int n) {
+        for (int i = 0; i < n; ++i) if (v[i].valid && h && v[i].vote == h) return true;
+        return false;
+    }
+    // skip: everyone still in the scene voted, and someone voted (one who skipped already keeps
+    // advertising the vote for a moment); one not in the scene has no say
+    inline bool AllVoted(uint32_t h, const SceneVoter* v, int n) {
+        if (!h) return false;
+        for (int i = 0; i < n; ++i) if (InScene(h, v[i]) && v[i].vote != h) return false;
+        return AnyVoted(h, v, n);
+    }
+    // everyone left the scene (skipped it); an unknown state is not "left" unless invalidGone
+    inline bool AllLeft(uint32_t h, const SceneVoter* v, int n, bool invalidGone) {
+        if (n <= 0) return false;
+        for (int i = 0; i < n; ++i) {
+            if (!v[i].valid) { if (!invalidGone) return false; continue; }
+            if (InScene(h, v[i])) return false;
+        }
+        return true;
+    }
 }

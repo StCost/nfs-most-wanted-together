@@ -19,11 +19,12 @@ namespace Overlay {
     void Screenshot(const std::string& path, bool withOverlay = false);   // save the next frame as a BMP (test tool)   // draw even when hidden (notifications)
     bool IsVisible();
 
-    // The partner marker (marker.inl sets it every frame): a tinted chevron over the partner's car, or at the
-    // screen edge pointing at them (place: NetUtil::ProjectMarker). tex = the game's texture (IDirect3DTexture9*),
-    // or null for a drawn one.
+    // The player markers (marker.inl sets them every frame): a tinted chevron over each other player's car, or at
+    // the screen edge pointing at them (place: NetUtil::ProjectMarker). tex = the game's texture (IDirect3DTexture9*),
+    // or null for a drawn one. Marker i is player slot i's.
     struct Marker { bool show = false; NetUtil::MarkerPlace place{}; float scale = 1; uint32_t color = 0; void* tex = nullptr; };
-    void SetMarker(const Marker& m);
+    constexpr int MAX_MARKERS = MAX_PLAYERS;
+    void SetMarker(const Marker& m, int i = 0);
 
     IDirect3DDevice9* Device();
     HWND GameWindow();

@@ -82,13 +82,28 @@ namespace {
         if (sp > 3.f) { memcpy(dirs + 3 * nDirs, vel, 12); ++nDirs; }   // where it is going (reversing, sliding)
         return true;
     }
+    // another player's car (3+ players): their latest state, going where it moves
+    bool ExtraForSpawnCheck(int k, float pos[3], float dirs[6], int& nDirs) {
+        nDirs = 0;
+        if (!g_cfg.trafficNoSpawnNearPlayers || !g_coopLinked || k == Net::PrimarySlot() || k == Net::SelfSlot()) return false;
+        const Net::Snapshot& p = Net::ExtraLatest(k);
+        if (!p.valid || !p.s.hasCar || p.s.gameFlowState != 6 || !NetUtil::FiniteWithin(p.s.pos, 3, NetUtil::MAX_POS)) return false;
+        memcpy(pos, p.s.pos, 12);
+        const float* vel = p.s.linVel;
+        float sp = NetUtil::FiniteWithin(vel, 3, NetUtil::MAX_VEL) ? sqrtf(vel[0] * vel[0] + vel[2] * vel[2]) : 0.f;
+        if (sp > 3.f) { memcpy(dirs, vel, 12); nDirs = 1; }
+        return true;
+    }
     // true = this new-car spot is right in front of the other player (refuse it)
     bool SpotNearPeer(const float* spot, bool cop) {
         __try {
             float pos[3], dirs[6]; int nd = 0;
             float s[3];
             if (!spot || !Mem::SafeRead(spot, s, 12) || !NetUtil::FiniteWithin(s, 3, NetUtil::MAX_POS)) return false;
-            if (!PeerForSpawnCheck(pos, dirs, nd) || !NetUtil::SpawnSpotBlocked(s, pos, dirs, nd)) return false;
+            bool blocked = PeerForSpawnCheck(pos, dirs, nd) && NetUtil::SpawnSpotBlocked(s, pos, dirs, nd);
+            for (int k = 0; k < MAX_PLAYERS && !blocked; ++k)
+                blocked = ExtraForSpawnCheck(k, pos, dirs, nd) && NetUtil::SpawnSpotBlocked(s, pos, dirs, nd);
+            if (!blocked) return false;
             ++(cop ? g_noSpawnCops : g_noSpawnTraffic);
             if (g_noSpawnLogs < 6) {
                 ++g_noSpawnLogs;
@@ -162,6 +177,7 @@ namespace {
         bool     wreckSent = false;   // "wrecked here" sent to the owner
         bool     wasWreck = false;    // the owner said it is a wreck: never wrecked (and paid) again by our hit
         float    wreckPos[3] = {};    //  until it shows up elsewhere (their game re-used the car)
+        uint8_t  owner = 0;           // net slot of the player whose car it is (host: 1; client: 0, or its bubble's owner)
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
     bool   g_trafficNear = false;
@@ -247,6 +263,7 @@ namespace {
                 if (!m) continue;
             }
             m->lastSeen = now;   // the owner still has it (its clock stands still while its game is paused)
+            m->owner = (uint8_t)Net::TrafficFrom();
             if (m->n && sendMs <= m->s[m->n - 1].sendMs) continue; // out of order / duplicate
             if (m->n == 4) { memmove(&m->s[0], &m->s[1], 3 * sizeof(MirrorSample)); m->n = 3; }
             m->s[m->n].sendMs = sendMs;
@@ -366,7 +383,7 @@ namespace {
     uint32_t ModelKeyOf(void* iv);
     void GroundMirror(Mirror& m, void* rb, float* pos, const float* vel, const float* ownPosBefore) {
         const TrafficEntry& e = m.s[m.n - 1].e;
-        const Net::Snapshot& owner = Net::Latest();
+        const Net::Snapshot& owner = g_cfg.isHost || m.owner == Net::PrimarySlot() ? Net::Latest() : Net::ExtraLatest(m.owner);   // its owner's player
         float dOwner = 0.f;
         if (owner.valid && owner.s.hasCar) dOwner = Dist(pos, owner.s.pos);
         bool floating = Ground::LikelyFloating((e.flags & 8) != 0, dOwner, vel[1]);
@@ -424,7 +441,7 @@ namespace {
         if (!last && now - m.localSentAt < 30) return;
         m.localSentAt = now;
         Net::SendCarHold(m.id, last, RB_GetVec(rb, RB_GetPosition), RB_GetVec(rb, RB_GetOrientation),
-                         RB_GetVec(rb, RB_GetLinearVelocity), RB_GetVec(rb, RB_GetAngularVelocity));
+                         RB_GetVec(rb, RB_GetLinearVelocity), RB_GetVec(rb, RB_GetAngularVelocity), m.owner);
     }
 
     void DriveMirror(Mirror& m, double renderSendMs) {
@@ -826,7 +843,7 @@ namespace {
 static void OnCarHitImpl(uint16_t id, const float* dv);
 static void OnCarWreckImpl(uint16_t id);
 static void OnCarHoldImpl(const CarHoldPacket& p);
-static void SharedPursuitCopHit(uint16_t mirrorId, void* mirrorIv);   // pursuit.inl
+static void SharedPursuitCopHit(uint16_t mirrorId, void* mirrorIv, int owner);   // pursuit.inl
 static bool CopRammed(void* iv);                       // pursuit.inl: IPursuitAI DamagedByPerp
 static void MarkCopRammed(void* iv, bool on);
 static void PeerCopRamTick();
@@ -2020,11 +2037,11 @@ static void MirrorHitTick() {
         float mag = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
         t0 = 0; lastSent = now;
         if (mag > 4.f) {
-            Net::SendCarHit(target, dv);
-            LOG("Collision: hit the other player's car %u, lost %.0f km/h - sent to them", (unsigned)target, mag * 3.6f);
             Mirror* m = FindMirror(target);
+            Net::SendCarHit(target, dv, m ? m->owner : 0);
+            LOG("Collision: hit the other player's car %u, lost %.0f km/h - sent to them", (unsigned)target, mag * 3.6f);
             if (m) m->hitByUsAt = now ? now : 1;
-            if (m && m->n && (m->s[m->n - 1].e.flags & 1) && !(m->s[m->n - 1].e.flags & TE_WRECKED) && !m->wasWreck) SharedPursuitCopHit(target, m->iv);   // one of their cops
+            if (m && m->n && (m->s[m->n - 1].e.flags & 1) && !(m->s[m->n - 1].e.flags & TE_WRECKED) && !m->wasWreck) SharedPursuitCopHit(target, m->iv, m->owner);   // one of their cops
         }
     }
     memcpy(prevV, lv, 12); prevT = now;
@@ -2048,7 +2065,15 @@ static void StartCarPush(void* iv, uint16_t id, const float* push) {
 // owner side: the other game's physics moves our car after its hit (PKT_CARHOLD): put our real car where
 // it is there; on its last word our AI drives on from that spot (no glide back on their screen).
 // A slot stays tied to its car for 1 s after the hold ends (at), so a late or repeated message is ignored.
-struct CarHold { void* iv; uint16_t id; CarHoldPacket p; DWORD at, t0; uint32_t seq; float off[3]; bool fresh, used, refused; };
+// for the logs: a player by net slot ("the other player" in a game of two), and who sent the packet being handled
+static std::string PlayerLogName(int k) {
+    if (Net::PlayerCount() < 3) return "the other player";
+    const char* n = Net::SlotName(k);
+    if (n[0]) return n;
+    return k == 0 ? std::string("the host") : "player " + std::to_string(k);
+}
+static std::string SenderName() { return PlayerLogName(Net::PacketFrom()); }
+struct CarHold { void* iv; uint16_t id; CarHoldPacket p; DWORD at, t0; uint32_t seq; float off[3]; bool fresh, used, refused; int from; };
 CarHold g_carHolds[8] = {};
 static bool CarHeld(void* iv) {
     for (auto& h : g_carHolds) if (h.used && !h.refused && h.iv == iv) return true;
@@ -2068,7 +2093,9 @@ static void OnCarHoldImpl(const CarHoldPacket& in) {
         DWORD now = GetTickCount();
         CarHold* slot = nullptr;
         for (auto& c : g_carHolds) if (c.iv == h.iv && (c.used || now - c.at < 1000)) { slot = &c; break; }
-        if (slot && !HitUtil::NewerSeq(p.h.seq, slot->seq)) return;   // late, or a repeat
+        int from = Net::PacketFrom();
+        if (slot && slot->used && slot->from != from) return;          // another player holds it already
+        if (slot && slot->from == from && !HitUtil::NewerSeq(p.h.seq, slot->seq)) return;   // late, or a repeat
         if (slot && slot->used && slot->refused) {                     // our own player touches it: ours
             slot->seq = p.h.seq; slot->at = now;
             if (p.last) EndHold(*slot, now);
@@ -2080,9 +2107,9 @@ static void OnCarHoldImpl(const CarHoldPacket& in) {
             if (!slot) for (auto& c : g_carHolds) if (!c.used) { slot = &c; break; }
             if (!slot) return;
             for (int i = 0; i < 3; ++i) slot->off[i] = cp[i] - p.pos[i];
-            slot->iv = h.iv; slot->id = p.id; slot->t0 = now; slot->refused = false;
-            LOG("Collision: the other player hit our car %u (%s) - it follows their physics for a moment (%.1f m apart)",
-                (unsigned)p.id, VehName(h.iv), Dist(cp, p.pos));
+            slot->iv = h.iv; slot->id = p.id; slot->t0 = now; slot->refused = false; slot->from = from;
+            LOG("Collision: %s hit our car %u (%s) - it follows their physics for a moment (%.1f m apart)",
+                SenderName().c_str(), (unsigned)p.id, VehName(h.iv), Dist(cp, p.pos));
         }
         for (auto& c : g_carPushes) if (c.used && c.iv == h.iv) c.used = false;   // their physics already has the push
         slot->p = p; slot->seq = p.h.seq; slot->at = now; slot->fresh = true; slot->used = true;
@@ -2148,7 +2175,7 @@ static void CheckPeerCopWrecks(DWORD now) {
         if (now - m.hitByUsAt > kWreckAfterHitMs) { m.hitByUsAt = 0; continue; }
         if (!IsVehicle(m.iv) || !VCall<bool(__thiscall*)(void*)>(m.iv, 31)(m.iv)) continue;   // IVehicle IsDestroyed
         m.wreckSent = true;
-        Net::SendCarWreck(m.id);
+        Net::SendCarWreck(m.id, m.owner);
         LOG("Cops: our hit wrecked the other player's cop %u here - sent to them (their game wrecks it: takedown, off the map)", (unsigned)m.id);
     }
 }
@@ -2158,13 +2185,13 @@ static void OnCarWreckImpl(uint16_t id) {
     for (auto& h : g_hostIds) {
         if (!h.iv || NetUtil::TrafficWireId(h.id, g_cfg.isHost) != id) continue;
         if (!ListContains(-1, h.iv) || !IsVehicle(h.iv)) return;
-        if (!Find(h.iv, 0x4038E0)) { LOG("Cops: the other player wrecked our car %u - not a cop here, left alone", (unsigned)id); return; }
+        if (!Find(h.iv, 0x4038E0)) { LOG("Cops: %s wrecked our car %u - not a cop here, left alone", SenderName().c_str(), (unsigned)id); return; }
         if (VCall<bool(__thiscall*)(void*)>(h.iv, 31)(h.iv)) return;   // already a wreck
         void* dmg = Find(h.iv, 0x405000);
         if (!dmg) return;
         if (!CopRammed(h.iv)) MarkCopRammed(h.iv, true);   // counted once, as their ram
         VCall<void(__thiscall*)(void*)>(dmg, 7)(dmg);
-        LOG("Cops: the other player wrecked our cop %u (%s) on their screen - wrecked here too (%s)", (unsigned)id, VehName(h.iv),
+        LOG("Cops: %s wrecked our cop %u (%s) on their screen - wrecked here too (%s)", SenderName().c_str(), (unsigned)id, VehName(h.iv),
             VCall<bool(__thiscall*)(void*)>(h.iv, 31)(h.iv) ? "ok" : "still not destroyed");
         return;
     }
@@ -2186,8 +2213,8 @@ static void OnCarHitImpl(uint16_t id, const float* dv) {
         StartCarPush(h.iv, id, push);
         // our cop rammed by them: their game counts it as a damaged cop (SharedPursuitCopHit) - ours must not
         // count the same cop again when we hit it later (the game counts each cop once, DamagedByPerp)
-        if (mag > 4.f && Find(h.iv, 0x4038E0) && !CopRammed(h.iv)) { MarkCopRammed(h.iv, true); LOG("Cops: our cop %u was rammed by the other player - counted in their pursuit", (unsigned)id); }
-        LOG("Collision: the other player hit our car %u (%s), pushed by %.0f km/h", (unsigned)id, VehName(h.iv), mag * k * 3.6f);
+        if (mag > 4.f && Find(h.iv, 0x4038E0) && !CopRammed(h.iv)) { MarkCopRammed(h.iv, true); LOG("Cops: our cop %u was rammed by %s - counted in their pursuit", (unsigned)id, SenderName().c_str()); }
+        LOG("Collision: %s hit our car %u (%s), pushed by %.0f km/h", SenderName().c_str(), (unsigned)id, VehName(h.iv), mag * k * 3.6f);
         return;
     }
 }

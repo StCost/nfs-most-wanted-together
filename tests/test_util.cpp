@@ -5,6 +5,58 @@
 
 using namespace NetUtil;
 
+TEST(util_slot_memory_gives_old_slot_back) {
+    SlotMemory m;
+    bool used[MAX_PLAYERS] = { true, true, false, false, false, false, false, false };
+    CHECK_EQ(m.Pick("B", used, 2, 0), 2);           // nothing kept: the first free slot
+    m.Remember(2, "B", 1000);
+    CHECK_EQ(m.Pick("D", used, 2, 2000), 3);        // a new player skips B's slot
+    CHECK_EQ(m.Pick("B", used, 2, 2000), 2);        // B comes back to it
+    used[3] = true;
+    m.Remember(4, "E", 1000);
+    CHECK_EQ(m.Pick("E", used, 2, 5000), 4);
+    CHECK_EQ(m.Pick("F", used, 2, 5000), 5);
+    CHECK_EQ(m.Pick("B", used, 2, 1000 + SlotMemory::KEEP_MS), 2);   // expired: free for anyone
+    CHECK_EQ(m.Pick("F", used, 2, 1000 + SlotMemory::KEEP_MS), 2);
+    for (int k = 5; k < MAX_PLAYERS; ++k) used[k] = true;
+    CHECK_EQ(m.Pick("F", used, 2, 5000), 2);        // only kept slots left: room beats the reservation
+    used[2] = used[4] = true;
+    CHECK_EQ(m.Pick("B", used, 2, 5000), -1);       // full
+    m.Forget(2);
+    CHECK(!m.Kept(2, 2000));
+    m.Remember(6, "", 1000);                         // no name: nothing to match
+    CHECK(!m.Kept(6, 2000));
+}
+
+TEST(util_slot_memory_kept_for_its_own_name_only) {
+    SlotMemory m;
+    m.Remember(3, "Bob", 1000);
+    CHECK(m.KeptFor(3, "Bob", 2000));
+    CHECK(!m.KeptFor(3, "Dan", 2000));              // a stranger in a kept slot did not come back
+    CHECK(!m.KeptFor(3, "", 2000));
+    CHECK(!m.KeptFor(4, "Bob", 2000));
+    CHECK(!m.KeptFor(3, "Bob", 1000 + SlotMemory::KEEP_MS));
+}
+
+TEST(util_event_players_decided_once) {
+    EventPlayers e;
+    CHECK_EQ(e.Get(7, 0), -1);
+    e.Set(7, 3, 1000);
+    CHECK_EQ(e.Get(7, 2000), 3);
+    CHECK_EQ(e.Get(8, 2000), -1);                   // another event: not decided
+    e.Take(7, 2, 2000, false);                      // host: a client's copy doesn't change ours
+    CHECK_EQ(e.Get(7, 2000), 3);
+    e.Take(7, 2, 2000, true);                       // client: the host's wins
+    CHECK_EQ(e.Get(7, 2000), 2);
+    e.Take(9, 4, 2000, false);                      // host: a client's event it has no count for
+    CHECK_EQ(e.Get(9, 2000), 4);
+    CHECK_EQ(e.Get(9, 2000 + EventPlayers::KEEP_MS), -1);
+    CHECK_EQ(EventPlayersFromWire(EventPlayersToWire(5)), 5);
+    CHECK_EQ(EventPlayersFromWire(EventPlayersToWire(0)), 0);
+    CHECK_EQ(EventPlayersFromWire(0), -1);          // an older build
+    CHECK_EQ(EventPlayersToWire(-1), 0);
+}
+
 TEST(util_hud_name_truncates_to_15) {
     char buf[32];
     memset(buf, 'x', sizeof(buf));

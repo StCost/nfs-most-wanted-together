@@ -1091,7 +1091,7 @@ namespace {
         std::vector<std::string> raw;
         bool connected = false;
         for (int s = 0; s < MAX_PLAYERS; ++s) {
-            if (s == Net::SelfSlot()) continue;
+            if (s == Net::SelfSlot() && s != Net::PrimarySlot()) continue;
             if (s == Net::PrimarySlot()) {
                 if (Together::Connected()) { raw.push_back(Net::Stats().peerName); connected = true; }
             } else if (Net::ExtraConnected(s)) { raw.push_back(Net::ExtraName(s)); connected = true; }

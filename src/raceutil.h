@@ -3,6 +3,7 @@
 // (tests\test_race.cpp). coopwin.inl and traffic.inl read the game, ask these, and do what they say.
 #include <cstdint>
 #include <cmath>
+#include "net.h"
 
 namespace CoopRace {
     constexpr int kTypeSprint = 0, kTypeCircuit = 1, kTypeDrag = 2, kTypeKnockout = 3,
@@ -269,6 +270,34 @@ namespace CoopRace {
     inline bool PeerLossReportLive(bool valid, unsigned ageMs, int peerFlow, uint8_t peerStage) {
         return valid && ageMs < kPeerReportLiveMs && peerFlow == 6 && peerStage != 1 && peerStage != 4;
     }
+    // 3+ players: the race is lost once every other player who raced it with us (member) is out without a win.
+    // Any listed report not live yet leaves it unknown.
+    struct LossReport { bool live, member, lost; };
+    // one who didn't race it with us doesn't count: their report never waits
+    inline LossReport LossReportOf(bool member, bool reportLive, bool lost) { return { !member || reportLive, member, lost }; }
+    enum class GroupLoss { Unknown, No, Lost };
+    inline GroupLoss GroupLossOf(const LossReport* r, int n) {
+        bool any = false;
+        for (int i = 0; i < n; ++i) if (!r[i].live) return GroupLoss::Unknown;
+        for (int i = 0; i < n; ++i) {
+            if (!r[i].member) continue;
+            if (!r[i].lost) return GroupLoss::No;
+            any = true;
+        }
+        return any ? GroupLoss::Lost : GroupLoss::No;
+    }
+    // Restart messages: each player sends 3 copies of one restart (its seq), kept apart per sender, so the
+    // copies of two players restarting at once don't restart us once per copy. Another player's restart
+    // within kRestartSameMs of one we followed is the same restart.
+    constexpr uint32_t kRestartSameMs = 2500;
+    struct RestartSeen {
+        uint32_t seqOf[MAX_PLAYERS] = {};
+        uint32_t ranAt = 0; int ranFrom = -1;
+        bool Repeat(int from, uint32_t seq) const { return from < 0 || from >= MAX_PLAYERS || seqOf[from] == seq; }
+        void Take(int from, uint32_t seq) { seqOf[from] = seq; }
+        bool JustRan(int from, uint32_t now) const { return ranFrom >= 0 && ranFrom != from && now - ranAt < kRestartSameMs; }
+        void Ran(int from, uint32_t now) { ranFrom = from; ranAt = now; }
+    };
     // we lose with them: still racing here (not out, not finished), the race running, not a scripted loss,
     // no restart on its way, no cutscene, once per run
     inline bool ShouldLoseWithPeer(bool sharedWins, int peerLostForMs, bool peerWon, bool racing, bool localOut,
@@ -340,6 +369,27 @@ namespace CoopRace {
     }
     inline bool StartHoldTimedOut(int heldMs, int sincePeerLoadingMs) {
         return heldMs >= kStartHoldLoadingMaxMs || sincePeerLoadingMs >= kStartHoldMs;
+    }
+    // 3+ players: the start hold waits for each other player on the way here, each with its own clock. A player
+    // who is gone, took too long or drives elsewhere for 1.5 s is not waited for any more.
+    struct HoldPeer { bool valid; uint32_t event; int flow; uint8_t stage; bool hasCar; };
+    struct HoldClock { unsigned long loadingAt = 0, elsewhereSince = 0; };
+    enum HoldVerdict { kHoldWait, kHoldReady, kHoldGone, kHoldTimedOut, kHoldNotJoining };
+    inline HoldVerdict HoldPeerVerdict(uint32_t event, const HoldPeer& p, unsigned long now, unsigned long holdSince, HoldClock& c) {
+        if (!p.valid) return kHoldGone;
+        if (p.event == event && OnGridStage(p.stage)) return kHoldReady;
+        if (!c.loadingAt) c.loadingAt = holdSince;
+        if (PeerLoadingToStart(event, p.event, p.flow, p.stage)) c.loadingAt = now;
+        if (StartHoldTimedOut((int)(now - holdSince), (int)(now - c.loadingAt))) return kHoldTimedOut;
+        bool elsewhere = p.event != event && p.flow == 6 && p.hasCar && now - holdSince > 3000;
+        if (!elsewhere) c.elsewhereSince = 0; else if (!c.elsewhereSince) c.elsewhereSince = now;
+        if (elsewhere && now - c.elsewhereSince > 1500) { c.elsewhereSince = 0; return kHoldNotJoining; }
+        return kHoldWait;
+    }
+    // The loading screen waits while any other player in the event is still loading (HoldLoadingScreen each).
+    inline bool HoldLoadingScreenAny(const LoadHoldInputs* in, int n) {
+        for (int i = 0; i < n; ++i) if (HoldLoadingScreen(in[i])) return true;
+        return false;
     }
 
     // An event start with no grid slot for the other player (their racer isn't one of ours, or both games

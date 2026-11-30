@@ -17,6 +17,51 @@ namespace NetUtil {
         dst[i] = 0;
     }
 
+    // ---- reconnects (host) -------------------------------------------------------------------
+    // A player who left keeps their slot (colour, racer slot) for a minute: the same name coming back
+    // gets it again, and new players take other free slots first.
+    struct SlotMemory {
+        static constexpr uint32_t KEEP_MS = 60000;
+        struct Entry { char name[HUD_NAME_SIZE] = {}; uint32_t at = 0; bool kept = false; };
+        Entry e[MAX_PLAYERS];
+        void Remember(int slot, const char* name, uint32_t now) {
+            if (slot < 0 || slot >= MAX_PLAYERS || !name || !name[0]) return;
+            CopyHudName(e[slot].name, name); e[slot].at = now; e[slot].kept = true;
+        }
+        void Forget(int slot) { if (slot >= 0 && slot < MAX_PLAYERS) e[slot] = Entry{}; }
+        bool Kept(int slot, uint32_t now) const {
+            return slot >= 0 && slot < MAX_PLAYERS && e[slot].kept && now - e[slot].at < KEEP_MS;
+        }
+        bool KeptFor(int slot, const char* name, uint32_t now) const {
+            char n[HUD_NAME_SIZE]; CopyHudName(n, name);
+            return n[0] && Kept(slot, now) && !strcmp(e[slot].name, n);
+        }
+        // a free slot in [first, MAX_PLAYERS) for this name: its own if kept, else one nobody keeps,
+        // else any free one (a full game beats a reservation); -1 when none is free
+        int Pick(const char* name, const bool* used, int first, uint32_t now) const {
+            char n[HUD_NAME_SIZE]; CopyHudName(n, name);
+            if (n[0]) for (int k = first; k < MAX_PLAYERS; ++k)
+                if (!used[k] && Kept(k, now) && !strcmp(e[k].name, n)) return k;
+            for (int k = first; k < MAX_PLAYERS; ++k) if (!used[k] && !Kept(k, now)) return k;
+            for (int k = first; k < MAX_PLAYERS; ++k) if (!used[k]) return k;
+            return -1;
+        }
+    };
+
+    // ---- the players an event makes room for -------------------------------------------------------
+    // The game that starts an event counts the other players, and the count travels with the invitation
+    // (the host passes a client's on), so every game leaves out the same AI opponents.
+    struct EventPlayers {
+        static constexpr uint32_t KEEP_MS = 600000;
+        uint32_t hash = 0, at = 0; int n = -1;
+        int Get(uint32_t h, uint32_t now) const { return n >= 0 && h == hash && now - at < KEEP_MS ? n : -1; }
+        void Set(uint32_t h, int count, uint32_t now) { hash = h; n = count < 0 ? -1 : count; at = now; }
+        // a received count: the host's always wins; the host takes a client's only for an event it has none for
+        void Take(uint32_t h, int count, uint32_t now, bool fromHost) { if (fromHost || Get(h, now) < 0) Set(h, count, now); }
+    };
+    inline uint8_t EventPlayersToWire(int n) { return n < 0 ? (uint8_t)0 : (uint8_t)(0x80 | (n > 0x7F ? 0x7F : n)); }
+    inline int EventPlayersFromWire(uint8_t b) { return (b & 0x80) ? (b & 0x7F) : -1; }
+
     // ---- traffic ids ------------------------------------------------------------------------
     // Each side numbers the cars it owns 1..0x7FFF. On the wire the client's ids carry bit 15, so
     // both sides can tell whose car an entry is (and never mirror their own cars back).
@@ -25,6 +70,10 @@ namespace NetUtil {
         return senderIsHost ? localId : (uint16_t)(localId | CLIENT_ID_BIT);
     }
     inline bool TrafficIdIsClients(uint16_t wireId) { return (wireId & CLIENT_ID_BIT) != 0; }
+    // what the host sends on from one client to another (PKT_XFWD): a bubble owner's cars, and hits on them
+    inline bool Forwardable(uint8_t type) {
+        return type == PKT_TRAFFIC || type == PKT_TRAILER || type == PKT_CARHIT || type == PKT_CARHOLD;
+    }
     // the host accepts only the client's cars, the client only the host's
     inline bool TrafficIdAccepted(uint16_t wireId, bool weAreHost) { return weAreHost == TrafficIdIsClients(wireId); }
     // next local id after `id` (wraps to 1, never 0 and never with the client bit)

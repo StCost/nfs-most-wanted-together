@@ -10,6 +10,7 @@
 //  Votes travel as state (CarState::nisHash = scene I'm in, nisVote = scene I want skipped), so a lost
 //  packet can't lose a vote and a vote ends with its scene. A scene both players are in (or that the
 //  other one is still loading into) is skipped when both voted; alone, skip works like in the game.
+//  With 3+ players everyone in the scene (or loading into it) has to vote.
 // ---------------------------------------------------------------------------
 namespace {
     constexpr uintptr_t NisSkipSite = 0x6EF611, SkipOverNISFn = 0x6EA960;
@@ -31,16 +32,34 @@ namespace {
     uint32_t SkipNow(void* n) { return ((bool(__thiscall*)(void*))SkipOverNISFn)(n) ? 1u : 0u; }
     void Skipped(uint32_t h) { g_voteHold = h; g_voteHoldUntil = GetTickCount() + 2000; g_myVote = 0; }
 
-    // is the other player in this scene too (or still loading, about to be)?
+    // the other players' scene and vote (the partner, and with 3+ every connected player);
+    // withLoading: one still loading (flow 4/5) counts as in the scene
+    int SceneVoters(StorySync::SceneVoter* out, bool withLoading) {
+        int n = 0;
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            bool primary = k == Net::PrimarySlot();
+            if ((k == Net::SelfSlot() && !primary) || (!primary && !Net::ExtraConnected(k))) continue;
+            const Net::Snapshot& s = primary ? Net::Latest() : Net::ExtraLatest(k);
+            out[n++] = { s.valid, s.s.nisHash, s.s.nisVote,
+                         withLoading && s.valid && (s.s.gameFlowState == 4 || s.s.gameFlowState == 5) };
+        }
+        return n;
+    }
+    // is another player in this scene too (or still loading, about to be)?
     bool PeerInScene(uint32_t h) {
-        const Net::Snapshot& p = Net::Latest();
-        if (!g_nisConnected || !p.valid || !h) return false;
-        return p.s.nisHash == h || p.s.gameFlowState == 4 || p.s.gameFlowState == 5;
+        StorySync::SceneVoter v[MAX_PLAYERS]; int n = SceneVoters(v, true);
+        return g_nisConnected && StorySync::AnyInScene(h, v, n);
     }
+    // everyone in the scene voted
     bool PeerVoted(uint32_t h) {
-        const Net::Snapshot& p = Net::Latest();
-        return g_nisConnected && p.valid && h && p.s.nisVote == h;
+        StorySync::SceneVoter v[MAX_PLAYERS]; int n = SceneVoters(v, true);
+        return g_nisConnected && StorySync::AllVoted(h, v, n);
     }
+    bool AnyPeerVoted(uint32_t h) {
+        StorySync::SceneVoter v[MAX_PLAYERS]; int n = SceneVoters(v, true);
+        return g_nisConnected && StorySync::AnyVoted(h, v, n);
+    }
+    const char* WaitingFor() { return Net::PlayerCount() >= 3 ? "the others" : "the other player"; }
 
     // full eax result: the caller may test more than al
     uint32_t __fastcall hk_NisSkip(void* nis, void*) {
@@ -48,7 +67,7 @@ namespace {
             uint32_t h = NisScene(nis);
             if (!h || NisState(nis) != 5 || !PeerInScene(h)) return SkipNow(nis);     // alone: like the game
             if (PeerVoted(h)) { uint32_t r = SkipNow(nis); if (r) { Skipped(h); LOG("Cutscene: both voted - skipping"); } return r; }
-            if (g_myVote != h) { g_myVote = h; LOG("Cutscene: voted to skip %08X - waiting for the other player", h); }
+            if (g_myVote != h) { g_myVote = h; LOG("Cutscene: voted to skip %08X - waiting for %s", h, WaitingFor()); }
             return 0;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
     }
@@ -75,8 +94,8 @@ void Game::NisTick(bool connected) {
         // a vote on a story movie is handled in story.inl
         if (!g_myVote || g_myVote != h || NisState(n) != 5) { g_peerGoneSince = 0; return; }   // a new vote starts its own wait
         // I voted earlier: skip once the other player votes too, or has already left the scene (skipped)
-        const Net::Snapshot& p = Net::Latest();
-        bool peerGone = p.valid && p.s.nisHash != h && p.s.gameFlowState != 4 && p.s.gameFlowState != 5;
+        StorySync::SceneVoter v[MAX_PLAYERS]; int vn = SceneVoters(v, true);
+        bool peerGone = StorySync::AllLeft(h, v, vn, false);
         if (!peerGone) g_peerGoneSince = 0; else if (!g_peerGoneSince) g_peerGoneSince = GetTickCount();
         if (PeerVoted(h) || (peerGone && GetTickCount() - g_peerGoneSince > 500)) {
             // (log only a skip that happened: a refused one is tried again every frame)
@@ -89,8 +108,8 @@ const char* Game::NisStatus() {
     __try {
         uint32_t h = Game::SceneHash();
         if (!h || !g_nisConnected) return "";
-        if (g_myVote == h) return "skip voted - waiting for the other player";
-        if (PeerVoted(h)) return "the other player wants to skip (press skip)";
+        if (g_myVote == h) return Net::PlayerCount() >= 3 ? "skip voted - waiting for the others" : "skip voted - waiting for the other player";
+        if (AnyPeerVoted(h)) return Net::PlayerCount() >= 3 ? "a player wants to skip (press skip)" : "the other player wants to skip (press skip)";
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return "";
 }

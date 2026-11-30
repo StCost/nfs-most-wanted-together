@@ -749,3 +749,85 @@ TEST(tick_deadlines_work_past_24_days_of_uptime) {
     CHECK(!Tick::Before(late + 1000, late + 1000));
     CHECK(Tick::Before(0xFFFFFF00u, 10));              // across the wrap
 }
+
+// ---- three or more players: the others decide the cooldown as one partner ----
+namespace {
+    View Chased(bool ready, bool cooling, float left, bool seen = false) {
+        View v{}; v.inPursuit = true; v.ready = ready; v.cooling = cooling; v.left = left; v.seen = seen;
+        return v;
+    }
+}
+
+TEST(merge_peers_one_is_theirs) {
+    View v = Chased(true, true, 3.f); v.hiding = true; v.evaded = true;
+    View m = MergePeers(&v, 1);
+    CHECK(m.inPursuit && m.ready && m.cooling && m.hiding && m.evaded);
+    CHECK_NEAR(m.left, 3.f, 1e-6);
+    CHECK(!MergePeers(nullptr, 0).inPursuit);
+}
+
+TEST(merge_peers_all_ready_any_seen_most_left) {
+    View v[3] = { Chased(true, true, 2.f), Chased(true, true, 8.f), Chased(true, true, 5.f) };
+    View m = MergePeers(v, 3);
+    CHECK(m.inPursuit && m.ready && m.cooling && !m.seen && !m.busted);
+    CHECK_NEAR(m.left, 8.f, 1e-6);           // finished only when all are
+    v[1] = Chased(false, false, 0.f, true);  // one spotted
+    m = MergePeers(v, 3);
+    CHECK(!m.ready && !m.cooling && m.seen);
+    v[0].hiding = true; v[1] = Chased(true, true, 1.f);
+    m = MergePeers(v, 3);
+    CHECK(m.hiding && m.cooling);
+}
+
+TEST(merge_peers_leaves_out_busted_and_unchased) {
+    View v[3] = { Chased(true, true, 4.f), Chased(false, false, 0.f), View{} };
+    v[1].busted = true;                      // busted: the rest decide
+    View m = MergePeers(v, 3);
+    CHECK(m.inPursuit && m.ready && m.cooling && !m.busted);
+    CHECK_NEAR(m.left, 4.f, 1e-6);
+    View w[2] = { View{}, View{} };
+    w[0].busted = true;
+    m = MergePeers(w, 2);                    // nobody chased: solo
+    CHECK(!m.inPursuit && m.busted);
+    CHECK(DecideCooldown(Chased(true, false, 0.f), m, true).what == Cool::Free);
+    w[1].evaded = true;                      // an escape of any of them ends ours
+    m = MergePeers(w, 2);
+    CHECK(DecideCooldown(Chased(true, false, 0.f), m, true).what == Cool::ForceEscape);
+}
+
+TEST(merge_peers_one_cooldown_for_all) {
+    View me = Chased(true, false, 0.f);
+    View v[2] = { Chased(true, false, 0.f), Chased(false, false, 0.f) };
+    CHECK(DecideCooldown(me, MergePeers(v, 2), true).what == Cool::HoldEvade);   // one bar not full: all wait
+    v[1].ready = true;
+    CHECK(DecideCooldown(me, MergePeers(v, 2), true).what == Cool::Free);        // all full: all enter
+    me = Chased(true, true, 0.5f);
+    v[0] = Chased(true, true, 0.5f); v[1] = Chased(true, true, 9.f);
+    CHECK(DecideCooldown(me, MergePeers(v, 2), true).what == Cool::HoldEscape);  // one still cooling: wait
+    v[1].left = 0.5f;
+    CHECK(DecideCooldown(me, MergePeers(v, 2), true).what == Cool::Free);        // all finished: escape
+    v[1] = Chased(false, false, 0.f, true);
+    CHECK(DecideCooldown(me, MergePeers(v, 2), true).what == Cool::BackToChase); // one spotted: all chase
+}
+
+TEST(tally_credits_each_player_apart) {
+    TallyShare a; int32_t zero[T_COUNT] = {};
+    TallyStart(a, zero);
+    int32_t b[T_COUNT] = {}, c[T_COUNT] = {};
+    b[T_COPS_DESTROYED] = 2; c[T_COPS_DESTROYED] = 3;
+    TallyFrom fc;
+    TallyPeer(a, 5, b, true);
+    TallyPeerFrom(a, fc, 5, c, true);        // the same id from another player: their own count
+    int32_t add[T_COUNT];
+    REQUIRE(TallyToAdd(a, add));
+    CHECK_EQ(add[T_COPS_DESTROYED], 5);
+    TallyGave(a, add, zero);
+    TallyPeerFrom(a, fc, 5, c, true);        // a copy: nothing new
+    CHECK(!TallyToAdd(a, add));
+    c[T_COPS_DESTROYED] = 4;
+    TallyPeerFrom(a, fc, 5, c, false);       // not joint: not yet
+    CHECK(!TallyToAdd(a, add));
+    TallyPeerFrom(a, fc, 5, c, true);
+    REQUIRE(TallyToAdd(a, add));
+    CHECK_EQ(add[T_COPS_DESTROYED], 1);
+}

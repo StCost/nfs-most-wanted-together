@@ -103,6 +103,19 @@ namespace Opponents {
         std::vector<Event> events_;
     };
 
+    // Players' racers come after the event's AI opponents: at most 16 racers (`have` already added) and
+    // 12 composited car skins (us included). When the players don't all fit, AI opponents are dropped
+    // from the end first, one always kept. How many to drop (every game gets the same for the same count).
+    constexpr int kMaxRacers = 16, kSkinSlots = 12;
+    inline int AiOpponentsToDrop(int have, int ai, int players) {
+        if (ai <= 1 || players <= 0) return 0;
+        int room = kMaxRacers - have - ai, skins = kSkinSlots - 1 - ai;
+        if (room > skins) room = skins;
+        int drop = players - room;
+        if (drop > ai - 1) drop = ai - 1;
+        return drop > 0 ? drop : 0;
+    }
+
     // A new build of the event's racers: the first racer after a pause, or another event
     constexpr uint32_t kNewBuildGapMs = 3000;
     inline bool NewBuild(uint32_t lastHash, uint32_t hash, uint32_t sinceLastMs) {

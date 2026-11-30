@@ -70,3 +70,11 @@ TEST(notice_join_falls_back_without_a_name) {
     CHECK(Notice::JoinTick(w, true, "", 0x00000100u).empty());
     CHECK(Notice::JoinTick(w, true, "", 0xFFFFFF00u + Notice::JoinNameWaitMs) == "The other player joined");
 }
+TEST(notice_join_unnamed_player) {
+    Notice::JoinNotice j;
+    CHECK(Notice::JoinTick(j, true, "", 0, 1000, "A player").empty());
+    CHECK(Notice::JoinTick(j, true, "", 1000, 1000, "A player") == "A player joined");
+    Notice::JoinNotice k;
+    Notice::JoinTick(k, true, "", 0, 1000);
+    CHECK(Notice::JoinTick(k, true, "", 1000, 1000) == "The other player joined");
+}

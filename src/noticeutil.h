@@ -48,13 +48,13 @@ namespace Notice {
     struct JoinNotice { bool wasConnected = false; bool pending = false; uint32_t since = 0; };
     // Every frame. Returns the notice to show now, or "".
     inline std::string JoinTick(JoinNotice& j, bool connected, const std::string& name, uint32_t now,
-                                uint32_t waitMs = JoinNameWaitMs) {
+                                uint32_t waitMs = JoinNameWaitMs, const char* unnamed = "The other player") {
         if (connected && !j.wasConnected) { j.pending = true; j.since = now; }
         if (!connected) j.pending = false;
         j.wasConnected = connected;
         if (!j.pending) return {};
         if (!name.empty()) { j.pending = false; return name + " joined"; }
-        if (now - j.since >= waitMs) { j.pending = false; return "The other player joined"; }
+        if (now - j.since >= waitMs) { j.pending = false; return std::string(unnamed) + " joined"; }
         return {};
     }
 }

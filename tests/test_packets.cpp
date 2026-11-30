@@ -161,6 +161,7 @@ TEST(packets_event_round_trip) {
     CHECK_EQ(g_seen.eventCalls, 3);
     CHECK_EQ(g_seen.eventHash, 0xCAFEF00D);
     CHECK_STR(g_seen.eventId, "15.1.1");
+    CHECK_EQ(Net::EventPlayers(0xCAFEF00D), 1);     // the host's count of the other players came along
 }
 
 TEST(packets_event_id_limits) {
@@ -171,7 +172,7 @@ TEST(packets_event_id_limits) {
     REQUIRE(d.size() == 6);
     const EventPacket* p = (const EventPacket*)d[0].data();
     CHECK_EQ(p->eventId[39], 0);                     // no race context given
-    CHECK_EQ(strnlen(p->eventId, 40), 38);           // truncated; the last byte carries the race context
+    CHECK_EQ(strnlen(p->eventId, 40), 37);           // truncated; the last two bytes carry the player count and race context
     CHECK_EQ(((const EventPacket*)d[3].data())->eventId[0], 0);
 
     // an id that fills the field without a terminator must still reach the callback terminated

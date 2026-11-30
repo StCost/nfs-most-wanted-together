@@ -272,16 +272,17 @@ namespace {
         dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tq, sizeof(Vtx));
     }
 
-    // ---- the partner marker (marker.inl sets it every frame) ----
+    // ---- the player markers (marker.inl sets them every frame) ----
     // The game's thin chevron (ARROW_SKINNIER, white with a dark rim; its tip is on the texture's left
     // edge) tinted with the partner's paint colour, see-through: over their car pointing down, or at the
     // edge of the screen pointing at them. Without the texture, a drawn chevron of the same shape.
-    Overlay::Marker g_marker;
+    Overlay::Marker g_marker[Overlay::MAX_MARKERS];
+    bool AnyMarker() { for (const auto& m : g_marker) if (m.show) return true; return false; }
     constexpr DWORD kMarkerAlpha = 0x99;     // ~60 %
-    void DrawMarker(IDirect3DDevice9* dev, UINT bbW, UINT bbH) {
+    void DrawMarker(IDirect3DDevice9* dev, UINT bbW, UINT bbH, int i) {
         Overlay::Marker m;
         EnterCriticalSection(&g_textCs);
-        m = g_marker;
+        m = g_marker[i];
         LeaveCriticalSection(&g_textCs);
         if (!m.show || !bbW || !bbH) return;
         const float W = (float)bbW, H = (float)bbH;
@@ -352,7 +353,7 @@ namespace {
         if (!g_sb && SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &g_sb))) g_sbDev = dev;
         else if (g_sb && FAILED(g_sb->Capture())) { g_sb->Release(); g_sb = nullptr; }
         if (g_sb && SUCCEEDED(dev->BeginScene())) {
-            DrawMarker(dev, bd.Width, bd.Height);
+            for (int i = 0; i < Overlay::MAX_MARKERS; ++i) DrawMarker(dev, bd.Width, bd.Height, i);
             if (g_visible) DrawOverlay(dev);
             DrawTogether(dev, bd.Width, bd.Height);
             dev->EndScene();
@@ -474,7 +475,7 @@ namespace {
             ++g_frames;
             if (g_cb) g_cb(dev);
             if (!g_shotPath.empty() && !g_shotOverlay) { SaveBackBuffer(dev, g_shotPath); g_shotPath.clear(); }   // before our overlay
-            if (g_visible || Together::Visible() || g_marker.show) DrawOnBackBuffer(dev);   // the partner marker draws with the overlay hidden too
+            if (g_visible || Together::Visible() || AnyMarker()) DrawOnBackBuffer(dev);   // the player markers draw with the overlay hidden too
             if (!g_shotPath.empty() && g_shotOverlay) { SaveBackBuffer(dev, g_shotPath); g_shotPath.clear(); }
         }
         HRESULT hr = o_Present(dev, src, dst, wnd, dirty);
@@ -569,9 +570,10 @@ bool Overlay::InstallHooks() {
 }
 
 void Overlay::SetFrameCallback(FrameCallback cb) { g_cb = cb; }
-void Overlay::SetMarker(const Marker& m) {
+void Overlay::SetMarker(const Marker& m, int i) {
+    if (i < 0 || i >= MAX_MARKERS) return;
     EnterCriticalSection(&g_textCs);
-    g_marker = m;
+    g_marker[i] = m;
     LeaveCriticalSection(&g_textCs);
 }
 

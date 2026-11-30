@@ -61,6 +61,20 @@ namespace {
     uint32_t g_peerWonEvent = 0;    // event the other player has won (kept until our event changes)
     bool g_peerRacedHere = false;   // the other player was seen racing (not finished) in this run of the event:
                                     // a "finished" left over from their previous run of the same event is ignored
+    bool g_xRacedHere[MAX_PLAYERS] = {};   // the same for each other player (3+)
+    int  g_winnerSlot = -1;         // whose win g_peerWonEvent is (-1: the partner's)
+
+    // the other players besides the partner (3+), connected with a state in this event
+    bool ExtraInEvent(int k, uint32_t ev) {
+        if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) return false;
+        const Net::Snapshot& x = Net::ExtraLatest(k);
+        return x.valid && ev && x.s.eventHash == ev;
+    }
+    // "Your partner" with 2 players; the winner's name with more
+    const char* WinnerName() {
+        if (Net::PlayerCount() < 3) return "";
+        return Net::SlotName(g_winnerSlot >= 0 ? g_winnerSlot : Net::PrimarySlot());
+    }
 
     void* GhostRacerInfo() { return (g_ghost && g_ghostKind == GK_RACER) ? RacerInfoOf(g_ghost) : nullptr; }
 
@@ -82,13 +96,21 @@ namespace {
         }
         if (!Net::Stats().connected || !g_coopLinked) return false;
         const Net::Snapshot& p = Net::Latest();
-        if (!p.valid) return false;
         uint8_t restart = 0; Mem::Read(0x91CF28, restart);
         // their own result decides (our sort of their car may differ); same event only
-        if (CoopRace::PeerReportedWin(ev, p.s.eventHash, p.s.inRace != 0, p.s.finished,
-                                      g_peerRacedHere, false, restart != 0)) {
+        if (p.valid && CoopRace::PeerReportedWin(ev, p.s.eventHash, p.s.inRace != 0, p.s.finished,
+                                                 g_peerRacedHere, false, restart != 0)) {
+            g_winnerSlot = -1;
             g_peerWonEvent = ev;   // remembered: they may leave the race before we finish
             if (!g_coopWinLogged) { g_coopWinLogged = true; LOG("Race: the other player won - counted as our win too"); }
+            return true;
+        }
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (!ExtraInEvent(k, ev)) continue;
+            const Net::Snapshot& x = Net::ExtraLatest(k);
+            if (!CoopRace::PeerReportedWin(ev, x.s.eventHash, x.s.inRace != 0, x.s.finished, g_xRacedHere[k], false, restart != 0)) continue;
+            g_peerWonEvent = ev; g_winnerSlot = k;
+            if (!g_coopWinLogged) { g_coopWinLogged = true; LOG("Race: %s won - counted as our win too", Net::SlotName(k)); }
             return true;
         }
         return false;
@@ -246,7 +268,7 @@ namespace {
         uint32_t line = PhotoGroupShown(pkg, "TOLL_BOOTH_GROUP") ? 0x424BB244u
                       : PhotoGroupShown(pkg, "RIVAL_GROUP") ? 0x37BEA03Bu : 0xAB6AAFDDu;
         char name[32], text[64];
-        NetUtil::CopyHudName(name, Net::Stats().peerName.c_str());
+        NetUtil::CopyHudName(name, g_winnerSlot >= 0 ? Net::SlotName(g_winnerSlot) : Net::Stats().peerName.c_str());
         sprintf_s(text, "%s won the race", name[0] ? name : "Your partner");
         ((int(__cdecl*)(const char*, uint32_t, const char*, ...))0x5252D0)(pkg, line, "%s", text);
         LOG("Race: the winner's photo for the other player's win - \"%s\"", text);
@@ -362,8 +384,20 @@ static void CoopWinLatchTick(bool connected, const Net::Snapshot& peer) {
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     bool sameEvent = peer.valid && peer.s.eventHash && peer.s.eventHash == ev;
     uint8_t pfin = sameEvent ? peer.s.finished : 0;
-    if (ev != lastEvent || (restart && !lastRestart) || (lastPeerFin && !pfin && sameEvent && peer.s.inRace)) {
+    // each other player's finish too (3+): one dropping back to 0 in this event is a restart there
+    static uint8_t lastXFin[MAX_PLAYERS] = {};
+    bool xRestart = false;
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        bool in = ExtraInEvent(k, ev);
+        const Net::Snapshot& x = Net::ExtraLatest(k);
+        uint8_t f = in ? x.s.finished : 0;
+        if (lastXFin[k] && !f && in && x.s.inRace) xRestart = true;
+        lastXFin[k] = f;
+    }
+    if (ev != lastEvent || (restart && !lastRestart) || (lastPeerFin && !pfin && sameEvent && peer.s.inRace) || xRestart) {
         g_coopWinLogged = false; g_peerWonEvent = 0; g_peerRacedHere = false; g_teamWinEvent = 0; g_outWinEvent = 0; g_swapEvent = 0;
+        g_winnerSlot = -1;
+        for (bool& r : g_xRacedHere) r = false;
         CamDrop();
         g_bustedEvent = 0;   // a new run: not busted in it (yet)
         ++g_runGen;
@@ -383,8 +417,23 @@ static void CoopWinLatchTick(bool connected, const Net::Snapshot& peer) {
         g_peerRacedHere = true;
     // (never in the prologue's Razor race 16.2.1: the story needs that loss - the car breaks down on both)
     if (connected && CoopRace::PeerReportedWin(ev, sameEvent ? peer.s.eventHash : 0, sameEvent && peer.s.inRace != 0,
-                                               pfin, g_peerRacedHere, ScriptedLossEvent(), restart != 0))
+                                               pfin, g_peerRacedHere, ScriptedLossEvent(), restart != 0)) {
+        if (!g_peerWonEvent) g_winnerSlot = -1;
         g_peerWonEvent = ev;   // also without a ghost racer (rival races)
+    }
+    static DWORD xTogetherSince[MAX_PLAYERS] = {};
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        if (!Net::ExtraConnected(k)) g_xRacedHere[k] = false;   // (a new player in this slot didn't race it)
+        if (!ExtraInEvent(k, ev)) { xTogetherSince[k] = 0; continue; }
+        const Net::Snapshot& x = Net::ExtraLatest(k);
+        if (CoopRace::RacedTogether(connected && x.s.inRace && !x.s.finished, weRace, xTogetherSince[k], GetTickCount()))
+            g_xRacedHere[k] = true;
+        if (connected && CoopRace::PeerReportedWin(ev, x.s.eventHash, x.s.inRace != 0, x.s.finished, g_xRacedHere[k],
+                                                   ScriptedLossEvent(), restart != 0)) {
+            if (!g_peerWonEvent) g_winnerSlot = k;
+            g_peerWonEvent = ev;
+        }
+    }
 }
 
 // ---- finish our racer as the winner (see the top of this file) ----
@@ -519,7 +568,9 @@ static bool CreditTeamWinOut(const char* where) {
     if (won) {
         MarkTeamWin();
         posted = sim && PostRacePlacement(CurrentParms(), sim, 1);
-        Game::QueueNotice("Your partner won - the win counts for you too", false);
+        const char* wn = WinnerName();
+        if (*wn) { char t[96]; sprintf_s(t, "%s won - the win counts for you too", wn); Game::QueueNotice(t, false); }
+        else Game::QueueNotice("Your partner won - the win counts for you too", false);
     }
     LOG("Race: the other player won after we were out (%s) - %s, placement 1 %s", where,
         won ? "counted for us too" : "not counted (shared wins off / scripted loss)", posted ? "posted" : "not posted");
@@ -628,13 +679,28 @@ static void SharedLossTickImpl(bool connected, const Net::Snapshot& peer) {
             ShowPostRaceOut(false);
         }
     }
-    // only a live report counts; a disconnect, a new run or a gap restarts the confirm time
-    bool live = CoopRace::PeerLossReportLive(peer.valid, now - peer.recvTick, peer.s.gameFlowState, peer.s.pad[0]);
+    // only a live report counts; a disconnect, a new run or a gap restarts the confirm time. With 3+ players
+    // the race is lost once every other player who raced it with us is out without a win.
+    CoopRace::LossReport rep[MAX_PLAYERS]; int n = 0;
+    {
+        bool sameEvent = g_coopLinked && ev && peer.s.eventHash == ev;
+        rep[n++] = CoopRace::LossReportOf(sameEvent && g_peerRacedHere,
+                                          CoopRace::PeerLossReportLive(peer.valid, now - peer.recvTick, peer.s.gameFlowState, peer.s.pad[0]),
+                                          CoopRace::PeerReportedLoss(sameEvent, g_peerRacedHere, peer.s.inRace != 0, peer.s.finished, peer.s.pad[0]));
+    }
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        if (!ExtraInEvent(k, ev)) continue;
+        const Net::Snapshot& x = Net::ExtraLatest(k);
+        rep[n++] = CoopRace::LossReportOf(g_coopLinked && g_xRacedHere[k],
+                                          CoopRace::PeerLossReportLive(x.valid, now - x.recvTick, x.s.gameFlowState, x.s.pad[0]),
+                                          CoopRace::PeerReportedLoss(g_coopLinked, g_xRacedHere[k], x.s.inRace != 0, x.s.finished, x.s.pad[0]));
+    }
+    CoopRace::GroupLoss gl = CoopRace::GroupLossOf(rep, n);
+    bool live = gl != CoopRace::GroupLoss::Unknown;
     if (!connected || !live || ev != lastEv || g_runGen != lastGen) lostSince = 0;
     lastEv = ev; lastGen = g_runGen;
     if (!connected || !live) return;
-    bool sameEvent = g_coopLinked && ev && peer.s.eventHash == ev;
-    bool lost = CoopRace::PeerReportedLoss(sameEvent, g_peerRacedHere, peer.s.inRace != 0, peer.s.finished, peer.s.pad[0]);
+    bool lost = gl == CoopRace::GroupLoss::Lost;
     // busted with them: the bust ends the race, no knockout on top
     if (g_sp.pendingBustUntil || LocalBustedThisRun()) lost = false;
     // lap knockout: one of us out still leaves the other in the race (their win counts for both) - knocking
@@ -654,8 +720,13 @@ static void SharedLossTickImpl(bool connected, const Net::Snapshot& peer) {
     g_lossEvent = ev; g_lossGen = g_runGen;
     void* sim = LocalSimable();
     if (!sim) return;
-    LOG("Race: the other player is out without a win (finished %d, stage %d) - the race is lost for us too", (int)peer.s.finished, (int)peer.s.pad[0]);
-    Game::QueueNotice("Your partner lost - the race is lost for both", false);
+    if (n > 1) {
+        LOG("Race: every other player is out without a win - the race is lost for us too");
+        Game::QueueNotice("Race lost", false);
+    } else {
+        LOG("Race: the other player is out without a win (finished %d, stage %d) - the race is lost for us too", (int)peer.s.finished, (int)peer.s.pad[0]);
+        Game::QueueNotice("Your partner lost - the race is lost for both", false);
+    }
     KnockoutRacerOrig(sim);                                        // knocked out: race over, then the losing screen
     void* ri = RacerInfoOfLocal(); uint32_t outs = 0;
     if (ri) Mem::Read((uintptr_t)ri + 0x1C, outs);
@@ -700,6 +771,24 @@ static void LoseScreenWinTickImpl() {
     LOG("Race: the other player won while we were out - %s closes for the winner's photo", g_loseToWinFrom);
 }
 
+// another player's racer here (3+) marked finished from their report, like the partner's below
+static void ExtraFinishTick(bool connected) {
+    char* rs = nullptr;
+    uint32_t ev = Game::CurrentEventHash();
+    if (!connected || !Mem::Read(0x91E000, rs) || !rs) return;
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        if (g_xRacerSlot[k] < 0 || !g_xRacedHere[k] || !ExtraInEvent(k, ev)) continue;
+        const Net::Snapshot& x = Net::ExtraLatest(k);
+        void* ri = rs + 0x18 + g_xRacerSlot[k] * 0x194;
+        uint8_t fin = 0;
+        if (!x.s.inRace || !CoopRace::PeerFinishMarksRacer(RaceTypeOfCurrent(), x.s.finished) || !Mem::Read((uintptr_t)ri + 0x21, fin) || fin) continue;
+        ((void(__thiscall*)(void*))0x5E97B0)(ri);                // finished + race timer frozen
+        float full = 100.f; Mem::Write((uintptr_t)ri + 0x18, full);
+        ((void(__thiscall*)(void*))0x5FDE80)(rs);                // SortRacers
+        int rank = 0; Mem::Read((uintptr_t)ri + 0x10, rank);
+        LOG("Race: %s finished (rank %d there, %d here)", Net::SlotName(k), (int)x.s.finished, rank);
+    }
+}
 static void CoopWinTickImpl(bool connected, const Net::Snapshot& peer) {
     bool sameEvent = peer.valid && peer.s.eventHash && peer.s.eventHash == Game::CurrentEventHash();
     void* gri = (connected && sameEvent && peer.s.inRace) ? GhostRacerInfo() : nullptr;
@@ -723,6 +812,7 @@ void Game::CoopWinTick(bool connected, const Net::Snapshot& peer) {
     // before their racer is marked finished here: our racer then sorts first (rank 1) as well
     __try { if (connected) CoopFinishTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Race: exception finishing our racer"); }
     __try { CoopWinTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { ExtraFinishTick(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { SharedLossTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { LoseScreenWinTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }

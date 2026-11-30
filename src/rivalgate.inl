@@ -44,10 +44,15 @@ namespace {
     void*    g_rgStr[6] = {}; uint32_t g_rgLabel[6] = {}; int g_rgStrN = 0;   // button strings we wrote
     DWORD    g_rgNoticeAt = 0;
     int      g_rgForce = 0;                // test (rivalgate force): gate as if the other player weren't ready
+    int      g_rgWho = -1;                 // the player our rival race waits for (3+; -1: the partner)
 
     void* RgDb() { void* db = nullptr; Mem::Read(0x91E004, db); return db; }
     uint32_t RgEventHash(void* parms) { return parms ? ((uint32_t(__thiscall*)(void*))0x5FAB40)(parms) : 0; }
-    std::string RgPeerName() { const std::string& n = Net::Stats().peerName; return n.empty() ? std::string("Your partner") : n; }
+    std::string RgSlotName(int k) {
+        if (k >= 0 && Net::PlayerCount() >= 3 && *Net::SlotName(k)) return Net::SlotName(k);
+        const std::string& n = Net::Stats().peerName; return n.empty() ? std::string("Your partner") : n;
+    }
+    std::string RgPeerName() { return RgSlotName(g_rgWho); }
 
     bool RgOurBoss(uint32_t h) {
         if (!h) return false;
@@ -220,6 +225,17 @@ namespace {
             g_rgGated = RivalGate::Gated(on, g_rgBin, g_rgReady, g_rgIdx, peerBin, peer);
             if (g_rgForce) g_rgGated = g_rgKnown && g_rgBossN > 0;
             bool waits = RivalGate::PartnerWaits(on, g_rgBin, g_rgReady, g_rgIdx, peerBin, peer);
+            // 3+: the rival race waits for every player; any one's race waiting for us counts too
+            int waitsWho = -1, waitsBin = peerBin;
+            g_rgWho = -1;
+            for (int k = 0; k < MAX_PLAYERS && on; ++k) {
+                if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+                const Net::Snapshot& x = Net::ExtraLatest(k);
+                RivalGate::Peer xp = RivalGate::Decode(x.valid, x.s.pad[1]);
+                int xBin = x.valid ? x.s.pad[2] : 0;
+                if (!g_rgGated && RivalGate::Gated(on, g_rgBin, g_rgReady, g_rgIdx, xBin, xp)) { g_rgGated = true; g_rgWho = k; }
+                if (!waits && RivalGate::PartnerWaits(on, g_rgBin, g_rgReady, g_rgIdx, xBin, xp)) { waits = true; waitsWho = k; waitsBin = xBin; }
+            }
             // The notices wait until the state has held for 3 s: right after a won rival race the other
             // game's career update arrives a moment after ours (seen: "not ready" for 0.5 s at the win).
             static DWORD gatedSince = 0; static bool toldThisGate = false;
@@ -231,9 +247,10 @@ namespace {
                 if (g_rgGated) { gatedSince = now ? now : 1; toldThisGate = false; }
                 else {
                     RgRefreshIcons();
-                    if (toldThisGate && on && g_rgReady && peer.known && peer.ready && peerBin == g_rgBin) {
+                    if (toldThisGate && on && g_rgReady && (Net::PlayerCount() >= 3 || (peer.known && peer.ready && peerBin == g_rgBin))) {
                         toldGatedAt = 0;
-                        Game::QueueNotice(RgPeerName() + " is ready - Challenge Rival is on", false);
+                        Game::QueueNotice(Net::PlayerCount() >= 3 ? std::string("Everyone is ready - Challenge Rival is on")
+                                                                  : RgPeerName() + " is ready - Challenge Rival is on", false);
                     }
                     gatedSince = 0; toldThisGate = false;
                 }
@@ -265,9 +282,9 @@ namespace {
             if (waits != lastWaits) {
                 lastWaits = waits;
                 static DWORD toldWaitsAt = 0;
-                if (waits && peerBin == g_rgBin && (!toldWaitsAt || now - toldWaitsAt > 60000)) {
+                if (waits && waitsBin == g_rgBin && (!toldWaitsAt || now - toldWaitsAt > 60000)) {
                     toldWaitsAt = now;
-                    Game::QueueNotice(RgPeerName() + " is ready for the rival race - it waits for your races, milestones and bounty", false);
+                    Game::QueueNotice(RgSlotName(waitsWho) + " is ready for the rival race - it waits for your races, milestones and bounty", false);
                     LOG("Rival: the other player's rival race waits for us");
                 }
             }

@@ -1,6 +1,6 @@
 // Shared police roadblocks: checks and the other player's roadblock table (src/roadblockutil.h).
 #include "mwt_test.h"
-#include "../src/roadblockutil.h"
+#include "../src/net.h"
 #include <limits>
 
 using namespace Roadblock;
@@ -51,20 +51,39 @@ TEST(roadblock_peer_table_alloc_and_evict) {
     PeerTable t;
     bool ev = true;
     CHECK_EQ(t.Find(5), -1);
-    for (int i = 0; i < MAX_PEER; ++i) {
-        int k = t.Alloc(&ev);
-        CHECK(!ev);
-        t.e[k].used = true; t.e[k].d = Make(10 + i, 0, 0); t.e[k].lastMs = 1000 + i * 10;
+    for (int i = 0; i < MAX_PER_SENDER; ++i) {
+        int k = t.Alloc(1, &ev);
+        CHECK(!ev); CHECK_EQ(k, i);
+        t.e[k].used = true; t.e[k].from = 1; t.e[k].d = Make(10 + i, 0, 0); t.e[k].lastMs = 1000 + i * 10;
     }
-    CHECK_EQ(t.Live(), MAX_PEER);
+    CHECK_EQ(t.Live(), MAX_PER_SENDER);
     CHECK_EQ(t.Find(12), 2);
     t.e[1].lastMs = 900;                                     // heard of longest ago
-    int k = t.Alloc(&ev);
+    int k = t.Alloc(1, &ev);
     CHECK(ev); CHECK_EQ(k, 1);
     // tick counter wrap: 0xFFFFFF00 is older than 0x10
     PeerTable w; w.e[0].used = w.e[1].used = w.e[2].used = w.e[3].used = true;
     w.e[0].lastMs = 0x10; w.e[1].lastMs = 0xFFFFFF00u; w.e[2].lastMs = 0x20; w.e[3].lastMs = 0x30;
-    CHECK_EQ(w.Alloc(&ev), 1);
+    CHECK_EQ(w.Alloc(0, &ev), 1);
+}
+
+TEST(roadblock_peer_table_keeps_each_players_own) {
+    // 3+ players: one player's 4 live roadblocks never push out another player's
+    PeerTable t;
+    bool ev = true;
+    for (int from = 1; from <= 3; ++from)
+        for (int i = 0; i < MAX_PER_SENDER; ++i) {
+            int k = t.Alloc(from, &ev);
+            CHECK(!ev);
+            t.e[k].used = true; t.e[k].from = from; t.e[k].d = Make(from * 100 + i, 0, 0); t.e[k].lastMs = 1000 + from * 100 + i;
+        }
+    CHECK_EQ(t.Live(), 3 * MAX_PER_SENDER);
+    // player 2's fifth: room is made among player 2's own, its oldest (player 1's are older still)
+    int k = t.Alloc(2, &ev);
+    CHECK(ev); CHECK_EQ(t.e[k].from, 2); CHECK_EQ(t.e[k].d.id, 200u);
+    // a new player still gets a free one
+    CHECK_EQ(t.Alloc(4, &ev), 3 * MAX_PER_SENDER); CHECK(!ev);
+    CHECK(MAX_PEER >= MAX_PER_SENDER * (MAX_PLAYERS - 1));
 }
 
 TEST(roadblock_expiry_and_range) {

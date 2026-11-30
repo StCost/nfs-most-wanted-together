@@ -37,6 +37,7 @@ namespace {
     uint32_t    g_msNextId = 0;
     DWORD       g_msNextPoll = 0;
     char        g_msNotice[128] = "";
+    int         g_msNoticeFrom = -1;        // the slot of the player it is about
     SM::Snap    g_msSnaps[2 * SM::MAX_ENTRIES];
 
     // one list of GManager: kind 0 milestones, 1 speed traps
@@ -184,7 +185,7 @@ namespace {
                 ok ? "completed" : "NOT completed", after);
             bool show = ok && SM::ShowPeerCompletionNotice(mine.done, mine.reached,
                 g_msRecentOwn.HasRecent(m.kind, m.key, GetTickCount()));
-            if (show) sprintf_s(g_msNotice, "%s", m.kind == SM::KIND_MILESTONE ? "completed a milestone" : "passed a speed trap");
+            if (show) { sprintf_s(g_msNotice, "%s", m.kind == SM::KIND_MILESTONE ? "completed a milestone" : "passed a speed trap"); g_msNoticeFrom = m.from; }
             else if (ok) LOG("Milestones: no notice - we already had this one (done %d, reached %d, just completed it ourselves)",
                               (int)mine.done, (int)mine.reached);
         }
@@ -209,8 +210,9 @@ void Game::MilestoneTick(bool linked) {
 }
 
 // "<who> completed a milestone - ..." once after one was applied here ("" = nothing new)
-std::string Game::TakeMilestoneNotice() {
+std::string Game::TakeMilestoneNotice(std::string* who) {
     std::string s = g_msNotice;
+    if (who) *who = !s.empty() && g_msNoticeFrom >= 0 ? Net::SlotName(g_msNoticeFrom) : "";
     g_msNotice[0] = 0;
     return s;
 }
@@ -227,7 +229,7 @@ bool Game::InstallSharedMilestones() {
     g_msNextId = GetTickCount() * 2654435761u;          // differs after a relaunch
     Net::OnMilestone = [](uint32_t, uint8_t kind, uint32_t key, uint16_t bin, float value) {
         if (!g_cfg.sharedMilestones || !g_coopLinked) return;
-        SM::Msg m; m.kind = kind; m.key = key; m.bin = bin; m.value = value;
+        SM::Msg m; m.kind = kind; m.key = key; m.bin = bin; m.value = value; m.from = Net::PacketFrom();
         if (g_msIn.Push(m, GetTickCount()))
             LOG("Milestones: the other player completed %s %08X (rival %u, value %.2f)", MsKindName(kind), key, bin, value);
     };

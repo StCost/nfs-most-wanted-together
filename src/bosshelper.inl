@@ -92,8 +92,9 @@ namespace {
             return n + extra;
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_helperOn = false; return n; }
     }
-    // Every AI opponent of the event stays: the players' racers are added after them (and after a rival
-    // race's helper / partner slots), so every game keeps the same AI racers on the same slots. First the
+    // The event's AI opponents stay (3+ players that don't fit: the last ones make room, the same in every
+    // game): the players' racers are added after them (and after a rival race's helper / partner slots),
+    // so every game keeps the same AI racers on the same slots. First the
     // partner's (2+ players; built as their car by hk_VehicleConstruct), then one for each other player in
     // Net slot order (3+; every game gives the same opponent indexes to the same number of players).
     // At most 16 racers and 12 composited car skins (us included; a rival race's intro shows 2 more cars).
@@ -113,8 +114,22 @@ namespace {
             int room = 16 - have - total, skins = (g_bossRaceOn ? 12 - 2 : 12) - 1 - total;
             if (room > skins) room = skins;
             int added = 0;
+            bool partnerWants = !g_partnerOn && g_cfg.ghostEnabled && Net::PeerCar() && !BossRaceStarting() && !PrologueRaceStarting();
+            // 3+ players that don't fit: the last AI opponents make room (not in a rival race: that one is the rival).
+            // The count of players comes with the event (Net::EventPlayers), so every game leaves out the same AI.
+            if (!g_bossRaceOn && total == n) {
+                uint32_t hash = EventHashOf(parms);
+                int players = Net::EventPlayers(hash);
+                if (players < 0) players = Net::PlayerCount() - 1;
+                Net::SetEventPlayers(hash, players);     // (a restart of it leaves out the same)
+                int drop = players >= 2 ? Opponents::AiOpponentsToDrop(have, n, players) : 0;
+                if (drop) {
+                    total -= drop; room += drop;
+                    LOG("Race: %d of the event's %d AI opponent(s) left out to make room for the players", drop, n);
+                }
+            }
             // the partner's racer (a rival race has its own slot for them: BossNumOpponents)
-            if (room > 0 && !g_partnerOn && g_cfg.ghostEnabled && Net::PeerCar() && !BossRaceStarting() && !PrologueRaceStarting()) {
+            if (room > 0 && partnerWants) {
                 g_peerOpp = total; ++added;
                 LOG("Race: the other player's racer = opponent %d, after the event's %d", g_peerOpp, total);
             }
@@ -127,8 +142,10 @@ namespace {
             }
             if (!m) { if (want) LOG("Race: no racer slot free for the %d other player(s)", want); return total + added; }
             g_xOppFirst = total + added; g_xOppN = m;
-            LOG("Race: %d racer slot(s) for the other players (opponents %d..%d, every AI opponent kept%s)", m, g_xOppFirst,
+            LOG("Race: %d racer slot(s) for the other players (opponents %d..%d%s)", m, g_xOppFirst,
                 g_xOppFirst + m - 1, want > m ? ", the rest don't fit" : "");
+            if (have + g_xOppFirst + m > 4)   // the HUD's standings list has 4 rows (InstallLeaderBoardGuard)
+                LOG("Race: %d racers - the standings list shows the first 4", have + g_xOppFirst + m);
             return total + added + m;
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_xOppN = 0; g_peerOpp = -1; return total; }
     }

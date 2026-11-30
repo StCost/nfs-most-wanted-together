@@ -16,7 +16,12 @@
 // ---------------------------------------------------------------------------
 static Prologue::Peer PeerPrologue();   // the other player's prologue state (below)
 // the other player's Blacklist rival (CarState pad[2]; 0 = unknown / no state)
-static int PeerCareerBin() { const Net::Snapshot& p = Net::Latest(); return p.valid ? p.s.pad[2] : 0; }
+// a player's Blacklist rival (k: the Net slot; the partner when not another connected player)
+static int PeerCareerBin(int k = -1) {
+    bool extra = k >= 0 && k != Net::PrimarySlot() && k != Net::SelfSlot() && Net::ExtraConnected(k);
+    const Net::Snapshot& p = extra ? Net::ExtraLatest(k) : Net::Latest();
+    return p.valid ? p.s.pad[2] : 0;
+}
 namespace {
     void*    g_lastParms = nullptr;          // race parameters we last saw on this machine
     uint32_t g_handledHash = 0; DWORD g_handledAt = 0;   // invitation we already acted on (repeats are ignored)
@@ -125,16 +130,16 @@ namespace {
                                   : FEScreens::IsPushed("InGamePhotoMaster.fng") ? "InGamePhotoMaster.fng"   // winner's photo
                                   // "race the rival" between rival races: continue like they did - only when both
                                   // careers are at the same rival (else ours would start a different rival's race)
-                                  : (FEScreens::IsPushed("InGameRivalChallenge.fng") && Net::Latest().valid &&
-                                     Net::Latest().s.pad[2] && Net::Latest().s.pad[2] == Game::CareerBin()) ? "InGameRivalChallenge.fng"
+                                  : (FEScreens::IsPushed("InGameRivalChallenge.fng") &&
+                                     PeerCareerBin(Net::LastEventFrom()) && PeerCareerBin(Net::LastEventFrom()) == Game::CareerBin()) ? "InGameRivalChallenge.fng"
                                   : nullptr;
         if (cur && mode == 1 && fromPeer && EventHashOf(cur) != eventHash && resultsScreen) {
             void* db0 = nullptr; Mem::Read(0x91E004, db0);
             void* next = db0 ? ((void*(__thiscall*)(void*, uint32_t))0x5FB710)(db0, eventHash) : nullptr;
             // a Challenge Series event / quick race is joined too now: Continue to free roam, then to the menus
-            if (!next || !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(next), eventId, Game::CareerBin(), PeerCareerBin())) {
+            if (!next || !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(next), eventId, Game::CareerBin(), PeerCareerBin(Net::LastEventFrom()))) {
                 static DWORD lastRefuseLog = 0;            // one we'd refuse in free roam anyway: stay on the results
-                if (GetTickCount() - lastRefuseLog > 10000) { lastRefuseLog = GetTickCount(); LOG("Event: %s invited while we're on the results screen - not joined (a rival event of another Blacklist rival: ours #%d, theirs #%d)", eventId, (int)Game::CareerBin(), PeerCareerBin()); }
+                if (GetTickCount() - lastRefuseLog > 10000) { lastRefuseLog = GetTickCount(); LOG("Event: %s invited while we're on the results screen - not joined (a rival event of another Blacklist rival: ours #%d, theirs #%d)", eventId, (int)Game::CareerBin(), PeerCareerBin(Net::LastEventFrom())); }
                 return false;
             }
             // "race the rival": the game starts their next race by itself once we leave - their roster first
@@ -172,7 +177,7 @@ namespace {
         Mem::Read(0x91E004, db);
         void* parms = db ? ((void*(__thiscall*)(void*, uint32_t))0x5FB710)(db, eventHash) : nullptr;
         if (!parms) { LOG("Event: unknown event %s (%08X)", eventId, eventHash); return false; }
-        if (fromPeer && !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(parms), eventId, Game::CareerBin(), PeerCareerBin())) {
+        if (fromPeer && !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(parms), eventId, Game::CareerBin(), PeerCareerBin(Net::LastEventFrom()))) {
             // a Blacklist rival's race or story event (Razor's races, the final pursuit) of a rival our career
             // isn't at: winning it here would count for the wrong rival
             static DWORD lastLog = 0;
@@ -262,6 +267,7 @@ namespace {
     RosterEntry g_inviteRoster[8]; int g_inviteN = 0;
     uint32_t g_inviteHash = 0; char g_inviteId[40] = ""; DWORD g_inviteUntil = 0, g_inviteNext = 0;
     int      g_inviteCtx = -1;
+    uint32_t g_inviteBusy = 0, g_inviteBusyHash = 0;   // players busy in another event when we invited them (bit = slot)
     // the other player's invitation we're still working towards (results -> free roam -> main menu -> load)
     JoinUtil::Pending g_pending; char g_pendingId[41] = ""; int g_pendingFrom = 0;   // (the Net slot that started it)
     uint32_t g_ownStartHash = 0; DWORD g_ownStartAt = 0;   // the event we started last (a client: the host passes it back)
@@ -278,8 +284,10 @@ namespace {
         Net::SendEvent(g_inviteHash, g_inviteId, g_inviteCtx);
     }
     DWORD g_restartResendAt[2] = { 0, 0 }; uint32_t g_restartResendHash = 0;
-    uint32_t g_restartSeq = 0, g_peerRestartSeq = 0; DWORD g_ownRestartAt = 0;
+    uint32_t g_restartSeq = 0; DWORD g_ownRestartAt = 0;
+    CoopRace::RestartSeen g_peerRestart;   // the other players' restarts (per slot)
     bool g_restartIgnoredNotice = false;   // the partner restarted while our race was already over
+    int  g_restartNoticeFrom = -1;         // ... the slot of the one who did (-1: the partner)
 }
 
 // Close the top in-game FE overlay with PAD_BACK (FEngHash 0x911AB364), as if Back was pressed,
@@ -335,6 +343,7 @@ static void EventTickImpl(bool connected) {
                 g_inviteN = g_localRosterN;
                 for (int i = 0; i < g_inviteN; ++i) g_inviteRoster[i] = g_localRoster[i];
                 g_inviteHash = h; strncpy_s(g_inviteId, id, _TRUNCATE); g_inviteCtx = ctx;
+                g_inviteBusy = 0; g_inviteBusyHash = h;
                 g_ownStartHash = h; g_ownStartAt = GetTickCount();
                 g_inviteUntil = GetTickCount() + 12000; g_inviteNext = GetTickCount() + 1500;   // long enough for a partner to leave a results screen
                 SendInvite();
@@ -349,25 +358,36 @@ static void EventTickImpl(bool connected) {
     // repeat the invitation until the peer is in the race (or 6 s passed)
     if (g_inviteHash) {
         DWORD now = GetTickCount();
-        const Net::Snapshot& pr = Net::Latest();
-        // a partner still on the results of the previous race reports inRace too: only being in OUR event counts
-        bool allIn = pr.valid && pr.s.inRace && pr.s.eventHash == g_inviteHash;
-        if (g_cfg.isHost)     // the host invites every player
-            for (int k = 2; k < MAX_PLAYERS; ++k) {
-                if (!Net::ExtraConnected(k)) continue;
-                const Net::Snapshot& xs = Net::ExtraLatest(k);
-                if (!(xs.valid && xs.s.inRace && xs.s.eventHash == g_inviteHash)) allIn = false;
+        bool late = (int)(now - (g_inviteUntil - 12000)) > 4000;   // still so after 4 s (a results screen is left by then)
+        // a partner still on the results of the previous race reports inRace too: only being in OUR event counts.
+        // The host invites every player; one driving another event stays in it (their side says so too).
+        bool allIn = true;
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            bool primary = k == Net::PrimarySlot();
+            if (k == Net::SelfSlot() && !primary) continue;
+            if (!primary && (!g_cfg.isHost || !Net::ExtraConnected(k))) { g_inviteBusy &= ~(1u << k); continue; }   // (a new player in this slot is invited)
+            const Net::Snapshot& s = primary ? Net::Latest() : Net::ExtraLatest(k);
+            if (s.valid && s.s.inRace && s.s.eventHash == g_inviteHash) continue;
+            if (g_inviteBusy & (1u << k)) continue;
+            if (connected && s.valid && late && JoinUtil::PeerBusyElsewhere(g_inviteHash, s.s.eventHash, s.s.inRace != 0, s.s.finished != 0)) {
+                g_inviteBusy |= 1u << k;
+                char t[128];
+                if (Net::PlayerCount() >= 3) {
+                    const char* n = Net::SlotName(k);
+                    LOG("Event: %s is in another event (%08X) - not inviting them into %s", *n ? n : "a player", s.s.eventHash, g_inviteId);
+                    sprintf_s(t, "%s is in another event - %s without them", *n ? n : "A player", g_inviteId);
+                    NoticeOnce(g_inviteHash, 100 + k, t, true);
+                } else {
+                    LOG("Event: the other player is in another event (%08X) - not inviting them into %s", s.s.eventHash, g_inviteId);
+                    sprintf_s(t, "Your partner is in another event - %s without them", g_inviteId);
+                    NoticeOnce(g_inviteHash, 3, t, true);
+                }
+                sprintf_s(g_eventStatus, "started %s - partner busy", g_inviteId);
+                continue;
             }
-        if (!connected || (int)(now - g_inviteUntil) > 0 || allIn) g_inviteHash = 0;
-        else if (pr.valid && JoinUtil::PeerBusyElsewhere(g_inviteHash, pr.s.eventHash, pr.s.inRace != 0, pr.s.finished != 0) &&
-                 (int)(now - (g_inviteUntil - 12000)) > 4000) {   // still so after 4 s (a results screen is left by then)
-            // they're driving another event: they stay in it (their side says so too) - we go alone
-            LOG("Event: the other player is in another event (%08X) - not inviting them into %s", pr.s.eventHash, g_inviteId);
-            char t[128]; sprintf_s(t, "Your partner is in another event - %s without them", g_inviteId);
-            NoticeOnce(g_inviteHash, 3, t, true);
-            sprintf_s(g_eventStatus, "started %s - partner busy", g_inviteId);
-            g_inviteHash = 0;
+            allIn = false;
         }
+        if (!connected || (int)(now - g_inviteUntil) > 0 || allIn) g_inviteHash = 0;
         else if ((int)(now - g_inviteNext) >= 0) { g_inviteNext = now + 1500; SendInvite(); }
     }
     {   // while joining their event, an event menu of ours may still be open: close it (twice a second)
@@ -592,11 +612,16 @@ namespace {
     DWORD    g_peerLoadingAt = 0;          // the other player was last seen loading (the start hold)
     char     g_startStatus[64] = "";
     bool     g_prologueHeld = false;   // the hold waited for a partner still on the way (prologue)
+    bool     g_waitPrimary = false;    // the hold still waits for the partner (Net::Latest)
+    bool     g_waitExtra[MAX_PLAYERS] = {};          // ... and for these other players (3+)
+    CoopRace::HoldClock g_extraClock[MAX_PLAYERS];
 
     void ReleaseHold(const char* why) {
         if (!g_holding) return;
         g_holding = false;
         g_prologueHeld = false;
+        g_waitPrimary = false;
+        for (int k = 0; k < MAX_PLAYERS; ++k) g_waitExtra[k] = false;
         int req = 0;
         if (Mem::Read(0x91CAE4, req) && req > 0) { --req; Mem::Write(0x91CAE4, req); }
         g_startStatus[0] = 0;
@@ -604,6 +629,19 @@ namespace {
     }
 }
 
+// coming = already in this event, or still on the way to it (no event yet and we invited them /
+// they invited us). A player in ANOTHER event, or roaming and ignoring us, is not waited for.
+// (while our invitation is still being repeated the player may be leaving the previous race's results)
+static bool SlotComing(int k, const Net::Snapshot& s, uint32_t hash) {
+    if (!s.valid || !hash) return false;
+    if (s.s.eventHash == hash) return true;
+    bool busy = g_inviteBusyHash == hash && (g_inviteBusy & (1u << k));
+    return (!busy && g_inviteHash == hash) || (s.s.eventHash == 0 && g_handledHash == hash);
+}
+static const char* HoldName(int k) {
+    const char* n = Net::SlotName(k);
+    return *n ? n : "the other player";
+}
 // the prologue: the hold has no 20 s limit while the other player is still on the way here by their chain,
 // or already in this event but not on its grid yet (each prologue start runs a story movie of ~50 s first)
 static bool PrologueHoldOn(uint32_t hash, const Net::Snapshot& pr) {
@@ -695,20 +733,30 @@ static void StartSyncTickImpl(bool connected) {
     if (g_stage == 1 && ready) {
         g_stage = 2;
         SnapToGroundSafe("before the start hold");
-        // coming = already in this event, or still on the way to it (no event yet and we invited them /
-        // they invited us). A peer in ANOTHER event, or roaming and ignoring us, is not waited for.
-        // (while our invitation is still being repeated the peer may be leaving the previous race's results)
-        bool peerComing = pr.valid && (pr.s.eventHash == hash || g_inviteHash == hash ||
-                                       (pr.s.eventHash == 0 && g_handledHash == hash));
+        bool peerComing = SlotComing(Net::PrimarySlot(), pr, hash);
         Game::PrologueState pst = Game::PrologueNow();
         bool prologueWait = Prologue::WaitForPeer(pst.inPrologue, pst.step, PeerPrologue(), pr.valid && pr.s.eventHash == hash);
         if (prologueWait) peerComing = true;           // the prologue: they come to this start by their own chain
         bool peerReady = pr.valid && pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0]);
-        if (connected && g_cfg.startTogether && peerComing && !peerReady && !g_holding) {
+        bool waitPrimary = peerComing && !peerReady;
+        // 3+ players: each other player on the way here too (not in the prologue: each game runs its own)
+        bool waitExtra[MAX_PLAYERS] = {}; int firstExtra = -1;
+        if (!pst.inPrologue)
+            for (int k = 0; k < MAX_PLAYERS; ++k) {
+                if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+                const Net::Snapshot& x = Net::ExtraLatest(k);
+                if (!SlotComing(k, x, hash) || (x.s.eventHash == hash && CoopRace::OnGridStage(x.s.pad[0]))) continue;
+                waitExtra[k] = true;
+                if (firstExtra < 0) firstExtra = k;
+            }
+        if (connected && g_cfg.startTogether && (waitPrimary || firstExtra >= 0) && !g_holding) {
             int req = 0;
-            if (Mem::Read(0x91CAE4, req)) { ++req; Mem::Write(0x91CAE4, req); g_holding = true; g_holdSince = g_peerLoadingAt = now; g_prologueHeld = PrologueHoldOn(hash, pr); }
-            const std::string& pn = Net::Stats().peerName;
-            const char* who = pn.empty() ? "the other player" : pn.c_str();
+            if (Mem::Read(0x91CAE4, req)) {
+                ++req; Mem::Write(0x91CAE4, req); g_holding = true; g_holdSince = g_peerLoadingAt = now; g_prologueHeld = PrologueHoldOn(hash, pr);
+                g_waitPrimary = waitPrimary;
+                for (int k = 0; k < MAX_PLAYERS; ++k) { g_waitExtra[k] = waitExtra[k]; g_extraClock[k] = CoopRace::HoldClock{}; }
+            }
+            const char* who = HoldName(waitPrimary ? Net::PrimarySlot() : firstExtra);
             // only the prologue's wait (minutes, by their own chain) says so; the short wait for a slower load
             // is silent - the loading screens are held for each other already, this only evens out the rest
             if (prologueWait && pr.s.eventHash != hash) sprintf_s(g_startStatus, "waiting for %s to catch up", who);
@@ -717,36 +765,62 @@ static void StartSyncTickImpl(bool connected) {
         }
     }
     if (g_holding) {
-        // the other player still on the way: unloading the last world, loading this one, or in its intro
-        bool loading = pr.valid && CoopRace::PeerLoadingToStart(hash, pr.s.eventHash, pr.s.gameFlowState, pr.s.pad[0]);
-        if (loading) g_peerLoadingAt = now;
-        if (!connected || !pr.valid) ReleaseHold("the other player is gone");
-        else if (pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0])) ReleaseHold("both ready");
-        else if (PrologueHoldOn(hash, pr)) {
-            g_prologueHeld = true;
-            if (now - g_holdSince > 15 * 60 * 1000) ReleaseHold("waited 15 minutes in the prologue");
-            else if (!Prologue::WaitForPeer(true, Game::PrologueNow().step, PeerPrologue(), false))
-                ReleaseHold("the other player is not on the way here");
-            else {   // back in the menus for 30 s (quit their career): not coming
-                static DWORD menuSince = 0;
-                if (pr.s.gameFlowState != 3) menuSince = 0; else if (!menuSince) menuSince = now;
-                if (menuSince && now - menuSince > 30000) { menuSince = 0; ReleaseHold("the other player is in the menus"); }
+        const char* why = nullptr;      // the last player no longer waited for, and why
+        bool status = true;             // the "is loading" line is ours to set (not the prologue's)
+        int loadingSlot = -1;
+        if (g_waitPrimary) {
+            // the other player still on the way: unloading the last world, loading this one, or in its intro
+            bool loading = pr.valid && CoopRace::PeerLoadingToStart(hash, pr.s.eventHash, pr.s.gameFlowState, pr.s.pad[0]);
+            if (loading) { g_peerLoadingAt = now; loadingSlot = Net::PrimarySlot(); }
+            if (!connected || !pr.valid) why = "the other player is gone";
+            else if (pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0])) why = "both ready";
+            else if (PrologueHoldOn(hash, pr)) {
+                g_prologueHeld = true; status = false;
+                if (now - g_holdSince > 15 * 60 * 1000) why = "waited 15 minutes in the prologue";
+                else if (!Prologue::WaitForPeer(true, Game::PrologueNow().step, PeerPrologue(), false))
+                    why = "the other player is not on the way here";
+                else {   // back in the menus for 30 s (quit their career): not coming
+                    static DWORD menuSince = 0;
+                    if (pr.s.gameFlowState != 3) menuSince = 0; else if (!menuSince) menuSince = now;
+                    if (menuSince && now - menuSince > 30000) { menuSince = 0; why = "the other player is in the menus"; }
+                }
+            }
+            else if (g_prologueHeld && (g_prologueHeld = false, true)) { g_holdSince = g_peerLoadingAt = now; status = false; }   // they arrived: the usual 20 s to load from now
+            else if (CoopRace::StartHoldTimedOut((int)(now - g_holdSince), (int)(now - g_peerLoadingAt)))
+                why = now - g_holdSince >= (DWORD)CoopRace::kStartHoldLoadingMaxMs ? "waited 2 minutes" : "waited long enough";
+            else {
+                // roaming with no event, or in a different one, for 1.5 s: they are not coming
+                static DWORD elsewhereSince = 0;
+                bool elsewhere = pr.s.eventHash != hash && pr.s.gameFlowState == 6 && pr.s.hasCar && now - g_holdSince > 3000;
+                if (!elsewhere) elsewhereSince = 0; else if (!elsewhereSince) elsewhereSince = now;
+                if (elsewhere && now - elsewhereSince > 1500) { elsewhereSince = 0; why = "the other player is not joining"; }
+            }
+            if (why) {
+                g_waitPrimary = false;
+                if (Net::PlayerCount() >= 3) LOG("Start: not waiting for %s any more (%s)", HoldName(Net::PrimarySlot()), why);
             }
         }
-        else if (g_prologueHeld && (g_prologueHeld = false, true)) g_holdSince = g_peerLoadingAt = now;   // they arrived: the usual 20 s to load from now
-        else if (CoopRace::StartHoldTimedOut((int)(now - g_holdSince), (int)(now - g_peerLoadingAt)))
-            ReleaseHold(now - g_holdSince >= (DWORD)CoopRace::kStartHoldLoadingMaxMs ? "waited 2 minutes" : "waited long enough");
-        else {
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (!g_waitExtra[k]) continue;
+            const Net::Snapshot& x = Net::ExtraLatest(k);
+            CoopRace::HoldPeer hp{ connected && Net::ExtraConnected(k) && x.valid, x.s.eventHash, (int)x.s.gameFlowState, x.s.pad[0], x.s.hasCar != 0 };
+            CoopRace::HoldVerdict v = CoopRace::HoldPeerVerdict(hash, hp, now, g_holdSince, g_extraClock[k]);
+            if (v == CoopRace::kHoldWait) {
+                if (loadingSlot < 0 && CoopRace::PeerLoadingToStart(hash, hp.event, hp.flow, hp.stage)) loadingSlot = k;
+                continue;
+            }
+            g_waitExtra[k] = false;
+            why = v == CoopRace::kHoldReady ? "everyone ready" : v == CoopRace::kHoldGone ? "a player is gone"
+                : v == CoopRace::kHoldTimedOut ? "waited long enough" : "a player is not joining";
+            LOG("Start: not waiting for %s any more (%s)", HoldName(k), why);
+        }
+        bool waiting = g_waitPrimary;
+        for (int k = 0; k < MAX_PLAYERS; ++k) waiting = waiting || g_waitExtra[k];
+        if (!waiting) ReleaseHold(why ? why : "everyone ready");
+        else if (status) {
             // still loading (the last race's world, this one, or its intro cutscene): say so after 2 s
-            const std::string& pn = Net::Stats().peerName;
-            if (loading && now - g_holdSince > 2000)
-                sprintf_s(g_startStatus, "%s is loading", pn.empty() ? "the other player" : pn.c_str());
-            else if (!loading) g_startStatus[0] = 0;
-            // roaming with no event, or in a different one, for 1.5 s: they are not coming
-            static DWORD elsewhereSince = 0;
-            bool elsewhere = pr.s.eventHash != hash && pr.s.gameFlowState == 6 && pr.s.hasCar && now - g_holdSince > 3000;
-            if (!elsewhere) elsewhereSince = 0; else if (!elsewhereSince) elsewhereSince = now;
-            if (elsewhere && now - elsewhereSince > 1500) { elsewhereSince = 0; ReleaseHold("the other player is not joining"); }
+            if (loadingSlot >= 0 && now - g_holdSince > 2000) sprintf_s(g_startStatus, "%s is loading", HoldName(loadingSlot));
+            else if (loadingSlot < 0) g_startStatus[0] = 0;
         }
     }
 }
@@ -769,23 +843,30 @@ static bool LoadHoldWantedImpl() {
     void* parms = CurrentParms(&mode);
     const char* id = parms ? EventIdOf(parms) : nullptr;
     uint32_t hash = (parms && id) ? EventHashOf(parms) : 0;
-    const Net::Snapshot& pr = Net::Latest();
-    CoopRace::LoadHoldInputs in{};
-    in.enabled = Net::Stats().connected && g_coopLinked && g_cfg.startTogether;
-    in.event = hash;
-    in.prologue = Game::PrologueNow().inPrologue;
-    in.peerValid = pr.valid;
-    in.peerComing = pr.valid && hash && (pr.s.eventHash == hash || g_inviteHash == hash || (pr.s.eventHash == 0 && g_handledHash == hash));
-    in.peerEvent = pr.valid ? pr.s.eventHash : 0;
-    in.peerFlow = pr.valid ? pr.s.gameFlowState : 0;
-    in.peerStage = pr.valid ? pr.s.pad[0] : 0;
-    in.peerElsewhere = pr.valid && pr.s.gameFlowState == 6 && pr.s.hasCar && pr.s.eventHash != hash;
-    in.heldMs = g_loadHeld ? (int)(now - g_loadHeldSince) : 0;
-    bool hold = CoopRace::HoldLoadingScreen(in);
+    // each other player in the event (the partner first; 3+: every other player too)
+    CoopRace::LoadHoldInputs in[MAX_PLAYERS]{}; int slotOf[MAX_PLAYERS]; int n = 0;
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        bool primary = k == Net::PrimarySlot();
+        if ((k == Net::SelfSlot() && !primary) || (!primary && !Net::ExtraConnected(k))) continue;
+        const Net::Snapshot& pr = primary ? Net::Latest() : Net::ExtraLatest(k);
+        CoopRace::LoadHoldInputs& i = in[n]; slotOf[n] = k; ++n;
+        i.enabled = Net::Stats().connected && g_coopLinked && g_cfg.startTogether;
+        i.event = hash;
+        i.prologue = Game::PrologueNow().inPrologue;
+        i.peerValid = pr.valid;
+        i.peerComing = SlotComing(k, pr, hash);
+        i.peerEvent = pr.valid ? pr.s.eventHash : 0;
+        i.peerFlow = pr.valid ? pr.s.gameFlowState : 0;
+        i.peerStage = pr.valid ? pr.s.pad[0] : 0;
+        i.peerElsewhere = pr.valid && pr.s.gameFlowState == 6 && pr.s.hasCar && pr.s.eventHash != hash;
+        i.heldMs = g_loadHeld ? (int)(now - g_loadHeldSince) : 0;
+    }
+    bool hold = CoopRace::HoldLoadingScreenAny(in, n);
     if (hold && !g_loadHeld) {
         g_loadHeld = true; g_loadHeldSince = now;
-        const std::string& pn = Net::Stats().peerName;
-        LOG("Start: loaded first - the loading screen waits for %s", pn.empty() ? "the other player" : pn.c_str());
+        int who = Net::PrimarySlot();
+        for (int i = 0; i < n; ++i) if (CoopRace::HoldLoadingScreen(in[i])) { who = slotOf[i]; break; }
+        LOG("Start: loaded first - the loading screen waits for %s", HoldName(who));
     } else if (!hold && g_loadHeld) {
         LOG("Start: both loaded - the event starts (held the loading screen %.1f s)", (now - g_loadHeldSince) / 1000.f);
     }
@@ -833,24 +914,31 @@ const char* Game::StartStatus() { return g_startStatus; }
 // screen, a lost packet), their state says it too: they are in this same event again, racing from the
 // start, after we saw them out of it - then we press Restart on our results screen ourselves.
 static bool PressRestartOnResults();
-namespace { uint32_t g_peerOutOf = 0; DWORD g_peerBackAt = 0; bool g_peerBackPressed = false; }
+namespace { uint32_t g_peerOutOf[MAX_PLAYERS] = {}; DWORD g_peerBackAt[MAX_PLAYERS] = {}; bool g_peerBackPressed[MAX_PLAYERS] = {}; }
 static void PeerRestartByState(bool connected) {
     int mode = 0;
     void* parms = CurrentParms(&mode);
     uint32_t h = (parms && mode == 1) ? EventHashOf(parms) : 0;
-    const Net::Snapshot& pr = Net::Latest();
-    if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { if (!h) g_peerOutOf = 0; g_peerBackAt = 0; g_peerBackPressed = false; return; }
-    bool peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
-    bool peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
-    if (peerOut) { g_peerOutOf = h; g_peerBackAt = 0; g_peerBackPressed = false; return; }
-    if (g_peerOutOf != h || !peerFresh || g_peerBackPressed) return;
-    bool ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
-    if (!ourOver) { g_peerOutOf = 0; return; }                          // we restarted with them already
-    if (!g_peerBackAt) { g_peerBackAt = GetTickCount(); return; }
-    if (GetTickCount() - g_peerBackAt < 1500) return;                  // their message may still come
-    g_peerBackPressed = true;
-    if (PressRestartOnResults()) { g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); LOG("Race: the other player is racing this event again (no restart message came) - pressing Restart on our results screen too"); }
-    else { LOG("Race: the other player is racing this event again, but no results screen is up here - Restart there to join"); g_restartIgnoredNotice = true; }
+    // each other player (the partner, and 3+: every other player)
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        bool primary = k == Net::PrimarySlot();
+        if (k == Net::SelfSlot() && !primary) continue;
+        if (!primary && !Net::ExtraConnected(k)) { g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }   // (a new player in this slot starts over)
+        const Net::Snapshot& pr = primary ? Net::Latest() : Net::ExtraLatest(k);
+        if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { if (!h) g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
+        bool peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
+        bool peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
+        if (peerOut) { g_peerOutOf[k] = h; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
+        if (g_peerOutOf[k] != h || !peerFresh || g_peerBackPressed[k]) continue;
+        bool ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
+        if (!ourOver) { g_peerOutOf[k] = 0; continue; }                    // we restarted with them already
+        if (!g_peerBackAt[k]) { g_peerBackAt[k] = GetTickCount(); continue; }
+        if (GetTickCount() - g_peerBackAt[k] < 1500) continue;             // their message may still come
+        for (bool& b : g_peerBackPressed) b = true;                         // one press for everyone
+        if (PressRestartOnResults()) { g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(k, GetTickCount()); LOG("Race: %s is racing this event again (no restart message came) - pressing Restart on our results screen too", primary ? "the other player" : Net::SlotName(k)); }
+        else { LOG("Race: %s is racing this event again, but no results screen is up here - Restart there to join", primary ? "the other player" : Net::SlotName(k)); g_restartIgnoredNotice = true; g_restartNoticeFrom = primary ? -1 : k; }
+        return;
+    }
 }
 static void RestartTickImpl(bool connected) {
     __try { PeerRestartByState(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -888,7 +976,11 @@ void Game::PauseRuleTick(bool connected) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-bool Game::TakeRestartIgnoredNotice() { bool v = g_restartIgnoredNotice; g_restartIgnoredNotice = false; return v; }
+bool Game::TakeRestartIgnoredNotice(std::string* who) {
+    bool v = g_restartIgnoredNotice; g_restartIgnoredNotice = false;
+    if (who) *who = v && g_restartNoticeFrom >= 0 ? Net::SlotName(g_restartNoticeFrom) : "";
+    return v;
+}
 
 // The results / winner's screen's own Restart: its button sends 0xE1A57D51, which the post-race handler
 // (0x5A764C -> 0x5A7880) answers with its dismiss event (0x625870) and the restart - right away, or, with
@@ -912,17 +1004,19 @@ bool Game::InstallRestartSync() {
     InstallLoadHold();
     Net::OnRestart = [](uint32_t hash, uint32_t seq) {
         if (!g_coopLinked) return;
+        int from = Net::PacketFrom();
         __try {
             int mode = 0;
             void* parms = CurrentParms(&mode);
             uint8_t pending = 0;
             Mem::Read(0x91CF28, pending);
-            if (seq == g_peerRestartSeq) return;                              // a repeat of one we already handled
+            if (g_peerRestart.Repeat(from, seq)) return;                      // a repeat of one we already handled
             LOG("Race: the other player restarted (event %08X, ours %08X, mode %d, flow %d)", hash, EventHashOf(parms), mode, Game::GameFlowState());
             if (g_ownRestartAt && GetTickCount() - g_ownRestartAt < 2500) LOG("Race: ... we restarted at the same moment - nothing to do");
             if (hash && EventHashOf(parms) != hash) { LOG("Race: peer restarted a different event - ignored"); return; }
-            g_peerRestartSeq = seq;
+            g_peerRestart.Take(from, seq);
             if (g_ownRestartAt && GetTickCount() - g_ownRestartAt < 2500) return;   // we both restarted at once
+            if (g_peerRestart.JustRan(from, GetTickCount())) { LOG("Race: ... the same restart as another player's we just followed - nothing to do"); return; }
             if (Game::GameFlowState() != 6 || mode != 1 || pending) { LOG("Race: peer restarted, but we're not racing - ignored"); return; }
             {   // our race is over (finished, the results / winner's screen is up): the game's own restart from
                 // there goes through that screen - an ERestartRace queued now crashed (0x4E7D40, null object)
@@ -931,8 +1025,8 @@ bool Game::InstallRestartSync() {
                 // busted in this run (also when the other player's bust busted us): the race-over menu is up, and the
                 // same ERestartRace would crash there - the player presses Restart on it
                 if (fin || LocalBustedThisRun() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng")) {
-                    if (PressRestartOnResults()) { g_peerBackPressed = true; g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); LOG("Race: peer restarted - pressing Restart on our results screen too"); }
-                    else { LOG("Race: peer restarted, but our race is already over and no results screen is up - Restart there to join"); g_restartIgnoredNotice = true; }
+                    if (PressRestartOnResults()) { for (bool& b : g_peerBackPressed) b = true; g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(from, GetTickCount()); LOG("Race: peer restarted - pressing Restart on our results screen too"); }
+                    else { LOG("Race: peer restarted, but our race is already over and no results screen is up - Restart there to join"); g_restartIgnoredNotice = true; g_restartNoticeFrom = from; }
                     return;
                 }
             }
@@ -941,6 +1035,7 @@ bool Game::InstallRestartSync() {
             if (g_holding || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
             g_restartFromPeer = true; g_restartFromPeerAt = 0;
             if (!TriggerRestart()) { g_restartFromPeer = false; LOG("Race: restart failed"); return; }
+            g_peerRestart.Ran(from, GetTickCount());
             LOG("Race: peer restarted the race - restarting here too");
         } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Race: exception restarting"); }
     };
