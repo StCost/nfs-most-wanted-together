@@ -22,9 +22,20 @@ namespace Overlay {
     // The player markers (marker.inl sets them every frame): a tinted chevron over each other player's car, or at
     // the screen edge pointing at them (place: NetUtil::ProjectMarker). tex = the game's texture (IDirect3DTexture9*),
     // or null for a drawn one. Marker i is player slot i's.
-    struct Marker { bool show = false; NetUtil::MarkerPlace place{}; float scale = 1; uint32_t color = 0; void* tex = nullptr; };
+    // tag: the player's name tag ([UI] NameTags, 3 letters), drawn over the chevron; empty = none.
+    struct Marker { bool show = false; NetUtil::MarkerPlace place{}; float scale = 1; uint32_t color = 0; void* tex = nullptr; char tag[4] = {}; };
     constexpr int MAX_MARKERS = MAX_PLAYERS;
     void SetMarker(const Marker& m, int i = 0);
+
+    // Name tags at places of the game's HUD (the minimap blips, the pursuit bars): x, y in the HUD's 640x480
+    // units around the screen centre (+y down), h the text height in them. Above: centred over (x, y);
+    // Left / Right: ending at / starting from x, centred on y. Each group (TagGroup) is replaced as a whole
+    // and shows while it is set again within a few frames (so it goes when the HUD stops drawing it).
+    enum class TagAnchor : uint8_t { Above, Left, Right };
+    struct HudTag { char text[4] = {}; uint32_t color = 0; float x = 0, y = 0, h = 8; TagAnchor anchor = TagAnchor::Above; };
+    enum TagGroup { TagsMinimap, TagsBars, TagGroups };
+    constexpr int MAX_HUD_TAGS = MAX_PLAYERS;
+    void SetHudTags(TagGroup g, const HudTag* t, int n);
 
     IDirect3DDevice9* Device();
     HWND GameWindow();

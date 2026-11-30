@@ -100,6 +100,7 @@ You can play the prologue (the opening BMW races) together too: start a new care
 - [x] Spawn protection: two cars appearing on the same spot don't launch each other
 - [x] The other player on the minimap and on the world map (blips use each car's paint colour)
 - [x] A chevron in your partner's car colour over their car, or at the screen edge pointing at them (`[UI] FriendMarker`)
+- [x] Each other player's 3-letter name tag (e.g. `STC`) on their chevron, minimap blip and pursuit bar (`[UI] NameTags`)
 - [x] Car-to-car collisions with real impact: ram your partner and their car gets thrown on their screen too
 - [x] Your own names in the race standings
 - [x] Your partner's car shows brake lights, damage (dents, broken parts), steering and nitrous

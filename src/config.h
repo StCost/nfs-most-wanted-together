@@ -31,6 +31,7 @@ struct Config {
     bool        gameNotices = true;       // [UI] GameNotices - notices in the game's message line (centre of the screen; banner in cutscenes / menus)
     int         hideHudKey = 0x70;       /* VK_F1 */      // [UI] HideHudKey - hides the minimap (with heat) and the speedometer; 0 = off
     bool        friendMarker = true;      // [UI] FriendMarker - a chevron in the partner's car colour over their car (at the screen edge when off screen)
+    bool        nameTags = true;          // [UI] NameTags - each other player's 3-letter name tag on the chevron, the minimap blip and the pursuit bar
     int         noticeSeconds = 10;       // [UI] NoticeSeconds - how long a notice stays on screen (2..60)
     bool        gamepadHotplug = true;    // [Input] GamepadHotplug - pick up pads connected while the game runs
     bool        keepPadBindings = true;   // [Input] KeepPadBindings - starting without the pad keeps its bindings

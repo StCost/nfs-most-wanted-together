@@ -10,8 +10,82 @@
 //  0x579840 cdecl(bVector2* pos, bVector2* dir, ISimable*); 0x5675D0 Minimap::DrawIcon
 //  thiscall(pos*, dir*, FEObject* icon, bool pinToEdge); 0x514C70 cdecl(FEObject*) hides an icon.
 // ---------------------------------------------------------------------------
+#include "nametag.h"
+#include "fecopy.h"
+// [UI] NameTags: a player's 3-letter tag (nametag.h: the same on every game), "" for nobody / tags off.
+// Worked out again twice a second from the names of the players here (us included: a clash goes by slot).
+static const char* SlotTag(int slot) {
+    static NameTag::Tag tags[MAX_PLAYERS]; static DWORD at = 0;
+    if (slot < 0 || slot >= MAX_PLAYERS || !g_cfg.nameTags) return "";
+    DWORD now = GetTickCount();
+    if (!at || now - at >= 500) {
+        at = now | 1;
+        const char* names[MAX_PLAYERS] = {}; bool present[MAX_PLAYERS] = {};
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (k == Net::SelfSlot()) { names[k] = g_cfg.playerName.c_str(); present[k] = true; }
+            else { names[k] = Net::SlotName(k); present[k] = k == Net::PrimarySlot() ? Net::Stats().connected : Net::ExtraConnected(k); }
+        }
+        NameTag::All(names, present, MAX_PLAYERS, tags);
+    }
+    return tags[slot].s;
+}
+
 namespace {
     constexpr uintptr_t MinimapRacersCall = 0x59DD04, MinimapRacersFn = 0x57A110;
+
+    // The minimap blips' name tags: an icon's place is its position (data [7], [8]) plus its parent groups'
+    // (found by a walk of the HUD packages, again every 2 s); the tag goes over it.
+    struct IconBase { void* icon = nullptr; float x = 0, y = 0; DWORD at = 0; bool ok = false; };
+    IconBase g_iconBase[8];
+    Overlay::HudTag g_blipTags[Overlay::MAX_HUD_TAGS]; int g_blipTagN = 0;
+    bool ParentOffset(void* first, void* what, float px, float py, float& ox, float& oy, int depth, int& budget) {
+        for (void* o = first; o && --budget > 0; o = FECopy::Next(o)) {     // budget: objects looked at in all
+            if (!FECopy::Sane(o)) return false;
+            if (o == what) { ox = px; oy = py; return true; }
+            if (FECopy::Type(o) != 5 || depth >= 10) continue;
+            const float* d = (const float*)FECopy::Data(o);
+            if (!FECopy::Sane((void*)d, 0x24)) continue;
+            if (ParentOffset(FECopy::FirstChild(o), what, px + d[7], py + d[8], ox, oy, depth + 1, budget)) return true;
+        }
+        return false;
+    }
+    bool IconPlace(int slot, void* icon, float& x, float& y, float& half) {
+        IconBase& b = g_iconBase[slot];
+        DWORD now = GetTickCount();
+        if (b.icon != icon || now - b.at >= 2000) {
+            b.icon = icon; b.at = now; b.ok = false;
+            void* fe = nullptr;
+            if (Mem::Read(0x91CADC, fe) && fe)
+                for (const char* name : { "HUD_SingleRace.fng", "HUD.fng" }) {
+                    void* pkg = FECopy::FindPackage(fe, name);
+                    int budget = 3000;
+                    if (pkg && FECopy::Sane(pkg, 0x54) && ParentOffset(FECopy::TopLevel(pkg), icon, 0, 0, b.x, b.y, 0, budget)) { b.ok = true; break; }
+                }
+        }
+        const float* d = (const float*)FECopy::Data(icon);
+        if (!b.ok || !FECopy::Sane((void*)d, 0x24)) return false;
+        float sx = 0, sy = 0;
+        ((void(__cdecl*)(void*, float*, float*))0x515520)(icon, &sx, &sy);                 // FEngGetSize
+        x = b.x + d[7]; y = b.y + d[8]; half = sy > 0 && sy < 64 ? sy / 2 : 5.f;
+        return x == x && y == y && fabsf(x) < 1000 && fabsf(y) < 1000;
+    }
+    void AddBlipTag(int iconSlot, void* icon, int playerSlot, uint32_t color) {
+        const char* t = SlotTag(playerSlot);
+        if (!*t || g_blipTagN >= Overlay::MAX_HUD_TAGS) return;
+        __try {
+            float x, y, half;
+            if (!IconPlace(iconSlot, icon, x, y, half)) return;
+            Overlay::HudTag& h = g_blipTags[g_blipTagN++];
+            h = Overlay::HudTag{};
+            strncpy_s(h.text, t, 3);
+            h.color = color ? color : 0xFFFFFFFF; h.x = x; h.y = y - half - 0.5f; h.h = 9.f; h.anchor = Overlay::TagAnchor::Above;
+            for (bool moved = true; moved; ) {          // blips close together: the tags stack up instead of overlapping
+                moved = false;
+                for (int i = 0; i < g_blipTagN - 1; ++i)
+                    if (fabsf(g_blipTags[i].x - h.x) < 18.f && fabsf(g_blipTags[i].y - h.y) < h.h) { h.y = g_blipTags[i].y - h.h - 0.5f; moved = true; }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
 
     // Friend blips use the friend's BASE_PAINT RGB (Game::PeerBlipColor); 0 keeps the slot's own
     // colour. The 8 icon slots are shared with AI racers, so every other use of a slot gets the
@@ -62,6 +136,7 @@ namespace {
 
     void __fastcall hk_MinimapRacers(void* minimap, void*) {
         PaintLocalPlayer(minimap);
+        g_blipTagN = 0;
         int slot = 0;
         const int lists[2] = { (int)VL_AIRACERS, 7 /*REMOTE*/ };
         for (int list : lists) {
@@ -80,6 +155,8 @@ namespace {
                 ((void(__thiscall*)(void*, float*, float*, void*, bool))0x5675D0)(minimap, pos, dir, icon, list == 7);
                 int xk = 0; for (int k = 1; k < MAX_PLAYERS; ++k) if (g_xg[k].iv == iv) xk = k;
                 PaintSlot(slot, icon, IsFriendVehicle(iv), xk ? ExtraColor(xk) : 0);
+                if (g_coopLinked && (xk || IsFriendVehicle(iv)))
+                    AddBlipTag(slot, icon, xk ? xk : Net::PrimarySlot(), xk ? ExtraColor(xk) : Game::PeerBlipColor());
                 ++slot;
             }
         }
@@ -108,6 +185,7 @@ namespace {
                 ((void(__cdecl*)(float*, float*, void*))0x579840)(pos, dir, sim);
                 ((void(__thiscall*)(void*, float*, float*, void*, bool))0x5675D0)(minimap, pos, dir, icon, true);
                 PaintSlot(slot, icon, true);
+                if (g_coopLinked) AddBlipTag(slot, icon, Net::PrimarySlot(), Game::PeerBlipColor());
                 ++slot;
             }
         }
@@ -116,6 +194,7 @@ namespace {
             if (icon) ((void(__cdecl*)(void*))0x514C70)(icon);
         }
         PaintLocalPlayer(minimap);   // again after racer icons, in case a later draw reset the colour
+        Overlay::SetHudTags(Overlay::TagsMinimap, g_blipTags, g_blipTagN);
     }
 }
 

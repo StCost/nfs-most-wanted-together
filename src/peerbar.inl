@@ -51,6 +51,8 @@ namespace PB {
         return g < kGap ? g : kGap;
     }
     constexpr int kBars = MAX_PLAYERS - 1;  // every other player
+    // [UI] NameTags: the strip's top (our meter's place) and the tags' room beside it (the track: x -108..108)
+    constexpr float kStripY = 196.f, kTagX = 111.f, kTagH = 9.f;
     // a copy that failed (the HUD mid-load, a race HUD, an exception) is tried again this much later - never given
     // up for good: the same addresses come back with every race (a pursuit from a race kept no strip after it)
     constexpr DWORD kRetryMs = 10000;
@@ -390,6 +392,7 @@ namespace PB {
         }
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.downBackup[i], backup);
         DWORD now = GetTickCount();
+        Overlay::HudTag tags[kBars]; int nTags = 0;
         for (int i = 0; i < g.nb; ++i) {
             Bar& b = g.bar[i];
             bool on = i < shown;
@@ -407,7 +410,19 @@ namespace PB {
             b.shownAt = now;
             FillChase(b, b.shownV);
             Tint(b, thin, w[i].color);
+            if (w[i].tag[0]) {   // [UI] NameTags: beside the strip, every other one on the other side (no room otherwise)
+                Overlay::HudTag& t = tags[nTags++];
+                memcpy(t.text, w[i].tag, 4); t.text[3] = 0;
+                t.color = w[i].color ? w[i].color : 0xFFFFFFFF;
+                bool left = (i % 2) == 0;
+                t.anchor = left ? Overlay::TagAnchor::Left : Overlay::TagAnchor::Right;
+                t.x = left ? -kTagX : kTagX;
+                t.y = kStripY + StripDown(i + first, gap) + (thin ? kThinH : kFull) / 2;
+                float room = shown > 2 ? 2 * (kThinH + gap) - 1.f : 10.f;    // two rows between tags on one side
+                t.h = room < kTagH ? room : kTagH;
+            }
         }
+        Overlay::SetHudTags(Overlay::TagsBars, tags, nTags);
         return shown;
     }
     // test: "peerbar dump" - every object of the meter and of the copies, to the log
@@ -492,6 +507,7 @@ static bool PeerBarForced(PeerBarWant* w, int* n) {
         while (v < -100) v += 200;
         w[i].value = v;
         w[i].color = i ? ExtraColor(i + 1) : Game::PeerBlipColor();
+        if (g_cfg.nameTags) sprintf_s(w[i].tag, "P%d", i + 2);
     }
     return true;
 }

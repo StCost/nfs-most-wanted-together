@@ -86,7 +86,10 @@ void Game::MarkerTick(bool linked) {
     Overlay::Marker m[MAX_PLAYERS];
     const char* why = g_ok ? MarkerTickSafe(linked, m) : "game not hooked";
     if (why) m[Net::PrimarySlot()] = Overlay::Marker{};
-    for (int k = 0; k < MAX_PLAYERS; ++k) Overlay::SetMarker(m[k], k);
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        if (m[k].show) strncpy_s(m[k].tag, SlotTag(k), 3);        // [UI] NameTags
+        Overlay::SetMarker(m[k], k);
+    }
     bool others = false;                // 3+ players: the others' chevrons can show without the partner's
     for (int k = 0; k < MAX_PLAYERS; ++k) if (k != Net::PrimarySlot() && m[k].show) others = true;
     const char* w = why ? why : "";

@@ -272,6 +272,127 @@ namespace {
         dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, tq, sizeof(Vtx));
     }
 
+    // ---- name tags ([UI] NameTags): the over-the-chevron tags, the minimap's and the pursuit bars' ----
+    // Each tag's text is drawn once (GDI, white) into a cell of one texture and tinted when drawn.
+    constexpr int TAG_TW = 512, TAG_TH = 256, TAG_CW = 96, TAG_CH = 32, TAG_COLS = TAG_TW / TAG_CW;
+    constexpr int TAG_CELLS = TAG_COLS * (TAG_TH / TAG_CH);
+    IDirect3DTexture9* g_tagTex = nullptr;
+    char g_tagText[TAG_CELLS][4] = {}; int g_tagW[TAG_CELLS] = {}; int g_tagN = 0;
+    Overlay::HudTag g_hudTag[Overlay::TagGroups][Overlay::MAX_HUD_TAGS];
+    int g_hudTagN[Overlay::TagGroups] = {}; DWORD g_hudTagAt[Overlay::TagGroups] = {};
+    constexpr DWORD kHudTagKeepMs = 250;       // a group not set again for this long is gone
+
+    // the cell holding this text (drawn into a free one when new; a full texture starts over), -1 none
+    int TagCell(IDirect3DDevice9* dev, const char* text) {
+        for (int i = 0; i < g_tagN; ++i) if (!strcmp(g_tagText[i], text)) return i;
+        if (!g_tagTex) {
+            if (FAILED(dev->CreateTexture(TAG_TW, TAG_TH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &g_tagTex, nullptr))) { g_tagTex = nullptr; return -1; }
+            g_tagN = 0;
+        }
+        if (g_tagN >= TAG_CELLS) g_tagN = 0;
+        int c = g_tagN;
+        HDC dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = TAG_CW; bi.bmiHeader.biHeight = -TAG_CH;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        HBITMAP bmp = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        if (!bmp || !bits) { if (bmp) DeleteObject(bmp); if (dc) DeleteDC(dc); return -1; }
+        HGDIOBJ oldBmp = SelectObject(dc, bmp);
+        HFONT font = CreateFontA(-26, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH | FF_SWISS, "Arial");
+        HGDIOBJ oldFont = SelectObject(dc, font);
+        memset(bits, 0, TAG_CW * TAG_CH * 4);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        RECT rc{ 0, 0, TAG_CW, TAG_CH };
+        DrawTextA(dc, text, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        RECT calc{ 0, 0, TAG_CW, TAG_CH };
+        DrawTextA(dc, text, -1, &calc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        GdiFlush();
+        bool ok = false;
+        RECT cell{ (c % TAG_COLS) * TAG_CW, (c / TAG_COLS) * TAG_CH, (c % TAG_COLS + 1) * TAG_CW, (c / TAG_COLS + 1) * TAG_CH };
+        D3DLOCKED_RECT lr;
+        if (SUCCEEDED(g_tagTex->LockRect(0, &lr, &cell, 0))) {
+            const uint32_t* src = (const uint32_t*)bits;
+            for (int y = 0; y < TAG_CH; ++y) {
+                uint32_t* dst = (uint32_t*)((uint8_t*)lr.pBits + y * lr.Pitch);
+                for (int x = 0; x < TAG_CW; ++x) dst[x] = ((src[y * TAG_CW + x] & 0xFF) << 24) | 0x00FFFFFF;
+            }
+            g_tagTex->UnlockRect(0);
+            ok = true;
+        }
+        SelectObject(dc, oldFont); SelectObject(dc, oldBmp);
+        DeleteObject(font); DeleteObject(bmp); DeleteDC(dc);
+        if (!ok) return -1;
+        strncpy_s(g_tagText[c], text, 3);
+        g_tagW[c] = std::max(1, std::min((int)calc.right, TAG_CW));
+        ++g_tagN;
+        return c;
+    }
+
+    // one tag: (ax, ay) the anchor point in pixels, h the box height in pixels; kept on screen
+    void DrawTag(IDirect3DDevice9* dev, float W, float H, const char* text, uint32_t color, float ax, float ay, float h,
+                 Overlay::TagAnchor a) {
+        if (!text[0] || h < 4.f) return;
+        int c = TagCell(dev, text);
+        if (c < 0) return;
+        const float sc = h / TAG_CH, tw = g_tagW[c] * sc, pad = 3.f * sc + 1.f;
+        float x0 = a == Overlay::TagAnchor::Left ? ax - tw - pad : a == Overlay::TagAnchor::Right ? ax + pad : ax - tw / 2;
+        float y0 = a == Overlay::TagAnchor::Above ? ay - h : ay - h / 2;
+        x0 = std::max(pad, std::min(x0, W - tw - pad));
+        y0 = std::max(0.f, std::min(y0, H - h));
+        x0 = floorf(x0); y0 = floorf(y0);
+        SetupStates(dev);
+        dev->SetTexture(0, nullptr);
+        dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
+        const DWORD bg = 0xA8000000;
+        Vtx q[4] = { { x0 - pad - .5f, y0 - .5f, 0, 1, bg, 0, 0 }, { x0 + tw + pad - .5f, y0 - .5f, 0, 1, bg, 0, 0 },
+                     { x0 - pad - .5f, y0 + h - .5f, 0, 1, bg, 0, 0 }, { x0 + tw + pad - .5f, y0 + h - .5f, 0, 1, bg, 0, 0 } };
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vtx));
+        dev->SetTexture(0, g_tagTex);
+        dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+        dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        const float u0 = (float)((c % TAG_COLS) * TAG_CW) / TAG_TW, v0 = (float)((c / TAG_COLS) * TAG_CH) / TAG_TH;
+        const float u1 = u0 + (float)g_tagW[c] / TAG_TW, v1 = v0 + (float)TAG_CH / TAG_TH;
+        const DWORD fg = 0xFF000000 | (color ? (color & 0x00FFFFFF) : 0x00FFFFFF);
+        Vtx t[4] = { { x0 - .5f, y0 - .5f, 0, 1, fg, u0, v0 }, { x0 + tw - .5f, y0 - .5f, 0, 1, fg, u1, v0 },
+                     { x0 - .5f, y0 + h - .5f, 0, 1, fg, u0, v1 }, { x0 + tw - .5f, y0 + h - .5f, 0, 1, fg, u1, v1 } };
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, t, sizeof(Vtx));
+        dev->SetTexture(0, nullptr);
+    }
+
+    // The HUD's 640x480 units -> pixels: stretched over the whole screen as the plain game draws it; with the
+    // Widescreen Fix loaded, 4:3 in the middle (bottom-centre parts such as the pursuit bars are where they
+    // were either way).
+    void HudToScreen(float x, float y, float W, float H, float& sx, float& sy) {
+        static int wsf = -1;
+        if (wsf < 0) wsf = GetModuleHandleA("NFSMostWanted.WidescreenFix.asi") ? 1 : 0;
+        const float ys = H / 480.f, xs = wsf ? ys : W / 640.f;
+        sx = W / 2 + x * xs; sy = H / 2 + y * ys;
+    }
+    void DrawHudTags(IDirect3DDevice9* dev, UINT bbW, UINT bbH) {
+        const DWORD now = GetTickCount();
+        const float W = (float)bbW, H = (float)bbH;
+        for (int g = 0; g < Overlay::TagGroups; ++g) {
+            Overlay::HudTag t[Overlay::MAX_HUD_TAGS]; int n;
+            EnterCriticalSection(&g_textCs);
+            n = now - g_hudTagAt[g] <= kHudTagKeepMs ? g_hudTagN[g] : 0;
+            for (int i = 0; i < n; ++i) t[i] = g_hudTag[g][i];
+            LeaveCriticalSection(&g_textCs);
+            for (int i = 0; i < n; ++i) {
+                float sx, sy;
+                HudToScreen(t[i].x, t[i].y, W, H, sx, sy);
+                DrawTag(dev, W, H, t[i].text, t[i].color, sx, sy, t[i].h * H / 480.f, t[i].anchor);
+            }
+        }
+    }
+
     // ---- the player markers (marker.inl sets them every frame) ----
     // The game's thin chevron (ARROW_SKINNIER, white with a dark rim; its tip is on the texture's left
     // edge) tinted with the partner's paint colour, see-through: over their car pointing down, or at the
@@ -327,6 +448,11 @@ namespace {
             Arm(0.08f, rim, 0.05f); Arm(0.92f, rim, 0.05f);
             Arm(0.12f, col, 0.f);   Arm(0.88f, col, 0.f);
         }
+        if (m.tag[0]) {                     // the name tag over the chevron (under it at the top edge)
+            float th = std::max(H * 0.022f, std::min(size * 0.42f, H * 0.034f));
+            if (cy - s - th >= 0.f) DrawTag(dev, W, H, m.tag, rgb, cx, cy - s, th, Overlay::TagAnchor::Above);
+            else DrawTag(dev, W, H, m.tag, rgb, cx, cy + s + th, th, Overlay::TagAnchor::Above);
+        }
     }
 
     IDirect3DStateBlock9* g_sb = nullptr; IDirect3DDevice9* g_sbDev = nullptr;
@@ -354,6 +480,7 @@ namespace {
         else if (g_sb && FAILED(g_sb->Capture())) { g_sb->Release(); g_sb = nullptr; }
         if (g_sb && SUCCEEDED(dev->BeginScene())) {
             for (int i = 0; i < Overlay::MAX_MARKERS; ++i) DrawMarker(dev, bd.Width, bd.Height, i);
+            DrawHudTags(dev, bd.Width, bd.Height);
             if (g_visible) DrawOverlay(dev);
             DrawTogether(dev, bd.Width, bd.Height);
             dev->EndScene();
@@ -468,6 +595,7 @@ namespace {
         if (gameDev && gameDev != g_dev) {
             LOG("Game device changed %p -> %p", g_dev, gameDev);
             if (g_tgTex) { g_tgTex->Release(); g_tgTex = nullptr; }
+            if (g_tagTex) { g_tagTex->Release(); g_tagTex = nullptr; } g_tagN = 0;
             if (g_sb) { g_sb->Release(); g_sb = nullptr; }
             g_dev = gameDev;
         }
@@ -515,6 +643,7 @@ namespace {
         if (SUCCEEDED(hr) && out && *out) {
             if (g_tex) { g_tex->Release(); g_tex = nullptr; } // new device: drop old textures
             if (g_tgTex) { g_tgTex->Release(); g_tgTex = nullptr; }
+            if (g_tagTex) { g_tagTex->Release(); g_tagTex = nullptr; } g_tagN = 0;
             if (g_sb) { g_sb->Release(); g_sb = nullptr; }
             g_dev = *out;
             HookDevice(g_dev);
@@ -586,6 +715,16 @@ void Overlay::SetText(const std::string& text) {
 void Overlay::SetVisible(bool v) { g_visible = v; }
 void Overlay::Screenshot(const std::string& path, bool withOverlay) { g_shotOverlay = withOverlay; g_shotPath = path; }
 bool Overlay::IsVisible() { return g_visible; }
+
+void Overlay::SetHudTags(TagGroup g, const HudTag* t, int n) {
+    if (g < 0 || g >= TagGroups) return;
+    if (n > MAX_HUD_TAGS) n = MAX_HUD_TAGS;
+    EnterCriticalSection(&g_textCs);
+    for (int i = 0; i < n; ++i) { g_hudTag[g][i] = t[i]; g_hudTag[g][i].text[3] = 0; }
+    g_hudTagN[g] = n < 0 ? 0 : n;
+    g_hudTagAt[g] = GetTickCount();
+    LeaveCriticalSection(&g_textCs);
+}
 IDirect3DDevice9* Overlay::Device() { return g_dev; }
 HWND Overlay::GameWindow() { return g_gameWnd; }
 void Overlay::SetCloseCallback(void (*cb)()) { g_onClose = cb; }
