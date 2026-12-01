@@ -64,6 +64,29 @@ You can play the prologue (the opening BMW races) together too: start a new care
 
 </details>
 
+<details><summary><h2>Compared with other multiplayer options</h2></summary>
+
+
+MW Together aims for the vanilla game played together. Other projects, from their own pages (not tested by us):
+
+| | **MW Together** | **Most Wanted Online (MWO)** | **Original online, self-hosted server** | **Vanilla LAN** |
+|---|---|---|---|---|
+| Career | ✅ The game's own career, together | ⚠️ Altered: own cars, races and online content | ❌ Lobby races only | ❌ Single player only |
+| Menus and screens | ✅ The game's own | ⚠️ Changed | ✅ Original lobby | ✅ Original |
+| Free roam together | ✅ With traffic | ✅ | ❌ | ❌ |
+| Police | ✅ Shared: same heat, cops, busts and escapes | ⚠️ Players can drive as cops; AI cops are not shared | ❌ | ❌ |
+| Races vs AI together | ✅ Same opponents and start; one wins, both win | ❌ Player races | ❌ | ❌ |
+| Collisions between players | ✅ Synced | ⚠️ Not in sync | ? | ? |
+| Your own save | ✅ Each keeps their career save | ❌ Server account | ❌ | ❌ |
+| Players | Up to 8 | Races up to 16, free roam more | 4 | 4 |
+| Account | ✅ None | ⚠️ Needed for the PC client | ⚠️ On your server | ✅ None |
+| Server | ✅ One player hosts | ❌ Central servers | ⚠️ A Linux server you run | ✅ None |
+| Connection | LAN, VPN or direct IP | Internet | Internet / your server | LAN |
+| Other mods | ASI mod next to speed.exe | ❌ No client-side mods | Conflicts with plugins patching the same code | ✅ |
+
+
+</details>
+
 <details open><summary><h2>Community</h2></summary>
 
 
