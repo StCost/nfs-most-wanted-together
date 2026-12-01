@@ -779,3 +779,45 @@ TEST(race_standings_rows_follow_the_local_racer) {
     // odd input: the game's rows
     CHECK(RowPlace(2, 8, 9) == 3); CHECK(RowPlace(2, 8, -1) == 3); CHECK(RowPlace(4, 8, 6) == 5); CHECK(RowPlace(-1, 8, 6) == 0);
 }
+
+namespace {
+    int g_ids[16];
+    const void* Id(int i) { return &g_ids[i]; }
+}
+TEST(race_intro_cast) {
+    using namespace CoopRace;
+    // ids: 1..4 AI racers, 5 rival, 6 helper, 10.. players
+    IntroCast c;
+    // two players, three AI: car2/car3 go to the players, those AI take the players' later names
+    const void* p2[] = { Id(10), Id(11) };
+    IntroCastStart(c, p2, 2);
+    CHECK(IntroCastFor(c, Id(1), true, false) == Id(10));
+    CHECK(IntroCastFor(c, Id(2), true, false) == Id(11));
+    CHECK(IntroCastFor(c, Id(3), true, false) == Id(3));     // no player left
+    CHECK(IntroCastFor(c, Id(10), false, true) == Id(1));
+    CHECK(IntroCastFor(c, Id(11), false, true) == Id(2));
+    // a rival and a helper keep their parts; the player goes to the next normal AI
+    IntroCastStart(c, p2, 1);
+    CHECK(IntroCastFor(c, Id(5), false, false) == Id(5));
+    CHECK(IntroCastFor(c, Id(6), false, false) == Id(6));
+    CHECK(IntroCastFor(c, Id(10), false, true) == Id(10));   // rival race: no normal AI before the player's own name
+    // more players than AI: the rest keep their own names
+    const void* p3[] = { Id(10), Id(11), Id(12) };
+    IntroCastStart(c, p3, 3);
+    CHECK(IntroCastFor(c, Id(1), true, false) == Id(10));
+    CHECK(IntroCastFor(c, Id(10), false, true) == Id(1));
+    CHECK(IntroCastFor(c, Id(11), false, true) == Id(11));
+    CHECK(IntroCastFor(c, Id(12), false, true) == Id(12));
+    // solo / not linked: nothing moves
+    IntroCastStart(c, nullptr, 0);
+    CHECK(IntroCastFor(c, Id(1), true, false) == Id(1));
+    CHECK(IntroCastFor(c, Id(2), true, false) == Id(2));
+    // the partner already in the AI range (the first AI racer): it keeps car2 and leaves the queue, so the
+    // next AI goes to the next player, not to the partner again
+    IntroCastStart(c, p2, 2);
+    CHECK(IntroCastFor(c, Id(10), false, true) == Id(10));
+    CHECK(IntroCastFor(c, Id(1), true, false) == Id(11));
+    CHECK(IntroCastFor(c, Id(2), true, false) == Id(2));
+    CHECK(IntroCastFor(c, Id(11), false, true) == Id(1));
+    CHECK(IntroCastFor(c, nullptr, true, false) == nullptr);
+}
