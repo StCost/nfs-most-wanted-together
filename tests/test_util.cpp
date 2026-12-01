@@ -479,7 +479,7 @@ TEST(util_validation_rejects_bad_floats) {
     b = s; b.heat100 = 0xFFFF;             CHECK(!ValidCarState(b));
     b = s; b.coolLeft10 = MAX_COOL_LEFT10 + 1; CHECK(!ValidCarState(b));
     b = s; b.pursuitFlags = PURSUIT_HIDING; CHECK(ValidCarState(b));    // hiding spot (bit 0x40)
-    b = s; b.pursuitFlags = 0x80;          CHECK(!ValidCarState(b));
+    b = s; b.pursuitFlags = PURSUIT_SAFEHOUSE; CHECK(ValidCarState(b)); // safehouse entry (bit 0x80): all 8 bits in use
     b = s; b.racePct = 100.0f; b.laps = 3; CHECK(ValidCarState(b));    // a finished race
 
     TrafficEntry e = th::MakeTrafficEntry(1, 100.0f);

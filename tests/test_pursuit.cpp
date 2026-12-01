@@ -439,7 +439,7 @@ TEST(pursuit_state_bad_fields_are_dropped) {
     bad.s.heat100 = 60000;                                // absurd heat: the whole state is refused
     th::Inject(bad);
     bad = th::MakeState(7, 1.2f, 12, 0);
-    bad.s.pursuitFlags = 0xF0;
+    bad.s.coolLeft10 = MAX_COOL_LEFT10 + 1;               // cooldown past its limit: refused too
     th::Inject(bad);
     CHECK_EQ(Net::Latest().seq, 5);
     CHECK_EQ(Net::Latest().s.heat100, 200);
@@ -850,4 +850,22 @@ TEST(pursuit_new_pursuit_grace) {
     CHECK(!StartNewPursuitGrace(true, false, true, false, 4, false));  // alone / SharedPursuits=0 / an event
     CHECK(!StartNewPursuitGrace(false, false, true, true, 4, false));
     CHECK(!StartNewPursuitGrace(true, true, true, true, 4, false));    // still there
+}
+
+TEST(pursuit_safehouse_follow) {
+    using namespace SharedPursuit;
+    // the signal: on for a while after the entry, also across the tick counter wrap; never without an entry
+    CHECK(!SafehouseSignal(0, 5000));
+    CHECK(SafehouseSignal(1000, 1000 + SAFEHOUSE_SIGNAL_MS - 1));
+    CHECK(!SafehouseSignal(1000, 1000 + SAFEHOUSE_SIGNAL_MS));
+    CHECK(SafehouseSignal(0xFFFFF000u, 0x00000800u));
+    // follow: their signal, their pursuit was shared with ours, ours still runs, free roam, no results screen, once
+    CHECK(FollowIntoSafehouse(true, true, true, true, false, false));
+    CHECK(!FollowIntoSafehouse(false, true, true, true, false, false));
+    CHECK(!FollowIntoSafehouse(true, false, true, true, false, false));   // a pursuit of ours they were never in
+    CHECK(!FollowIntoSafehouse(true, true, false, true, false, false));   // we have none (or busted)
+    CHECK(!FollowIntoSafehouse(true, true, true, false, false, false));   // in an event
+    CHECK(!FollowIntoSafehouse(true, true, true, true, true, false));
+    CHECK(!FollowIntoSafehouse(true, true, true, true, false, true));     // already followed
+    CHECK((PURSUIT_SAFEHOUSE & PURSUIT_KNOWN_BITS) == PURSUIT_SAFEHOUSE);
 }

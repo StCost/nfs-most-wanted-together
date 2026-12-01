@@ -289,6 +289,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "speedtrap") r = Game::DebugMilestones("speedtrap");
                     else if (c == "pursuit") r = Game::DebugForcePursuit();
                     else if (c == "nosheld") r = Game::DebugNosHeld();
+                    else if (c == "safehouse") r = Game::DebugEnterSafehouse();
                     else if (c == "clone") r = Game::DebugSpawnClone();
                     else if (c == "unclone") r = Game::DebugKillClone();
                     else if (c.rfind("shot+ ", 0) == 0) { Overlay::Screenshot(c.substr(6), true); r = "screenshot with the overlay"; }

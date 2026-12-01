@@ -146,5 +146,6 @@ namespace Game {
 #ifdef MWT_DEVTOOLS
     std::string DebugFakeFriend(); // test: spawn a purple-paint friend car + blip (no second PC)
     std::string DebugNosHeld();    // test 'nosheld': the autopilot holds nitrous all the time, also on an empty tank
+    std::string DebugEnterSafehouse(); // test 'safehouse': the game's own safehouse entry on our pursuit (as if we drove in)
 #endif
 }
