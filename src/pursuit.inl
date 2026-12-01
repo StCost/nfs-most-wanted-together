@@ -430,7 +430,10 @@ namespace {
         return Mem::PatchPointer((void*)EndInSafehouseSlot, (void*)&hk_EndPursuitEnteringSafehouse) != nullptr;
     }
     void EnterSafehouseWithPartner(void* pursuit) {
-        __try { ((void(__thiscall*)(void*))EndInSafehouseFn)(pursuit); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        __try {
+            PWrite<float>(pursuit, P_BustTimer, 0.f);   // a near-full bust meter must not bust us on the next tick (status 3 over 4)
+            ((void(__thiscall*)(void*))EndInSafehouseFn)(pursuit);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 
     bool FreeRoamHere() {
