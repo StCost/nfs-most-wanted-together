@@ -204,6 +204,25 @@ namespace {
         return false;
     }
 
+    // In a race (client, SharedInRaces) the game deactivated the cars of ours that show the host's (IVehicle
+    // slot 33 Deactivate, 0x6693C0: out of the lists, then the traffic manager re-uses the car for new traffic,
+    // 0x426380 takes inactive cars), and another car of ours was pulled in: the host's cars kept swapping cars,
+    // popping in and out (drag races). A car of ours stays active while it shows one of the host's in the world.
+    constexpr uintptr_t VT_PVehicleDeactivate = 0x8AA828 + 33 * 4, PVehicleDeactivateFn = 0x6693C0;
+    int g_deactivateKept = 0;   // statistics
+    void __fastcall hk_PVehicleDeactivate(void* iv, void*) {
+        bool keep = false;
+        __try {
+            if (SharedRaceTraffic() && Game::GameFlowState() == 6 && !NisActive())
+                for (auto& m : g_mirrors) if (m.used && m.bound && m.iv == iv) { keep = true; break; }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { keep = false; }
+        if (keep) {
+            if (g_deactivateKept++ < 3) LOG("Traffic: kept our car %p active - it shows a host car in the race (deactivate from %p)", iv, _ReturnAddress());
+            return;
+        }
+        ((void(__thiscall*)(void*))PVehicleDeactivateFn)(iv);
+    }
+
     using NetUtil::CLIENT_ID_BIT;   // ids of cars owned by the client (its pursuit cops), see netutil.h
 
     double g_lastTrafficPkt = 0;   // local ms of the owner's last traffic packet
@@ -883,6 +902,9 @@ bool Game::InstallTrafficHooks() {
         bool t = PatchCallChecked(TrafficSpotCallSite, TrafficSpotBlockedFn, (void*)&hk_TrafficSpotBlocked);
         int cops = 0;
         for (uintptr_t site : CopSpotCallSites) cops += PatchCallChecked(site, CopSpotOkFn, (void*)&hk_CopSpotOk) ? 1 : 0;
+        const uint32_t was = PVehicleDeactivateFn, now = (uint32_t)(uintptr_t)&hk_PVehicleDeactivate;
+        LOG("Traffic: races - our cars that show the host's stay active (deactivate %s)",
+            Mem::PatchBytes(VT_PVehicleDeactivate, &was, &now, 4) ? "hooked" : "FAIL");
         LOG("Traffic: new traffic / cops never right in front of the other player - spot checks hooked: traffic %s, cops %d/4 (NoSpawnNearPlayers=%d)",
             t ? "ok" : "FAIL", cops, (int)g_cfg.trafficNoSpawnNearPlayers);
     }
@@ -1201,8 +1223,16 @@ static int MaintainMirrors(double now) {
     int spawned = 0, alive = 0, freed = 0;
     g_viewWaiting = 0;
     if (SharedRaceTraffic()) {
+        static int unboundLogs = 0;
         for (auto& m : g_mirrors)   // the game removed a car we followed with: find another one
-            if (m.used && m.bound && m.iv && (!ListContainsOne(VL_AITRAFFIC, m.iv) || m.iv == LocalVehicle())) { m.iv = nullptr; m.bound = false; }   // gone, or the address now holds another kind of car
+            if (m.used && m.bound && m.iv && (!ListContainsOne(VL_AITRAFFIC, m.iv) || m.iv == LocalVehicle())) {   // gone, or the address now holds another kind of car
+                if (unboundLogs < 10) {
+                    ++unboundLogs;
+                    LOG("Traffic: our car %p that showed the host's car %u is gone (%s) - another one takes over", m.iv, (unsigned)m.id,
+                        m.iv == LocalVehicle() ? "it is our car now" : !ListContains(-1, m.iv) ? "removed" : "not traffic any more");
+                }
+                m.iv = nullptr; m.bound = false;
+            }
         BindRaceTraffic();
     }
     // The other player's own car comes first: no mirror spawns until it exists, and when its spawn
@@ -1888,7 +1918,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
             if (nextLog - now > 10000) nextLog = now;   // the sim clock restarted (world reload)
             if ((bound != g_raceLastBound || waiting != g_raceLastWaiting) && now >= nextLog) {
                 g_raceLastBound = bound; g_raceLastWaiting = waiting; nextLog = now + 5000;
-                LOG("Traffic: in a race - mirroring the host's traffic (%d cars, %d of the host's without a car here)", bound, waiting);
+                LOG("Traffic: in a race - mirroring the host's traffic (%d cars, %d of the host's without a car here; kept active %d time(s))", bound, waiting, g_deactivateKept);
             }
         }
         TrafficSyncSummary(now, myPos);
