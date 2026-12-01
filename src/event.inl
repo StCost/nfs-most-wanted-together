@@ -632,6 +632,8 @@ namespace {
         g_primaryMenuSince = 0;
         LOG("Start: go (%s, waited %.1f s)", why, (GetTickCount() - g_holdSince) / 1000.f);
     }
+    // a fault in the hold tick: let go of the hold all the same, its pause request too (left set, the game stayed paused)
+    void ReleaseHoldSafe() { __try { ReleaseHold("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; } }
 }
 
 // coming = already in this event, or still on the way to it (no event yet and we invited them /
@@ -1014,7 +1016,7 @@ void Game::PauseRuleTick(bool connected) {
             for (int k = 0; k < MAX_PLAYERS; ++k) parts[n++] = { g_waitExtra[k], now - g_extraSince[k], g_extraChain[k] };
             if (CoopRace::StartHoldSafetyOver(parts, n, now - g_holdSince, g_prologueHeld)) ReleaseHold("safety limit");
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ReleaseHoldSafe(); }
     __try {
         StartSyncTickImpl(connected);
         // while we wait on the grid, or a story scene holds / plays over the world, the pause must bite

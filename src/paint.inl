@@ -130,10 +130,10 @@ static void* CarPartByIndex(int16_t index) {
 uint32_t Game::LocalBlipColor() { return g_blipLocal; }
 uint32_t Game::PeerBlipColor()  { return g_blipPeer; }
 
-void Game::RefreshBlipColors() {
+void Game::RefreshBlipColors(bool force) {
     static DWORD next = 0;   // once a second: a paint change shows within it, and a colour that resolves to 0 isn't looked up every frame
     DWORD now = GetTickCount();
-    if (!Tick::Due(now, next)) return;
+    if (!force && !Tick::Due(now, next)) return;
     next = now + 1000;
     __try {
         CarInfo me{};
@@ -236,7 +236,7 @@ static bool DebugFakeFriendImpl(char* out, size_t n) {
         g_haveDebugFriend = true;
         g_blipPeer = 0;
         g_blipPeerHash = 0;
-        Game::RefreshBlipColors();
+        Game::RefreshBlipColors(true);
 
         int lr = 0, lg = 0, lb = 0;
         int16_t lidx = Paint::BasePaintIndex(me.custom, CUSTOM_RECORD_SIZE);
