@@ -9,8 +9,10 @@ namespace {
     constexpr uintptr_t QueueNisStreamFn = 0x4E7D30, QueueNisStreamCall1 = 0x4B8CC1, QueueNisStreamCall2 = 0x4B8CDC;
     bool __fastcall hk_QueueNisStream(void* self, void*, uint32_t a, int b, bool c, bool d) {
         if (!self) {
-            static bool logged = false;
-            if (!logged) { logged = true; LOG("Sound: no cutscene sound stream for the race intro sound - skipped (the game would crash)"); }
+            static unsigned skipped = 0;   // counted: a growing number means the intro sound keeps missing
+            ++skipped;
+            if (skipped <= 3 || (skipped & (skipped - 1)) == 0)
+                LOG("Sound: no cutscene sound stream for the race intro sound - skipped (the game would crash), %u so far", skipped);
             return false;
         }
         return ((bool(__thiscall*)(void*, uint32_t, int, bool, bool))QueueNisStreamFn)(self, a, b, c, d);
