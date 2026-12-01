@@ -32,7 +32,8 @@ namespace Overlay {
     // Left / Right: ending at / starting from x, centred on y. Each group (TagGroup) is replaced as a whole
     // and shows while it is set again within a few frames (so it goes when the HUD stops drawing it).
     enum class TagAnchor : uint8_t { Above, Left, Right };
-    struct HudTag { char text[4] = {}; uint32_t color = 0; float x = 0, y = 0, h = 8; TagAnchor anchor = TagAnchor::Above; };
+    struct HudTag { char text[4] = {}; uint32_t color = 0; float x = 0, y = 0, h = 8; TagAnchor anchor = TagAnchor::Above;
+                    uint8_t alpha = 255; };   // alpha: as the HUD part it belongs to
     enum TagGroup { TagsMinimap, TagsBars, TagGroups };
     constexpr int MAX_HUD_TAGS = MAX_PLAYERS;
     void SetHudTags(TagGroup g, const HudTag* t, int n);

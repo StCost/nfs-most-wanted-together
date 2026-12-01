@@ -333,8 +333,8 @@ namespace {
 
     // one tag: (ax, ay) the anchor point in pixels, h the box height in pixels; kept on screen
     void DrawTag(IDirect3DDevice9* dev, float W, float H, const char* text, uint32_t color, float ax, float ay, float h,
-                 Overlay::TagAnchor a) {
-        if (!text[0] || h < 4.f) return;
+                 Overlay::TagAnchor a, uint8_t alpha = 255) {
+        if (!text[0] || h < 4.f || !alpha) return;
         int c = TagCell(dev, text);
         if (c < 0) return;
         const float sc = h / TAG_CH, tw = g_tagW[c] * sc, pad = 3.f * sc + 1.f;
@@ -347,7 +347,7 @@ namespace {
         dev->SetTexture(0, nullptr);
         dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
         dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
-        const DWORD bg = 0xA8000000;
+        const DWORD bg = (DWORD)(0xA8 * alpha / 255) << 24;
         Vtx q[4] = { { x0 - pad - .5f, y0 - .5f, 0, 1, bg, 0, 0 }, { x0 + tw + pad - .5f, y0 - .5f, 0, 1, bg, 0, 0 },
                      { x0 - pad - .5f, y0 + h - .5f, 0, 1, bg, 0, 0 }, { x0 + tw + pad - .5f, y0 + h - .5f, 0, 1, bg, 0, 0 } };
         dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vtx));
@@ -360,7 +360,7 @@ namespace {
         dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
         const float u0 = (float)((c % TAG_COLS) * TAG_CW) / TAG_TW, v0 = (float)((c / TAG_COLS) * TAG_CH) / TAG_TH;
         const float u1 = u0 + (float)g_tagW[c] / TAG_TW, v1 = v0 + (float)TAG_CH / TAG_TH;
-        const DWORD fg = 0xFF000000 | (color ? (color & 0x00FFFFFF) : 0x00FFFFFF);
+        const DWORD fg = ((DWORD)alpha << 24) | (color ? (color & 0x00FFFFFF) : 0x00FFFFFF);
         Vtx t[4] = { { x0 - .5f, y0 - .5f, 0, 1, fg, u0, v0 }, { x0 + tw - .5f, y0 - .5f, 0, 1, fg, u1, v0 },
                      { x0 - .5f, y0 + h - .5f, 0, 1, fg, u0, v1 }, { x0 + tw - .5f, y0 + h - .5f, 0, 1, fg, u1, v1 } };
         dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, t, sizeof(Vtx));
@@ -388,7 +388,7 @@ namespace {
             for (int i = 0; i < n; ++i) {
                 float sx, sy;
                 HudToScreen(t[i].x, t[i].y, W, H, sx, sy);
-                DrawTag(dev, W, H, t[i].text, t[i].color, sx, sy, t[i].h * H / 480.f, t[i].anchor);
+                DrawTag(dev, W, H, t[i].text, t[i].color, sx, sy, t[i].h * H / 480.f, t[i].anchor, t[i].alpha);
             }
         }
     }
@@ -399,6 +399,11 @@ namespace {
     // edge of the screen pointing at them. Without the texture, a drawn chevron of the same shape.
     Overlay::Marker g_marker[Overlay::MAX_MARKERS];
     bool AnyMarker() { for (const auto& m : g_marker) if (m.show) return true; return false; }
+    bool AnyHudTag() {                  // a tag group set lately (the pursuit bars' tags show with no chevron on screen too)
+        const DWORD now = GetTickCount();
+        for (int g = 0; g < Overlay::TagGroups; ++g) if (g_hudTagN[g] && now - g_hudTagAt[g] <= kHudTagKeepMs) return true;
+        return false;
+    }
     constexpr DWORD kMarkerAlpha = 0x99;     // ~60 %
     void DrawMarker(IDirect3DDevice9* dev, UINT bbW, UINT bbH, int i) {
         Overlay::Marker m;
@@ -603,7 +608,7 @@ namespace {
             ++g_frames;
             if (g_cb) g_cb(dev);
             if (!g_shotPath.empty() && !g_shotOverlay) { SaveBackBuffer(dev, g_shotPath); g_shotPath.clear(); }   // before our overlay
-            if (g_visible || Together::Visible() || AnyMarker()) DrawOnBackBuffer(dev);   // the player markers draw with the overlay hidden too
+            if (g_visible || Together::Visible() || AnyMarker() || AnyHudTag()) DrawOnBackBuffer(dev);   // markers and tags draw with the overlay hidden too
             if (!g_shotPath.empty() && g_shotOverlay) { SaveBackBuffer(dev, g_shotPath); g_shotPath.clear(); }
         }
         HRESULT hr = o_Present(dev, src, dst, wnd, dirty);

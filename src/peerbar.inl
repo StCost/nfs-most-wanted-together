@@ -52,7 +52,8 @@ namespace PB {
     }
     constexpr int kBars = MAX_PLAYERS - 1;  // every other player
     // [UI] NameTags: the strip's top (our meter's place) and the tags' room beside it (the track: x -108..108)
-    constexpr float kStripY = 196.f, kTagX = 111.f, kTagH = 9.f;
+    // (measured on a 1080p shot: the track runs x -106.7..110.7, so the two sides differ)
+    constexpr float kStripY = 193.7f, kTagXL = 108.f, kTagXR = 112.f, kTagH = 6.f;
     // a copy that failed (the HUD mid-load, a race HUD, an exception) is tried again this much later - never given
     // up for good: the same addresses come back with every race (a pursuit from a race kept no strip after it)
     constexpr DWORD kRetryMs = 10000;
@@ -416,10 +417,13 @@ namespace PB {
                 t.color = w[i].color ? w[i].color : 0xFFFFFFFF;
                 bool left = (i % 2) == 0;
                 t.anchor = left ? Overlay::TagAnchor::Left : Overlay::TagAnchor::Right;
-                t.x = left ? -kTagX : kTagX;
+                t.x = left ? -kTagXL : kTagXR;
                 t.y = kStripY + StripDown(i + first, gap) + (thin ? kThinH : kFull) / 2;
                 float room = shown > 2 ? 2 * (kThinH + gap) - 1.f : 10.f;    // two rows between tags on one side
                 t.h = room < kTagH ? room : kTagH;
+                int a = -1;     // as see-through as the strip itself (dimmed when thin, the scripts' fades)
+                for (int k = 0; k < b.stripN; ++k) if (IsSeg(b, b.strip[k])) a = std::max(a, *(int*)(Data(b.strip[k]) + 0x0C));
+                t.alpha = a < 0 ? 255 : (uint8_t)std::min(255, a);
             }
         }
         Overlay::SetHudTags(Overlay::TagsBars, tags, nTags);

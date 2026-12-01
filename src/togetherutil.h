@@ -44,6 +44,7 @@ struct Settings {
     bool        autoConnect = true;     // [Network] AutoConnect: host / join again by itself on the next start
     bool        overlay = false;
     bool        marker = true;          // [UI] FriendMarker: the partner's marker over their car
+    bool        nameTags = true;        // [UI] NameTags: the players' 3-letter tags (marker, minimap, pursuit bars)
 };
 
 inline std::string Trim(const std::string& s) {
@@ -92,6 +93,7 @@ inline std::vector<IniLine> ToIni(const Settings& s) {
     v.push_back({ "Network", "AutoConnect", s.autoConnect ? "1" : "0" });
     v.push_back({ "Debug", "Overlay", s.overlay ? "1" : "0" });
     v.push_back({ "UI", "FriendMarker", s.marker ? "1" : "0" });
+    v.push_back({ "UI", "NameTags", s.nameTags ? "1" : "0" });
     v.push_back({ "UI", "TogetherSetupDone", "1" });
     return v;
 }
