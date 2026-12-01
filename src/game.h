@@ -145,5 +145,6 @@ namespace Game {
     void RefreshBlipColors();      // re-read when the paint record changes
 #ifdef MWT_DEVTOOLS
     std::string DebugFakeFriend(); // test: spawn a purple-paint friend car + blip (no second PC)
+    std::string DebugNosHeld();    // test 'nosheld': the autopilot holds nitrous all the time, also on an empty tank
 #endif
 }

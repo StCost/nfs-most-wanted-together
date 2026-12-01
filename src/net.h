@@ -98,7 +98,7 @@ struct CarState {
     uint8_t  gas;           // 0..255
     uint8_t  brake;         // 0..255
     uint8_t  handbrake;     // 0..255
-    uint8_t  nos;           // 1 = nitrous button held
+    uint8_t  nos;           // 1 = nitrous engaged (held and really burning)
     uint32_t glare;         // light bits: head / brake / reverse / signals
     uint32_t damageZones;   // body damage: 10 zones x 3 bits (IDamageable GetZoneDamage)
     uint32_t brokenLights;  // broken head / brake lights (IDamageableVehicle +0x5C bit mask)

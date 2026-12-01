@@ -453,6 +453,12 @@ static const char* ToggleAutopilotSafe() {
 // SetControlNOS(bool); the controls block starts at IInput+8 (steering +0x0C, gas +0x1C, brake +0x20,
 // handbrake +0x24, NOS byte +0x29 - all relative to the IInput pointer). The engine only lets the
 // press through while IEngine (handle 0x404020) slot 7 - nitrous left, 0..1 - is above 0.
+#ifdef MWT_DEVTOOLS
+static bool g_debugNosHeld = false;   // test 'nosheld'
+std::string Game::DebugNosHeld() { g_debugNosHeld = !g_debugNosHeld; return g_debugNosHeld ? "autopilot holds nitrous all the time" : "autopilot nitrous normal"; }
+#else
+static const bool g_debugNosHeld = false;
+#endif
 static void AutopilotNos(void* iv, void* hai) {
     static bool pressing = false;
     static DWORD holdUntil = 0, coolUntil = 0, lastLog = 0;
@@ -460,6 +466,7 @@ static void AutopilotNos(void* iv, void* hai) {
     if (!in) return;
     auto setNos = [&](bool on) { VCall<void(__thiscall*)(void*, bool)>(in, 8)(in, on); pressing = on; };
     if (!g_cfg.autoPilotNos || !g_apByUs || !hai || !AutopilotIsOn(hai)) { if (pressing) setNos(false); return; }   // never for the game's own AI control (after the finish line)
+    if (g_debugNosHeld) { setNos(true); return; }
     const uint8_t* c = (const uint8_t*)in;
     float steer = *(const float*)(c + 0x0C), gas = *(const float*)(c + 0x1C), brake = *(const float*)(c + 0x20);
     float speed = 0;
@@ -557,7 +564,14 @@ static void ReadCarControls(void* iv, CarState& out) {
         out.gas = Unit8(*(const float*)(in + 0x1C));
         out.brake = Unit8(*(const float*)(in + 0x20));
         out.handbrake = Unit8(*(const float*)(in + 0x24));
-        out.nos = in[0x29] ? 1 : 0;
+        // nitrous: sent only while it really burns. The button alone (IInput +0x29) stays pressed on an empty
+        // tank, which showed flames on our car in the other game. IEngine (0x404020) slot 7 = nitrous left
+        // (0..1); slot 8 "engaged" is no steady signal (true for single frames only, tested).
+        bool held = in[0x29] != 0;
+        void* eng = held ? Find(iv, 0x404020) : nullptr;
+        out.nos = (held && eng && VCall<float(__thiscall*)(void*)>(eng, 7)(eng) > 0.005f) ? 1 : 0;
+        static DWORD emptyLogAt = 0;
+        if (held && !out.nos && GetTickCount() - emptyLogAt > 30000) { emptyLogAt = GetTickCount(); LOG("Nitrous: held on an empty tank - the others see no flames"); }
     }
     out.glare = *(const uint32_t*)((const uint8_t*)iv + 0x9C);
     // damage: IDamageable (handle 0x405000) slot 8 GetZoneDamage(out) - 10 zones x 3 bits, the same
@@ -590,9 +604,11 @@ static void ApplyCarDamage(void* iv, const CarState& s) {
 // "engaged" for their car while they hold NOS; every other car gets the game's own answer.
 static void* g_ghostEngine = nullptr;
 static bool  g_ghostNos = false;
+static DWORD g_ghostNosTick = 0;   // when ApplyCarControls last ran: a stale flag (their car freed, our engine
+                                   // at the same address) must not light our car or make us send "nitro on"
 static uintptr_t g_nosOrig[3] = {};
 template <int I> static bool __fastcall hk_NosEngaged(void* eng, void*) {
-    if (eng && eng == g_ghostEngine && g_ghostNos) return true;
+    if (eng && eng == g_ghostEngine && g_ghostNos && GetTickCount() - g_ghostNosTick < 200) return true;
     return ((bool(__thiscall*)(void*))g_nosOrig[I])(eng);
 }
 static void InstallNosHooks() {
@@ -628,6 +644,7 @@ static void ApplyCarControls(void* iv, const CarState& s) {
     // hold NOS, keep the tank of their car here topped up.
     g_ghostEngine = Find(iv, 0x404020);
     g_ghostNos = nos;
+    g_ghostNosTick = GetTickCount();
     if (nos) {
         if (void* eng = g_ghostEngine) {
             bool has = VCall<bool(__thiscall*)(void*)>(eng, 11)(eng);
