@@ -95,6 +95,7 @@ enum IRBV { IRBV_EnableObjectCollisions = 3 };
 
 static bool IsExtraGhost(void* iv);   // extras.inl: the cars of the players beyond the partner
 
+static bool InstallNisSoundGuard();   // nissound.inl
 namespace {
     bool g_ok = false;
     bool g_coopLinked = true;   // co-op is active right now: connected, and both players are past the prologue
@@ -398,6 +399,7 @@ bool Game::Init() {
     g_ok = true;
     LOG("Game::Init: speed.exe v1.3 detected");
     InstallVehicleFactoryHook();
+    InstallNisSoundGuard();
     Net::LocalClockMs = &SimClockMs;
     return true;
 }
@@ -1563,6 +1565,7 @@ bool Game::ReadLocalCarInfo(CarInfo& out) {
 }
 
 #include "traffic.inl"
+#include "nissound.inl"
 #include "extras.inl"
 #include "budget.inl"
 #include "event.inl"
