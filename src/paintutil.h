@@ -35,32 +35,46 @@ namespace Paint {
     }
 
     // Two colours a player can't tell apart on the map / bars (RGB distance, alpha ignored).
-    inline bool LooksAlike(uint32_t a, uint32_t b) {
+    inline int Dist2(uint32_t a, uint32_t b);
+    inline bool LooksAlike(uint32_t a, uint32_t b) { return Dist2(a, b) < 9000; }
+
+    inline int Dist2(uint32_t a, uint32_t b) {
         int dr = (int)((a >> 16) & 0xFF) - (int)((b >> 16) & 0xFF);
         int dg = (int)((a >> 8) & 0xFF) - (int)((b >> 8) & 0xFF);
         int db = (int)(a & 0xFF) - (int)(b & 0xFF);
-        return dr * dr + dg * dg + db * db < 9000;
+        return dr * dr + dg * dg + db * db;
     }
 
-    // Colour of player slot k (players 3-8; the partner in slot primary shows their own paint, peer).
-    // Slots take their own palette entry unless it looks like the partner's paint or an earlier slot's
-    // colour; then the next free entry (wrapping). With no free entry the slot keeps its own.
-    inline uint32_t SlotColor(const uint32_t* pal, int n, int k, int primary, uint32_t peer) {
+    // Colour of player slot k on this screen. The partner (slot primary) is drawn in their own car paint
+    // (peer, 0 = unknown); every other slot 1..n-1 in its palette entry (the entries look unlike each other).
+    // Only a slot whose entry looks like the partner's paint moves: to the free colour (palette or spare)
+    // nearest its own entry - free = unlike the paint, the other slots' entries and earlier moved slots.
+    // With none free, the one farthest from all of those. Nothing else shifts, so a repaint moves at
+    // most the slots near that paint. Pure: same inputs, same colours.
+    inline uint32_t SlotColor(const uint32_t* pal, int n, const uint32_t* spare, int ns, int k, int primary, uint32_t peer) {
         if (!pal || n <= 0) return 0;
         if (k < 0 || k >= n) k = 0;
-        uint32_t used[64]; int nu = 0;
-        if (peer) used[nu++] = peer;
+        if (k == 0 || k == primary || !peer || !LooksAlike(pal[k], peer)) return pal[k];
+        if (!spare) ns = 0;
+        uint32_t taken[64]; int nt = 0;
+        taken[nt++] = peer;
+        for (int j = 1; j < n && nt < 64; ++j)
+            if (j != primary && !LooksAlike(pal[j], peer)) taken[nt++] = pal[j];
         uint32_t pick = pal[k];
-        for (int j = 1; j <= k && j < n; ++j) {
-            if (j == primary) continue;
-            pick = pal[j];
-            for (int t = 0; t < n; ++t) {
-                uint32_t c = pal[(j + t) % n];
-                bool clash = false;
-                for (int u = 0; u < nu && !clash; ++u) clash = LooksAlike(c, used[u]);
-                if (!clash) { pick = c; break; }
+        for (int j = 1; j <= k; ++j) {                 // moved slots in order; each one's pick is taken
+            if (j == primary || !LooksAlike(pal[j], peer)) continue;
+            uint32_t best = pal[j]; int bestNear = -1, bestFar = -1; bool free = false;
+            for (int c = 1; c < n + ns; ++c) {
+                uint32_t col = c < n ? pal[c] : spare[c - n];
+                int minD = 1 << 30;
+                for (int t = 0; t < nt; ++t) { int d = Dist2(col, taken[t]); if (d < minD) minD = d; }
+                bool ok = minD >= 9000;
+                int near = Dist2(col, pal[j]);
+                if (ok && (!free || near < bestNear)) { free = true; best = col; bestNear = near; }
+                else if (!free && minD > bestFar) { best = col; bestFar = minD; }
             }
-            if (nu < 64) used[nu++] = pick;
+            pick = best;
+            if (nt < 64) taken[nt++] = pick;
         }
         return pick;
     }
