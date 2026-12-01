@@ -802,6 +802,7 @@ TEST(util_collide_gate_and_hitch) {
     CHECK(HitUtil::StateHitch(true, 1000));
     CHECK(!HitUtil::StateHitch(true, 300, HitUtil::STATE_HITCH_RELAYED_MS)); CHECK(HitUtil::StateHitch(true, HitUtil::STATE_HITCH_RELAYED_MS, HitUtil::STATE_HITCH_RELAYED_MS));
     CHECK(HitUtil::STATE_HITCH_RELAYED_MS > HitUtil::STATE_HITCH_MS);
+    CHECK(HitUtil::HitchMsFor(false) == 200); CHECK(HitUtil::HitchMsFor(true) == 400);
     CHECK(HitUtil::StateHitch(false, 0));
     CHECK(HitUtil::StateHitch(false, 10));
 

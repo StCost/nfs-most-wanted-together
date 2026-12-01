@@ -266,6 +266,13 @@ namespace {
     void*    g_replacedRacer = nullptr;            // racer built as the peer's car by the factory hook
     bool     g_racerReplacedThisLoad = false;
     DWORD    g_ghostYieldUntil = 0;            // event start: our copy of their car may be removed for room
+    // that window still open; cleared once it ends (an old value would read as open again when the tick count wraps)
+    bool GhostYieldOpen() {
+        if (!g_ghostYieldUntil) return false;
+        if ((int)(GetTickCount() - g_ghostYieldUntil) < 0) return true;
+        g_ghostYieldUntil = 0;
+        return false;
+    }
     float    g_peerSlot[3] = {};                    // where the race built that racer (its grid slot)
     bool     g_peerSlotValid = false;
     float    g_clientSlot[3] = {};                  // host: where the client starts in this event (HostGridSlotTick)
@@ -861,7 +868,7 @@ namespace {
 
     int __fastcall Cache_OnQuery(void*, void*, void* iv, void* /*asking*/) {
         // while an event we join builds its racers, the game may take our copy of their car for room
-        bool yield = g_ghostYieldUntil && (int)(GetTickCount() - g_ghostYieldUntil) < 0;
+        bool yield = GhostYieldOpen();
         if (iv && iv == g_ghost && !yield) return 0;   // want
         if (IsExtraGhost(iv)) return 0;                // the other players' cars too
         // a copy of the other player's traffic / cop close to us stays: taking it for room made cops vanish
@@ -2025,10 +2032,11 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
     // not in an event or while the event start keeps our copy of their car for their racer - the rebuild would remove it)
     static DWORD stockRetryAt = 0; static int stockRetries = 0; static uint32_t stockKey = 0;
     if (pc && pc->carKey != stockKey) { stockKey = pc->carKey; stockRetries = 0; }
-    bool stockRetryNow = stockRetryAt && (int)(GetTickCount() - stockRetryAt) >= 0 &&
-        !(g_ghostYieldUntil && (int)(GetTickCount() - g_ghostYieldUntil) < 0) && !Game::CurrentEventHash();
+    // (new parts on the same car wait the same way; another car is built at once, as before)
+    bool keepCopy = GhostYieldOpen() || Game::CurrentEventHash();
+    bool stockRetryNow = stockRetryAt && (int)(GetTickCount() - stockRetryAt) >= 0 && !keepCopy;
     if (g_ghost && g_ghostKind == GK_SPAWNED && pc && (pc->carKey != g_spawnedKey || pc->customHash != g_spawnedHash) &&
-        (!stockRetryAt || (pc->carKey != g_spawnedKey) || stockRetryNow)) {
+        ((pc->carKey != g_spawnedKey) || (!stockRetryAt && !keepCopy) || stockRetryNow)) {
         if (stockRetryAt && pc->carKey == g_spawnedKey) LOG("Ghost: their car was built without its parts - building it again with them");
         else LOG("Peer changed car - respawning");
         stockRetryAt = 0;

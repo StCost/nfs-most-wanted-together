@@ -82,6 +82,8 @@ namespace HitUtil {
     // a player whose states come through the host (players 3+ seen from a client): the host's own stutters and its
     // 30 ms send spacing add to the gap, so a normal 150..300 ms there is no hitch yet
     constexpr unsigned STATE_HITCH_RELAYED_MS = 400;
+    // the hitch time for a player: relayed (their states come through the host) or direct
+    constexpr unsigned HitchMsFor(bool relayed) { return relayed ? STATE_HITCH_RELAYED_MS : STATE_HITCH_MS; }
     // Fallback if IRigidBody::GetDimension fails: a typical car, half-extents in metres (X width, Y height, Z length).
     constexpr float kDefaultHalfExtent[3] = { 1.05f, 0.70f, 2.20f };
 

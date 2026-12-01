@@ -48,7 +48,7 @@ static void ExtraCollisions(int k, ExtraGhost& g, void* rb, const Net::Snapshot&
     DWORD now = GetTickCount();
     // seen from a client their states come through the host (relayed): a longer gap before it counts as a hitch
     bool hitch = HitUtil::StateHitch(snap.valid && snap.s.hasCar, now - snap.recvTick,
-                                     g_cfg.isHost ? HitUtil::STATE_HITCH_MS : HitUtil::STATE_HITCH_RELAYED_MS);
+                                     HitUtil::HitchMsFor(!g_cfg.isHost));
     bool hold = Tick::Before(now, g.holdUntil) || g_protectHolding || Tick::Before(now, g_noHitUntil);
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {
