@@ -131,6 +131,10 @@ uint32_t Game::LocalBlipColor() { return g_blipLocal; }
 uint32_t Game::PeerBlipColor()  { return g_blipPeer; }
 
 void Game::RefreshBlipColors() {
+    static DWORD next = 0;   // once a second: a paint change shows within it, and a colour that resolves to 0 isn't looked up every frame
+    DWORD now = GetTickCount();
+    if (!Tick::Due(now, next)) return;
+    next = now + 1000;
     __try {
         CarInfo me{};
         if (ReadLocalCarInfo(me) && me.hasCustom) {

@@ -103,7 +103,7 @@ namespace {
     Settings g_pendingNet;
     void ApplyNetwork(const Settings& s) {
         g_cfg.isHost = s.host;
-        if (!s.host) g_cfg.peerIp = Trim(s.hostIp);
+        if (!s.host) { g_cfg.peerIp = Trim(s.hostIp); if (g_cfg.peerIp.size() > 63) g_cfg.peerIp.resize(63); }
         g_cfg.port = (int)strtol(Trim(s.port).c_str(), nullptr, 10);
     }
 

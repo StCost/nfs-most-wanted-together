@@ -21,6 +21,7 @@ void Config::Load(const char* ini) {
     std::string mode = ReadStr(ini, "Network", "Mode", "host");
     isHost       = _stricmp(mode.c_str(), "client") != 0;
     peerIp       = ReadStr(ini, "Network", "HostIP", "127.0.0.1");
+    if (peerIp.size() > 63) peerIp.resize(63);   // a host name or IP; longer would overflow the status texts (sprintf_s aborts)
     clientIp     = ReadStr(ini, "Network", "ClientIP", "");
     port         = ReadInt(ini, "Network", "Port", 47555);
     sendRateHz   = ReadInt(ini, "Network", "SendRate", 60);

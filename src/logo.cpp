@@ -31,6 +31,7 @@ namespace {
     DdsUtil::Info g_info;
     uint32_t g_contentH = 0;                              // painted rows; ignores transparent padding
     void*    g_ours = nullptr;                            // our IDirect3DTexture9
+    void*    g_oursDev = nullptr;                         // the device it was made on
     uint8_t* g_plat = nullptr;                            // the TextureInfo's platform info we put it in
     DWORD    g_last = 0;
     bool     g_resizeOk = false;                          // FEng size functions checked out
@@ -85,12 +86,24 @@ namespace {
         if (!ti || !Mem::IsReadable(ti, 0x28) || *(uint32_t*)(ti + 0x24) != MW_LOGO) return false;
         uint8_t* plat = *(uint8_t**)ti;
         if (!plat || !Mem::IsReadable(plat, 0x1C) || !*(void**)(plat + 0x18)) return false;
-        if (*(void**)(plat + 0x18) == g_ours) return true;
+        void* dev = nullptr; Mem::Read(kDevice, dev);
+        if (g_ours && dev != g_oursDev) {   // a new device: ours belongs to the old one
+            typedef ULONG(__stdcall* Release_t)(void*);
+            Slot<Release_t>(g_ours, 2)(g_ours);
+            g_ours = nullptr;
+        }
+        if (g_ours && *(void**)(plat + 0x18) == g_ours) return true;
+        if (!g_ours) g_oursDev = dev;
         if (!g_ours && !(g_ours = MakeTexture())) { LOG("Logo: Direct3D wouldn't make the texture - the game's logo stays"); g_state = S_OFF; return false; }
         // the game releases what it finds there when it lets the texture go: a reference of its own
         typedef ULONG(__stdcall* AddRef_t)(void*);
         Slot<AddRef_t>(g_ours, 1)(g_ours);
-        *(void**)(plat + 0x18) = g_ours;            // (the game's own texture is just left alone)
+        void* theirs = *(void**)(plat + 0x18);
+        *(void**)(plat + 0x18) = g_ours;
+        if (theirs && theirs != g_ours) {           // the slot's reference to the game's own texture goes with it
+            typedef ULONG(__stdcall* Release_t)(void*);
+            Slot<Release_t>(theirs, 2)(theirs);
+        }
         if (plat != g_plat) LOG("Logo: MWTogether-logo.dds in use (%ux%u)", g_info.width, g_info.height);
         g_plat = plat;
         return true;

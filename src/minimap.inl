@@ -170,9 +170,9 @@ namespace {
                 if (v == g_ghost || v == g_debugFriend) ghostDrawn = true;
             }
             if (ListContains(VL_AIRACERS, g_ghost) || ListContains(VL_AIRACERS, g_debugFriend)) ghostDrawn = true;
-            static DWORD nextLog = 0;
-            if (GetTickCount() >= nextLog) {
-                nextLog = GetTickCount() + 10000;
+            static int lastN7 = -1; static void* lastGhost = nullptr; static bool lastDrawn = false;
+            if (n7 != lastN7 || g_ghost != lastGhost || ghostDrawn != lastDrawn) {   // on a change only
+                lastN7 = n7; lastGhost = g_ghost; lastDrawn = ghostDrawn;
                 LOG("Minimap: remote list %d car(s), ghost %p %s", n7, g_ghost, ghostDrawn ? "in a drawn list" : "drawn directly");
             }
         }
