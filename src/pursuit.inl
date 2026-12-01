@@ -306,6 +306,8 @@ namespace {
         DWORD    safehouseAt = 0;        // we drove into the safehouse (the game's own entry): PURSUIT_SAFEHOUSE for a while
         void*    followedSafehouse = nullptr;   // our pursuit we already ended because a partner drove in
         DWORD    jumpSafehouseAt = 0;    // we follow a partner in: take us to the safehouse once the escape screens close
+        DWORD    jumpScreensClosedAt = 0;   // ...the escape screens closed then (or never showed)
+        bool     jumpSawScreens = false;
         uint32_t lastEvent = 0;          // our event: a new one clears an old escape signal
         bool     peerChasedInEvent[MAX_PLAYERS] = {};   // their pursuit was live in this same event
         bool     peerLiveWithOurs[MAX_PLAYERS] = {};    // their pursuit was live while this pursuit of ours was
@@ -438,13 +440,30 @@ namespace {
     void JumpToSafehouse() {
         __try { ((void(__cdecl*)())JumpToSafeHouseFn)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
-    void EnterSafehouseWithPartner(void* pursuit) {
+    void ArmSafehouseJump() {
+        DWORD t = GetTickCount();
+        g_sp.jumpSafehouseAt = t ? t : 1;
+        g_sp.jumpScreensClosedAt = 0; g_sp.jumpSawScreens = false;
+    }
+    bool EndPursuitInSafehouse(void* pursuit) {
         __try {
             PWrite<float>(pursuit, P_BustTimer, 0.f);   // a near-full bust meter must not bust us on the next tick (status 3 over 4)
             ((void(__thiscall*)(void*))EndInSafehouseFn)(pursuit);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        DWORD t = GetTickCount();
-        g_sp.jumpSafehouseAt = t ? t : 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        return true;
+    }
+    void EnterSafehouseWithPartner(void* pursuit) {
+        if (EndPursuitInSafehouse(pursuit)) ArmSafehouseJump();
+    }
+    // the pending jump waits for these: a front end queued under a pause, the map, SMS, a dialog or a load can
+    // leave the front end stuck
+    bool SafehouseJumpBlocked() {
+        static const char* const kOver[] = { "Pause_Main.fng", "Pause_Options.fng", "Pause_PCDisplayOptions.fng",
+            "Options_PC_Controller.fng", "WorldMapMain.fng", "SMS_Mailboxes.fng", "SMS_MailBoxes.fng", "SMS_Message.fng",
+            "InGame_MC_Main.fng", "InGame_MC_Main_GC.fng", "InGameDialog.fng", "EngageEventDialog.fng", "GenericDialog_MED.fng",
+            "Dialog.fng", "Loading.fng", "WS_Loading.fng", "PC_Loading.fng", "Loading_Tips.fng", "FadeScreenNoLoadingBar.fng" };
+        for (const char* n : kOver) if (FEScreens::IsPushed(n)) return true;
+        return NisActive();
     }
 
     bool FreeRoamHere() {
@@ -866,12 +885,22 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                       FEScreens::IsPushed("PostRace_MilestoneRewards.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
         resultsFreeze = Game::GameFlowState() == 6 && PursuitFrozenForResults(ev != 0, done, screen);
         if (g_sp.jumpSafehouseAt) {   // following a partner in: after the escape screens (they show up a moment later)
-            DWORD waited = GetTickCount() - g_sp.jumpSafehouseAt;
-            if (ev || Game::GameFlowState() != 6 || waited > 120000) g_sp.jumpSafehouseAt = 0;
-            else if (waited > 3000 && !screen) {
+            DWORD nowJ = GetTickCount(), waited = nowJ - g_sp.jumpSafehouseAt;
+            // a front end already on its way (the game's own entry in the zone) leaves state 6 first: no second one
+            if (ev || Game::GameFlowState() != 6 || waited > SharedPursuit::SAFEHOUSE_JUMP_WINDOW_MS) {
+                if (waited > SharedPursuit::SAFEHOUSE_JUMP_WINDOW_MS) LOG("Pursuit: safehouse trip dropped (the escape screens stayed up)");
                 g_sp.jumpSafehouseAt = 0;
-                LOG("Pursuit: escape screens closed - into the safehouse with the other player");
-                JumpToSafehouse();
+            } else if (screen) {   // the window runs from the screens' close: reading them takes as long as it takes
+                g_sp.jumpSawScreens = true; g_sp.jumpScreensClosedAt = 0; g_sp.jumpSafehouseAt = nowJ ? nowJ : 1;
+            }
+            else {
+                if (!g_sp.jumpScreensClosedAt && (g_sp.jumpSawScreens || waited > SharedPursuit::SAFEHOUSE_NO_SCREENS_MS))
+                    g_sp.jumpScreensClosedAt = nowJ ? nowJ : 1;
+                if (g_sp.jumpScreensClosedAt && nowJ - g_sp.jumpScreensClosedAt > SharedPursuit::SAFEHOUSE_JUMP_SETTLE_MS && !SafehouseJumpBlocked()) {
+                    g_sp.jumpSafehouseAt = 0;
+                    LOG("Pursuit: escape screens %s - into the safehouse with the other player", g_sp.jumpSawScreens ? "closed" : "never showed");
+                    JumpToSafehouse();
+                }
             }
         }
         static bool lastFreeze = false;
@@ -1168,7 +1197,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     } else if (g_sp.sentEvaded) {
         g_sp.flags |= PURSUIT_EVADED;   // pursuit object already gone: keep the escape signal on the wire
     }
-    if (g_sp.flags & PURSUIT_ACTIVE) g_sp.safehouseAt = 0;   // a later pursuit: that safehouse entry is old news
+    if (g_sp.flags & (PURSUIT_ACTIVE | PURSUIT_BUSTED)) { g_sp.safehouseAt = 0; g_sp.jumpSafehouseAt = 0; }   // a later pursuit / a bust: that safehouse entry is old news
     if (SharedPursuit::SafehouseSignal(g_sp.safehouseAt, now)) g_sp.flags |= PURSUIT_SAFEHOUSE | PURSUIT_EVADED;
     else g_sp.safehouseAt = 0;
     if (status == PS_COOLDOWN && g_sp.lastStatus != PS_COOLDOWN) g_sp.coolEnteredAt = now;
@@ -1910,7 +1939,7 @@ std::string Game::DebugEnterSafehouse() {
     void* p = me ? PursuitOf(me) : nullptr;
     if (!p) return "no pursuit";
     int r = DebugEnterSafehouseImpl(p);
-    if (r == 0) { DWORD t = GetTickCount(); g_sp.jumpSafehouseAt = t ? t : 1; }   // away from the zone: as a follower
+    if (r == 0) ArmSafehouseJump();   // away from the zone: as a follower (inside it the game's own trip goes first)
     return r == 0 ? "entering the safehouse (as the game's own entry)" : r == 1 ? "no pursuit vtable" : "failed";
 }
 #endif
