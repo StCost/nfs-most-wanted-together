@@ -305,6 +305,7 @@ namespace {
         bool     sentEvaded = false;     // keep PURSUIT_EVADED on the wire after the pursuit object is gone
         DWORD    safehouseAt = 0;        // we drove into the safehouse (the game's own entry): PURSUIT_SAFEHOUSE for a while
         void*    followedSafehouse = nullptr;   // our pursuit we already ended because a partner drove in
+        DWORD    jumpSafehouseAt = 0;    // we follow a partner in: take us to the safehouse once the escape screens close
         uint32_t lastEvent = 0;          // our event: a new one clears an old escape signal
         bool     peerChasedInEvent[MAX_PLAYERS] = {};   // their pursuit was live in this same event
         bool     peerLiveWithOurs[MAX_PLAYERS] = {};    // their pursuit was live while this pursuit of ours was
@@ -429,11 +430,21 @@ namespace {
         if (!Mem::Read(EndInSafehouseSlot, cur) || cur != EndInSafehouseFn) return false;
         return Mem::PatchPointer((void*)EndInSafehouseSlot, (void*)&hk_EndPursuitEnteringSafehouse) != nullptr;
     }
+    // The trip inside: the escape screens' close posts MEnterSafeHouse("safehouse") to the gameplay script
+    // (only inside the zone does that lead anywhere), whose answer is its JumpToSafeHouse binding,
+    // Game_JumpToSafeHouse 0x6052B0 (cdecl, no args: queues EQuitToFE(garage 2, "MainMenu_Sub.fng")). Away from
+    // the zone the message did nothing (two-game test), so a follower calls the binding itself.
+    constexpr uintptr_t JumpToSafeHouseFn = 0x6052B0;
+    void JumpToSafehouse() {
+        __try { ((void(__cdecl*)())JumpToSafeHouseFn)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     void EnterSafehouseWithPartner(void* pursuit) {
         __try {
             PWrite<float>(pursuit, P_BustTimer, 0.f);   // a near-full bust meter must not bust us on the next tick (status 3 over 4)
             ((void(__thiscall*)(void*))EndInSafehouseFn)(pursuit);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        DWORD t = GetTickCount();
+        g_sp.jumpSafehouseAt = t ? t : 1;
     }
 
     bool FreeRoamHere() {
@@ -854,6 +865,15 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         bool screen = FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("PostRace_Pursuit.fng") ||
                       FEScreens::IsPushed("PostRace_MilestoneRewards.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
         resultsFreeze = Game::GameFlowState() == 6 && PursuitFrozenForResults(ev != 0, done, screen);
+        if (g_sp.jumpSafehouseAt) {   // following a partner in: after the escape screens (they show up a moment later)
+            DWORD waited = GetTickCount() - g_sp.jumpSafehouseAt;
+            if (ev || Game::GameFlowState() != 6 || waited > 120000) g_sp.jumpSafehouseAt = 0;
+            else if (waited > 3000 && !screen) {
+                g_sp.jumpSafehouseAt = 0;
+                LOG("Pursuit: escape screens closed - into the safehouse with the other player");
+                JumpToSafehouse();
+            }
+        }
         static bool lastFreeze = false;
         if (resultsFreeze != lastFreeze) {
             lastFreeze = resultsFreeze;
@@ -1890,6 +1910,7 @@ std::string Game::DebugEnterSafehouse() {
     void* p = me ? PursuitOf(me) : nullptr;
     if (!p) return "no pursuit";
     int r = DebugEnterSafehouseImpl(p);
+    if (r == 0) { DWORD t = GetTickCount(); g_sp.jumpSafehouseAt = t ? t : 1; }   // away from the zone: as a follower
     return r == 0 ? "entering the safehouse (as the game's own entry)" : r == 1 ? "no pursuit vtable" : "failed";
 }
 #endif
