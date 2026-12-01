@@ -78,7 +78,7 @@ namespace HitUtil {
     // network hitch, and come back on only once the two collision boxes no longer overlap.
     // Each box is scaled by this factor on every axis (25% of its half-extents on each side).
     constexpr float COLLIDE_EXTENT_SCALE = 1.25f;
-    constexpr unsigned STATE_HITCH_MS = 400;   // no state packet for this long: a hitch (same as a stale NOS pose)
+    constexpr unsigned STATE_HITCH_MS = 200;   // no state packet for this long: a hitch (collisions off with that player)
     // Fallback if IRigidBody::GetDimension fails: a typical car, half-extents in metres (X width, Y height, Z length).
     constexpr float kDefaultHalfExtent[3] = { 1.05f, 0.70f, 2.20f };
 

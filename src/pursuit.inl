@@ -1333,6 +1333,15 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
             // (the screen flashed "evaded" / "pursuit" for seconds on a pursuit challenge win)
             if (!resultsFreeze) ForceLocalEscape(pursuit);
             if (coolNow != g_sp.lastCool && !resultsFreeze) LOG("Pursuit: the other player evaded (safehouse) - ending ours as an escape");
+            // our escape's results are up: their escape is used up. The game can keep (or start again) a chase
+            // with the cops still around - their old escape must not end that one too, or every closed results
+            // screen brought the next one (the host's endless escape / milestone screens while the partner
+            // waited in the safehouse). It counts again once their pursuit is live with ours.
+            if (resultsFreeze) {
+                bool used = false;
+                for (int k = 0; k < MAX_PLAYERS; ++k) if (g_sp.peerLiveWithOurs[k]) { g_sp.peerLiveWithOurs[k] = false; used = true; }
+                if (used) LOG("Pursuit: the other player's escape ended ours - it ends no later chase of ours");
+            }
         } else if (d.what == Cool::HoldEvade && pursuit && status != PS_COOLDOWN) {
             // the game starts the cooldown once the unseen time passes 2.5 s: keep it just under
             if (PRead<float>(pursuit, P_UnseenInState) > HOLD_UNSEEN_S) PWrite<float>(pursuit, P_UnseenInState, HOLD_UNSEEN_S);

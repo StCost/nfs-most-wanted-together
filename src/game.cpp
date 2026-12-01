@@ -1849,11 +1849,29 @@ static void TakePeerSlotTick(const Net::Snapshot& latest, void* ghostRb, bool in
             // put its AI racers on the same slots here, so the same free slot of OUR grid is the one it will name.
             // Taken while our cutscene still plays, once the grid stands still and both cars are on the player's
             // spot; the host's word moves us again only if it names another slot.
+            // With a racer of theirs swapped in (both games swap the same opponent: the grids look alike), the
+            // host's rule is taken here too: the slot the race gave that racer, unless a car stands on it or a
+            // free slot is nearer (2.0 PC log, drag 7.7.4: the word came as the intro ended, seen as a teleport).
             bool swapped = g_ghostKind == GK_RACER && g_ghost == g_replacedRacer;
             float along = 0, side = 0; int n = 0, moving = 0;
-            if (gotHost || extra || afterRestart || clock || swapped || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f) ||
-                !(NetUtil::Dist3(lp, latest.s.pos) < 3.f) || !FreeGridSlotNear(lrb, slot, along, side, n, &moving) || moving) {
+            bool haveFree = false;
+            if (gotHost || extra || afterRestart || clock || (swapped && !g_peerSlotValid) || !(lv[0] * lv[0] + lv[2] * lv[2] < 1.f) ||
+                !(NetUtil::Dist3(lp, latest.s.pos) < 3.f) || (!(haveFree = FreeGridSlotNear(lrb, slot, along, side, n, &moving)) && !swapped) || moving) {
                 stillSince = 0; return;
+            }
+            if (swapped) {
+                bool taken = false;
+                void** lb = nullptr;
+                for (int i = 0, total = ListSize(VL_ALL, &lb); i < total && !taken; ++i) {
+                    void* iv = ListGet(VL_ALL, i);
+                    if (!iv || iv == LocalVehicle() || iv == g_ghost || !IsVehicle(iv)) continue;
+                    void* orb = RigidBodyOf(iv);
+                    const float* q = orb ? RB_GetVec(orb, RB_GetPosition) : nullptr;
+                    if (q && NetUtil::Dist3(q, g_peerSlot) < 2.5f) taken = true;
+                }
+                float racerD = NetUtil::Dist3(lp, g_peerSlot), freeD = haveFree ? NetUtil::Dist3(lp, slot) : 1e9f;
+                if (!(taken || (haveFree && freeD + 1.f < racerD) || !(racerD < 40.f))) memcpy(slot, g_peerSlot, sizeof(slot));
+                else if (!haveFree) { stillSince = 0; return; }
             }
             if (stillEvent != ev || !stillSince) { stillEvent = ev; stillSince = now ? now : 1; }
             if ((int)(now - stillSince) < 500) return;
@@ -2003,8 +2021,13 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             }
         }
     }
-    if (g_ghost && g_ghostKind == GK_SPAWNED && pc && (pc->carKey != g_spawnedKey || pc->customHash != g_spawnedHash)) {
-        LOG("Peer changed car - respawning");
+    // (a car built stock because its parts were refused: built again with them every 15 s, 4 times at most)
+    static DWORD stockRetryAt = 0; static int stockRetries = 0;
+    if (g_ghost && g_ghostKind == GK_SPAWNED && pc && (pc->carKey != g_spawnedKey || pc->customHash != g_spawnedHash) &&
+        (!stockRetryAt || (pc->carKey != g_spawnedKey) || (int)(GetTickCount() - stockRetryAt) >= 0)) {
+        if (stockRetryAt && pc->carKey == g_spawnedKey) LOG("Ghost: their car was built without its parts - building it again with them");
+        else LOG("Peer changed car - respawning");
+        stockRetryAt = 0;
         Game::ReleaseGhost();
     }
 
@@ -2030,11 +2053,13 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             // booth): the new car's collisions are switched off below in the same frame, before any physics
             // step, and stay off until the two collision boxes (enlarged by 25%) no longer overlap
             float spawnPos[3] = { latest.s.pos[0], latest.s.pos[1], latest.s.pos[2] };
+            bool stockBuilt = false;
             iv = SpawnVehicle(pc->carKey, pc->hasCustom ? pc->custom : nullptr, spawnPos, dir, DRV_REMOTE);
             if (!iv && pc->hasCustom) {
                 // Diagnose: is it the customization record that Construct rejects, or the model itself?
                 iv = SpawnVehicle(pc->carKey, nullptr, spawnPos, dir, DRV_REMOTE);
                 LOG("Spawn of %08X with customization failed; stock retry %s", pc->carKey, iv ? "SUCCEEDED (custom record rejected)" : "failed too");
+                stockBuilt = iv != nullptr;
             }
             if (!iv) {
                 // Usually: that car model isn't loaded in this world. Retry later; borrow traffic meanwhile.
@@ -2054,6 +2079,8 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             g_ghostKind = GK_SPAWNED;
             g_spawnedKey = pc->carKey;
             g_spawnedHash = pc->customHash;
+            if (stockBuilt && stockRetries < 4) { ++stockRetries; g_spawnedHash = ~pc->customHash; stockRetryAt = GetTickCount() + 15000; }
+            else if (!stockBuilt) stockRetries = 0;
         } else if (!pc) {
             RET("waiting for peer car info");
         } else {
@@ -2072,6 +2099,13 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             }
         }
         if (g_ghostKind == GK_RACER) DisableAI(iv);
+        if (pc && pc->hasCustom) {   // their parts as our game built the car (missing hubs reported, fixed by a rebuild)
+            const uint8_t* c = (const uint8_t*)Customizations(iv);
+            int diff = 0;
+            if (!c) diff = -1; else for (int i = 0; i < CUSTOM_RECORD_SIZE; ++i) diff += c[i] != pc->custom[i];
+            if (diff) LOG("Ghost: the car's parts differ from theirs (%d byte(s)%s)", diff < 0 ? 0 : diff, diff < 0 ? ", no parts record" : "");
+            else LOG("Ghost: built with their parts");
+        }
         strncpy_s(g_ghostName, VehName(iv), _TRUNCATE);
         SetCollisions(iv, false);
         g_ghostCollide = false;

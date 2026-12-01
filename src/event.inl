@@ -1109,7 +1109,6 @@ uint32_t Game::CurrentEventHash() { return g_curEventHash; }
 // chain and the start-together hold keeps them on the same step (prologueutil.h).
 // Step = prologue events done (GRaceDatabase 0x5DCA70(eventHash, 2), the check boot.inl uses).
 namespace {
-    const char* const kPrologueEvents[] = { "16.1.0", "16.1.1", "16.2.2", "16.2.3", "16.8.1", "16.2.1" };
     bool PrologueRaceDone(void* db, const char* id) {
         void* p = ((void*(__thiscall*)(void*, uint32_t))0x5FB710)(db, HashName(id));
         return p && ((bool(__thiscall*)(void*, uint32_t, int))0x5DCA70)(db, EventHashOf(p), 2);
@@ -1125,7 +1124,7 @@ namespace {
             const char* id = EventIdOf(CurrentParms(&mode));             // the last race stays set in free roam:
             st.inPrologue = st.careerStarted && (up[0xB0] == 0x10 || (mode == 1 && Prologue::IsPrologueEvent(id)));   // only racing one counts
             if (st.inPrologue && Mem::Read(0x91E004, db) && db)
-                for (const char* e : kPrologueEvents) if (PrologueRaceDone(db, e)) ++st.step;
+                for (const char* e : Prologue::kEvents) if (PrologueRaceDone(db, e)) ++st.step;
         } else { st.careerStarted = true; st.noProfile = true; }          // no profile loaded yet: as before (no notices about it)
         if (st.careerStarted != g_prologue.careerStarted || st.inPrologue != g_prologue.inPrologue || st.step != g_prologue.step)
             LOG("Prologue: %s (career %s, prologue events done %d)", st.inPrologue ? "in the prologue" : "not in the prologue",

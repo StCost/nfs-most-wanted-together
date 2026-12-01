@@ -46,6 +46,8 @@ TEST(prologue_phase) {
 TEST(prologue_event_ids) {
     CHECK(IsPrologueEvent("16.2.1")); CHECK(IsPrologueEvent("16.1.0"));
     CHECK(!IsPrologueEvent("15.1.1")); CHECK(!IsPrologueEvent("1.6.1")); CHECK(!IsPrologueEvent(nullptr)); CHECK(!IsPrologueEvent("16"));
+    CHECK(!IsPrologueEvent("16.1.1.r")); CHECK(!IsPrologueEvent("16.2.1.r")); CHECK(!IsPrologueEvent("16.1.10")); CHECK(!IsPrologueEvent("16.9.9"));
+    CHECK(IsPrologueEvent("16.1.1")); CHECK(IsPrologueEvent("16.2.2")); CHECK(IsPrologueEvent("16.2.3")); CHECK(IsPrologueEvent("16.8.1"));
 }
 
 TEST(prologue_wait_on_grid) {

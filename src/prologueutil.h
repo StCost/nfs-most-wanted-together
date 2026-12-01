@@ -45,8 +45,18 @@ namespace Prologue {
     // part of the prologue (free roam; it ends at her safe house).
     constexpr int MiaStep = 5;
     inline bool DrivingToMia(bool inPrologue, int step) { return inPrologue && step >= MiaStep; }
-    // The prologue events: "16.<x>.<y>".
-    inline bool IsPrologueEvent(const char* id) { return id && id[0] == '1' && id[1] == '6' && id[2] == '.'; }
+    // The prologue events, exactly these ids: the career reuses their tracks as bin-16 events of its own
+    // ("16.1.1.r" is a Blacklist race), and those are ordinary career races.
+    constexpr const char* kEvents[] = { "16.1.0", "16.1.1", "16.2.2", "16.2.3", "16.8.1", "16.2.1" };
+    inline bool IsPrologueEvent(const char* id) {
+        if (!id) return false;
+        for (const char* e : kEvents) {
+            int i = 0;
+            while (e[i] && id[i] == e[i]) ++i;
+            if (!e[i] && !id[i]) return true;
+        }
+        return false;
+    }
 
     // A rival (boss) event of the other player is only joined by a career at the same Blacklist rival as
     // theirs (peerBin, sent with their state). The event id's bin is no guide on its own: a rival's later
