@@ -1870,3 +1870,23 @@ bool Game::InstallPursuitHooks() {
         m ? "hooked" : "NOT hooked", r ? "hooked" : "NOT hooked", hs ? "ok" : "FAIL", hb ? "ok" : "FAIL", bc ? "ok" : "FAIL");
     return m && r;
 }
+
+#ifdef MWT_DEVTOOLS
+// test 'safehouse': what the HUD's safehouse button does in the trigger (through the vtable slot, so the
+// others are told as on a real entry). In a chase as well, unlike the game.
+static int DebugEnterSafehouseImpl(void* p) {
+    __try {
+        void* vt = nullptr, *fn = nullptr;
+        if (!Mem::Read((uintptr_t)p, vt) || !vt || !Mem::Read((uintptr_t)vt + 0x130, fn) || !fn) return 1;
+        ((void(__thiscall*)(void*))fn)(p);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 2; }
+    return 0;
+}
+std::string Game::DebugEnterSafehouse() {
+    void* me = LocalVehicle();
+    void* p = me ? PursuitOf(me) : nullptr;
+    if (!p) return "no pursuit";
+    int r = DebugEnterSafehouseImpl(p);
+    return r == 0 ? "entering the safehouse (as the game's own entry)" : r == 1 ? "no pursuit vtable" : "failed";
+}
+#endif
