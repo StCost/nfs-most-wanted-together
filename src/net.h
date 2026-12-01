@@ -125,7 +125,8 @@ enum : uint8_t {
     PURSUIT_READY    = 16,  // evade bar is full, or already in cooldown
     PURSUIT_EVADED   = 32,  // the sender's pursuit ended as an escape (safehouse, or both finished cooldown)
     PURSUIT_HIDING   = 64,  // the sender is in a hiding spot in its cooldown (its own game's flag, not a shared one)
-    PURSUIT_KNOWN_BITS = 0x7F,
+    PURSUIT_SAFEHOUSE = 128, // the sender drove into the safehouse (the game's own entry): the others go in too
+    PURSUIT_KNOWN_BITS = 0xFF,
 };
 constexpr uint16_t MAX_HEAT100 = 1500;       // heat 15 (the career stops at 5, mods at 10)
 constexpr uint16_t MAX_COOL_LEFT10 = 6000;   // 10 minutes
@@ -359,7 +360,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 26;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 27;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -369,6 +370,7 @@ constexpr uint16_t COOP_VERSION = 26;   // 18: shared pursuits (CarState heat100
                                         // 24: up to 8 players - PacketHeader.from, HelloPacket slot / maxPlayers
                                         // 25: players' racers after the AI ones, traffic bubbles, any player starts races
                                         // 26: HelloPacket modVersion; headers carry WIRE_VERSION
+                                        // 27: pursuit flag SAFEHOUSE
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION

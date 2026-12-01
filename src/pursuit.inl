@@ -27,8 +27,8 @@
 //  The cooldown is one for both: a full evade bar waits at the evade limit until the other player's
 //  is full too, then both enter the cooldown; when either is spotted in it, both leave it (even from a
 //  hiding spot). Escape completes only when both have finished. A safe house (open in the cooldown, as
-//  in the game) evades that player as usual, and PURSUIT_EVADED ends the other player's pursuit as an
-//  escape/win too. The other player's strip is drawn under ours (peerbar.inl: a copy of the game's own).
+//  in the game) evades that player as usual, and PURSUIT_SAFEHOUSE ends the others' pursuit there too and
+//  takes them into the safehouse (the game's own entry). The other player's strip is drawn under ours (peerbar.inl: a copy of the game's own).
 //  While both are in cooldown the cooldown is one: the one further on sets it for both, and if one
 //  player is in a hiding spot the other's cooldown runs at the hiding-spot speed too.
 // ---------------------------------------------------------------------------
@@ -303,6 +303,8 @@ namespace {
         int      radarCops = -1, mapCops = -1;
         bool     peerCopsShown = false;   // their cops on our minimap / radar detector: same place (free roam or same event)
         bool     sentEvaded = false;     // keep PURSUIT_EVADED on the wire after the pursuit object is gone
+        DWORD    safehouseAt = 0;        // we drove into the safehouse (the game's own entry): PURSUIT_SAFEHOUSE for a while
+        void*    followedSafehouse = nullptr;   // our pursuit we already ended because a partner drove in
         uint32_t lastEvent = 0;          // our event: a new one clears an old escape signal
         bool     peerChasedInEvent[MAX_PLAYERS] = {};   // their pursuit was live in this same event
         bool     peerLiveWithOurs[MAX_PLAYERS] = {};    // their pursuit was live while this pursuit of ours was
@@ -409,6 +411,26 @@ namespace {
             if (Mem::Read((uintptr_t)pursuit, vt) && vt && Mem::Read((uintptr_t)vt + 0x8C, fn) && fn)
                 ((bool(__thiscall*)(void*))fn)(pursuit);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
+    // The safehouse entry: FEngHud::JoyHandle (0x57C849), in the cooldown inside the "safehouse" trigger, calls
+    // IPursuit slot 76 (vtable 0x892770 + 0x130) AIPursuit::EndPursuitEnteringSafehouse 0x40B040 (this = the
+    // IPursuit*: status 4, evade level 1, +0x240 enter-safehouse-on-done). AICopManager::PursuitIsEvaded then
+    // posts the escape with that flag (slot 77 GetEnterSafehouseOnDone) and the game takes the player in. We
+    // hook the vtable slot to tell the others, and call 0x40B040 directly (not through the slot) to follow them.
+    constexpr uintptr_t EndInSafehouseFn = 0x40B040, EndInSafehouseSlot = 0x892770 + 0x130;
+    void __fastcall hk_EndPursuitEnteringSafehouse(void* p, void*) {
+        DWORD t = GetTickCount();
+        g_sp.safehouseAt = t ? t : 1;
+        ((void(__thiscall*)(void*))EndInSafehouseFn)(p);
+    }
+    bool PatchSafehouseEntry() {
+        uintptr_t cur = 0;
+        if (!Mem::Read(EndInSafehouseSlot, cur) || cur != EndInSafehouseFn) return false;
+        return Mem::PatchPointer((void*)EndInSafehouseSlot, (void*)&hk_EndPursuitEnteringSafehouse) != nullptr;
+    }
+    void EnterSafehouseWithPartner(void* pursuit) {
+        __try { ((void(__thiscall*)(void*))EndInSafehouseFn)(pursuit); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 
     bool FreeRoamHere() {
@@ -1123,6 +1145,9 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     } else if (g_sp.sentEvaded) {
         g_sp.flags |= PURSUIT_EVADED;   // pursuit object already gone: keep the escape signal on the wire
     }
+    if (g_sp.flags & PURSUIT_ACTIVE) g_sp.safehouseAt = 0;   // a later pursuit: that safehouse entry is old news
+    if (SharedPursuit::SafehouseSignal(g_sp.safehouseAt, now)) g_sp.flags |= PURSUIT_SAFEHOUSE | PURSUIT_EVADED;
+    else g_sp.safehouseAt = 0;
     if (status == PS_COOLDOWN && g_sp.lastStatus != PS_COOLDOWN) g_sp.coolEnteredAt = now;
     if (status != g_sp.lastStatus) {
         if (on && (status >= 0 || g_sp.lastStatus >= 0))
@@ -1312,6 +1337,22 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     View theirs = nCool ? MergePeers(theirsOf, nCool) : theirs0;
     View theirsIn = nCool ? MergePeers(theirsInOf, nCool) : theirsIn0;
     bool peerForCool = nCool > 0;
+    {   // a partner drove into the safehouse: our pursuit (shared with theirs) ends there too and the game takes
+        // us in, as if we had driven in ourselves - in a chase or in the cooldown
+        if (!pursuitAll) g_sp.followedSafehouse = nullptr;
+        int who = -1;
+        for (int i = 0; i < nOthers && who < 0; ++i) {
+            const Net::Snapshot& o = *others[i].s;
+            if (o.valid && (o.s.pursuitFlags & PURSUIT_SAFEHOUSE) && g_sp.peerLiveWithOurs[others[i].slot]) who = others[i].slot;
+        }
+        if (SharedPursuit::FollowIntoSafehouse(who >= 0, who >= 0, pursuit && mine.inPursuit && !busted, freeRoam,
+                                               resultsFreeze, pursuit && pursuit == g_sp.followedSafehouse)) {
+            g_sp.followedSafehouse = pursuit;
+            EnterSafehouseWithPartner(pursuit);
+            peerForCool = false;   // ended: no cooldown decision on it this tick
+            LOG("Pursuit: %s drove into the safehouse - ours ends there too (%s), into the safehouse", PlayerLogName(who).c_str(), StatusName(status));
+        }
+    }
     if (g_sp.backHoldPursuit) {
         if (pursuit != g_sp.backHoldPursuit || mine.seen || (int)(now - g_sp.backHoldUntil) > 0) g_sp.backHoldPursuit = nullptr;
         else if (status != PS_COOLDOWN) {
@@ -1820,6 +1861,8 @@ bool Game::InstallPursuitHooks() {
     if (!g_cfg.sharedPursuits) { LOG("Pursuit: SharedPursuits=0 - each player has their own heat and pursuit"); return false; }
     bool m = PatchCallChecked(DrawCopsCall, DrawCopsFn, (void*)&hk_DrawCops);
     bool r = PatchCallChecked(RadarCall, RadarFn, (void*)&hk_RadarDetector);
+    bool sh = PatchSafehouseEntry();
+    LOG("Pursuit: safehouse entry %s", sh ? "shared (one drives in, all go in)" : "NOT shared (vtable slot differs)");
     bool hs = PatchPerpHidden();
     bool hb = PatchBoardHidden();
     bool bc = PatchBoardCops();

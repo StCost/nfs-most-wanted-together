@@ -562,4 +562,13 @@ namespace SharedPursuit {
         if (b.lastSameEvent != eventHash) return false;
         return (uint32_t)(now - b.lastSameAt) <= SAME_EVENT_GRACE_MS;
     }
+    // Safehouse: one player drove in (the game's own entry, open in the cooldown). The others' pursuit ends
+    // there too and their game takes them into the safehouse, as if they had driven in. The signal stays on
+    // the wire for a while (their game may tick later); a partner follows only while its own pursuit, shared
+    // with the sender's, still runs in free roam - once.
+    constexpr uint32_t SAFEHOUSE_SIGNAL_MS = 10000;
+    inline bool SafehouseSignal(uint32_t enteredAt, uint32_t nowMs) { return enteredAt && nowMs - enteredAt < SAFEHOUSE_SIGNAL_MS; }
+    inline bool FollowIntoSafehouse(bool peerSafehouse, bool peerLiveWithOurs, bool ourLive, bool freeRoam, bool resultsFreeze, bool alreadyFollowed) {
+        return peerSafehouse && peerLiveWithOurs && ourLive && freeRoam && !resultsFreeze && !alreadyFollowed;
+    }
 }
