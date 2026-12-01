@@ -839,4 +839,15 @@ TEST(pursuit_new_pursuit_grace) {
     CHECK(!SharedPursuit::InNewPursuitGrace(1000, 21000));
     CHECK(SharedPursuit::InNewPursuitGrace(0xFFFFF000u, 0x00001000u));   // across the tick wrap (8 s)
     CHECK(!SharedPursuit::InNewPursuitGrace(0xFFFFF000u, 0x00010000u));
+    // when it starts: a shared free-roam pursuit that was over (cooldown 2, busted 3, evaded 4) and went away
+    using SharedPursuit::StartNewPursuitGrace;
+    CHECK(StartNewPursuitGrace(true, false, true, true, 4, false));
+    CHECK(StartNewPursuitGrace(true, false, true, true, 2, false));    // a shared escape straight from the cooldown
+    CHECK(StartNewPursuitGrace(true, false, true, true, 3, false));
+    CHECK(StartNewPursuitGrace(true, false, true, true, 0, true));     // busted flag before the status
+    CHECK(!StartNewPursuitGrace(true, false, true, true, 0, false));   // gone in a chase: the car was replaced
+    CHECK(!StartNewPursuitGrace(true, false, false, true, 4, false));  // our car is gone (a load, quitting)
+    CHECK(!StartNewPursuitGrace(true, false, true, false, 4, false));  // alone / SharedPursuits=0 / an event
+    CHECK(!StartNewPursuitGrace(false, false, true, true, 4, false));
+    CHECK(!StartNewPursuitGrace(true, true, true, true, 4, false));    // still there
 }

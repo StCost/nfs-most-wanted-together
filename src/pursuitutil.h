@@ -303,6 +303,14 @@ namespace SharedPursuit {
     // (reported: the partner got a new chase at once after an escape, ours never started, their bar showed).
     constexpr uint32_t NEW_PURSUIT_GRACE_MS = 20000;
     inline bool InNewPursuitGrace(uint32_t endedAtMs, uint32_t nowMs) { return endedAtMs && nowMs - endedAtMs < NEW_PURSUIT_GRACE_MS; }
+    // Does the grace start now? Our pursuit object just went away while our car is still here, in the shared
+    // free roam (the last tick), and it was over: escaped, busted, or gone straight from the cooldown (a shared
+    // escape can skip the escaped status between two ticks). Not when it vanished in a chase (the car was
+    // replaced: a load, quitting) or outside the shared free roam (alone, SharedPursuits=0, an event).
+    inline bool StartNewPursuitGrace(bool hadPursuit, bool hasPursuit, bool carHere, bool wasSharedFreeRoam, int lastStatus, bool lastBusted) {
+        if (!hadPursuit || hasPursuit || !carHere || !wasSharedFreeRoam) return false;
+        return lastBusted || lastStatus == 2 || lastStatus == 3 || lastStatus == 4;   // cooldown, busted, evaded
+    }
     inline bool InCooldownGrace(bool cooling, uint32_t sinceEnteredMs) { return cooling && sinceEnteredMs < COOLDOWN_GRACE_MS; }
 
     inline bool CooldownFinished(const View& v, float eps = ESCAPE_HOLD_LEFT_S) {

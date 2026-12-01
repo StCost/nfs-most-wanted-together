@@ -91,9 +91,10 @@ namespace {
     void* g_noPerpLogged = nullptr;
     bool  g_pursuitFrozen = false;   // results / race-over screen of an event (SharedPursuitTickImpl): no new pursuit on us
     DWORD g_pursuitEndedAt = 0;      // our free-roam pursuit ended then, in co-op (SharedPursuit::InNewPursuitGrace)
+    bool FreeRoamHere();
     bool __fastcall hk_NewPursuitFor(void* self, void*, void* iv) {
         if (g_pursuitFrozen && iv && iv == LocalVehicle()) return false;   // the world runs on under that menu in co-op
-        if (iv && iv == LocalVehicle() && !Game::CurrentEventHash() && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, GetTickCount())) {
+        if (iv && iv == LocalVehicle() && FreeRoamHere() && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, GetTickCount())) {
             static DWORD logged = 0;
             if (logged != g_pursuitEndedAt) { logged = g_pursuitEndedAt; LOG("Pursuit: a cop would start a new pursuit on us - held, our last one ended under 20 s ago"); }
             return false;
@@ -884,15 +885,19 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     void* meAll = LocalVehicle();
     void* pursuitAll = meAll ? PursuitOf(meAll) : nullptr;
     g_localChased = pursuitAll != nullptr;
-    {
-        static bool hadAll = false;
-        if (hadAll && !pursuitAll && connected && !Game::CurrentEventHash()) {
+    {   // the 20 s with no new pursuit on us: only after a shared free-roam pursuit really ended
+        static bool hadAll = false, wasFree = false, lastBusted = false;
+        static int lastSt = -1;
+        if (SharedPursuit::StartNewPursuitGrace(hadAll, pursuitAll != nullptr, meAll != nullptr, wasFree, lastSt, lastBusted)) {
             g_pursuitEndedAt = now ? now : 1;
             LOG("Pursuit: ours ended - no new pursuit on us for %u s", SharedPursuit::NEW_PURSUIT_GRACE_MS / 1000);
         }
-        hadAll = pursuitAll != nullptr;
+        if (!freeRoam) g_pursuitEndedAt = 0;   // alone, an event, the safehouse: the plain game's pursuits again
+        hadAll = pursuitAll != nullptr; wasFree = freeRoam;
+        lastSt = pursuitAll ? PRead<int>(pursuitAll, P_Status) : -1;
+        lastBusted = pursuitAll && PRead<uint8_t>(pursuitAll, P_PerpBusted) != 0;
     }
-    bool newGrace = !Game::CurrentEventHash() && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, now);
+    bool newGrace = freeRoam && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, now);
     if (resultsFreeze && pursuitAll && PRead<float>(pursuitAll, P_BustTimer) > 0.f)
         PWrite<float>(pursuitAll, P_BustTimer, 0.f);       // results screen: no bust meter (slot 79's own reset)
     g_sp.localBusted = pursuitAll && (PRead<uint8_t>(pursuitAll, P_PerpBusted) || PRead<int>(pursuitAll, P_Status) == PS_BUSTED);
