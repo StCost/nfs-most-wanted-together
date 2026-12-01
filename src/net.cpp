@@ -333,6 +333,15 @@ namespace {
         for (int i = 0; i < 2; ++i) Relay(slot, (const char*)&bye, sizeof(bye));
     }
 
+    // the primary peer went silent for TIMEOUT_MS (Tick, or Poll when another player takes its place first)
+    void PrimaryTimedOut() {
+        LOG("Peer timed out");
+        g_stats.connected = false;
+        g_stats.pingMs = -1;
+        g_latest.valid = g_prev.valid = false;
+        if (g_cfg.isHost) { RelayBye(1); g_peerInstId = 0; }
+    }
+
     // A random id for this game instance travels in the last 4 bytes of the hello name field (names
     // are at most 15 characters, so they are free). A hello that carries OUR id is our own packet
     // coming back (HostIP points at this PC): such a "peer" is refused.
@@ -462,6 +471,9 @@ namespace {
                 }
             }
             bool stale = g_havePeer && (Tick32() - g_stats.lastRecvTick > TIMEOUT_MS);
+            // Poll runs before Tick: tear the old primary down first, so whoever takes its place starts a fresh
+            // session (sequence, ring, name, slot hello) instead of inheriting the stale one
+            if (stale && g_stats.connected) PrimaryTimedOut();
             int ex = same ? -1 : ExtraByAddr(from);
             bool primaryFree = !g_havePeer || stale || (!g_stats.connected && (h->type == PKT_HELLO || ex >= 0));
             if (!same && ex >= 0 && primaryFree) {
@@ -1233,13 +1245,7 @@ void Net::Tick() {
     }
     g_lastTickCall = now;
 
-    if (g_stats.connected && now - g_stats.lastRecvTick > TIMEOUT_MS) {
-        LOG("Peer timed out");
-        g_stats.connected = false;
-        g_stats.pingMs = -1;
-        g_latest.valid = g_prev.valid = false;
-        if (g_cfg.isHost) { RelayBye(1); g_peerInstId = 0; }
-    }
+    if (g_stats.connected && now - g_stats.lastRecvTick > TIMEOUT_MS) PrimaryTimedOut();
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         Remote& r = g_rem[k];
         if (!r.used || now - r.lastRecvTick <= (g_cfg.isHost ? TIMEOUT_MS : 4 * TIMEOUT_MS)) continue;
@@ -1315,7 +1321,7 @@ void Net::SendRaceProg(const RaceProgEntry* e, int count) {
 void (*Net::OnFollow)(const float*, const float*, const float*, const float*) = nullptr;
 void Net::SendFollow(const float* pos, const float* fwd, const float* right, const float* quat) {
     if (!g_stats.connected) return;
-    static uint32_t seq = 0;
+    static uint32_t seq = GetTickCount();       // differs after a relaunch (the other side keeps the last one it saw)
     FollowPacket p{};
     FillHeader(p.h, PKT_FOLLOW);
     p.seq = ++seq;
