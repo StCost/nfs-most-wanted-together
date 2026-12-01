@@ -45,24 +45,26 @@ namespace Paint {
         return dr * dr + dg * dg + db * db;
     }
 
-    // Colour of player slot k on this screen. The partner (slot primary) is drawn in their own car paint
-    // (peer, 0 = unknown); every other slot 1..n-1 in its palette entry (the entries look unlike each other).
+    // Colour of player slot k on this screen. The partner is drawn in their own car paint (peer, 0 =
+    // unknown); every other slot 1..n-1 in its palette entry (the entries look unlike each other).
     // Only a slot whose entry looks like the partner's paint moves: to the free colour (palette or spare)
     // nearest its own entry - free = unlike the paint, the other slots' entries and earlier moved slots.
     // With none free, the one farthest from all of those. Nothing else shifts, so a repaint moves at
-    // most the slots near that paint. Pure: same inputs, same colours.
-    inline uint32_t SlotColor(const uint32_t* pal, int n, const uint32_t* spare, int ns, int k, int primary, uint32_t peer) {
+    // most the slots near that paint. It doesn't depend on which slot is the partner (slot 1 is handled the
+    // same on the host, where it is the partner, as on a client), so for one paint every screen gives each
+    // player the same colour.
+    inline uint32_t SlotColor(const uint32_t* pal, int n, const uint32_t* spare, int ns, int k, uint32_t peer) {
         if (!pal || n <= 0) return 0;
         if (k < 0 || k >= n) k = 0;
-        if (k == 0 || k == primary || !peer || !LooksAlike(pal[k], peer)) return pal[k];
+        if (k == 0 || !peer || !LooksAlike(pal[k], peer)) return pal[k];
         if (!spare) ns = 0;
         uint32_t taken[64]; int nt = 0;
         taken[nt++] = peer;
         for (int j = 1; j < n && nt < 64; ++j)
-            if (j != primary && !LooksAlike(pal[j], peer)) taken[nt++] = pal[j];
+            if (!LooksAlike(pal[j], peer)) taken[nt++] = pal[j];
         uint32_t pick = pal[k];
         for (int j = 1; j <= k; ++j) {                 // moved slots in order; each one's pick is taken
-            if (j == primary || !LooksAlike(pal[j], peer)) continue;
+            if (!LooksAlike(pal[j], peer)) continue;
             uint32_t best = pal[j]; int bestNear = -1, bestFar = -1; bool free = false;
             for (int c = 1; c < n + ns; ++c) {
                 uint32_t col = c < n ? pal[c] : spare[c - n];

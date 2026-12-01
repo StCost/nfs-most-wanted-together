@@ -25,9 +25,9 @@ static uint32_t ExtraColor(int k) {
     // slots 1..7 look unlike each other (slot 0, the host, is always the partner or ourselves: never drawn
     // from here); slot 7 was red, too close to slot 2's orange
     static const uint32_t c[MAX_PLAYERS] = { 0xFFFFD040, 0xFF40C8FF, 0xFFFF8C30, 0xFF70F060, 0xFFFF60D0, 0xFFFFF060, 0xFFB090FF, 0xFF20D0A0 };
-    static const uint32_t spare[] = { 0xFFF0F0F0 };
+    static const uint32_t spare[] = { 0xFFC000FF, 0xFFA0FF00, 0xFF3050FF, 0xFFFF2060 };   // purple, lime, deep blue, crimson
     // a colour like the partner's car paint moves to the nearest free one (two cars of one colour)
-    return Paint::SlotColor(c, MAX_PLAYERS, spare, 1, k, Net::PrimarySlot(), Game::PeerBlipColor());
+    return Paint::SlotColor(c, MAX_PLAYERS, spare, 4, k, Game::PeerBlipColor());
 }
 
 static bool IsExtraGhost(void* iv) {
