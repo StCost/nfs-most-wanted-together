@@ -296,6 +296,13 @@ namespace SharedPursuit {
     // For COOLDOWN_GRACE_MS after we entered the cooldown, the partner being seen doesn't pull us back to the
     // chase (both enter a moment apart; a sighting right then flapped us straight out again).
     constexpr uint32_t COOLDOWN_GRACE_MS = 1000;
+
+    // After our pursuit ended in free roam (escaped or busted), no new one starts on us for NEW_PURSUIT_GRACE_MS:
+    // not from the game's own cops, not from the other player's cops, not by joining theirs. Every player's game
+    // keeps it, so cops still near one player can't start a chase there that the others aren't pulled into
+    // (reported: the partner got a new chase at once after an escape, ours never started, their bar showed).
+    constexpr uint32_t NEW_PURSUIT_GRACE_MS = 20000;
+    inline bool InNewPursuitGrace(uint32_t endedAtMs, uint32_t nowMs) { return endedAtMs && nowMs - endedAtMs < NEW_PURSUIT_GRACE_MS; }
     inline bool InCooldownGrace(bool cooling, uint32_t sinceEnteredMs) { return cooling && sinceEnteredMs < COOLDOWN_GRACE_MS; }
 
     inline bool CooldownFinished(const View& v, float eps = ESCAPE_HOLD_LEFT_S) {

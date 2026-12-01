@@ -90,8 +90,14 @@ namespace {
     constexpr uintptr_t NewPursuitCall1 = 0x42F5A5, NewPursuitCall2 = 0x42F605, NewPursuitFn = 0x429EF0;
     void* g_noPerpLogged = nullptr;
     bool  g_pursuitFrozen = false;   // results / race-over screen of an event (SharedPursuitTickImpl): no new pursuit on us
+    DWORD g_pursuitEndedAt = 0;      // our free-roam pursuit ended then, in co-op (SharedPursuit::InNewPursuitGrace)
     bool __fastcall hk_NewPursuitFor(void* self, void*, void* iv) {
         if (g_pursuitFrozen && iv && iv == LocalVehicle()) return false;   // the world runs on under that menu in co-op
+        if (iv && iv == LocalVehicle() && !Game::CurrentEventHash() && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, GetTickCount())) {
+            static DWORD logged = 0;
+            if (logged != g_pursuitEndedAt) { logged = g_pursuitEndedAt; LOG("Pursuit: a cop would start a new pursuit on us - held, our last one ended under 20 s ago"); }
+            return false;
+        }
         if (iv && (iv == g_ghost || (IsVehicle(iv) && DriverClass(iv) == DRV_REMOTE))) {
             if (iv != g_noPerpLogged) {
                 g_noPerpLogged = iv;
@@ -878,6 +884,15 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     void* meAll = LocalVehicle();
     void* pursuitAll = meAll ? PursuitOf(meAll) : nullptr;
     g_localChased = pursuitAll != nullptr;
+    {
+        static bool hadAll = false;
+        if (hadAll && !pursuitAll && connected && !Game::CurrentEventHash()) {
+            g_pursuitEndedAt = now ? now : 1;
+            LOG("Pursuit: ours ended - no new pursuit on us for %u s", SharedPursuit::NEW_PURSUIT_GRACE_MS / 1000);
+        }
+        hadAll = pursuitAll != nullptr;
+    }
+    bool newGrace = !Game::CurrentEventHash() && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, now);
     if (resultsFreeze && pursuitAll && PRead<float>(pursuitAll, P_BustTimer) > 0.f)
         PWrite<float>(pursuitAll, P_BustTimer, 0.f);       // results screen: no bust meter (slot 79's own reset)
     g_sp.localBusted = pursuitAll && (PRead<uint8_t>(pursuitAll, P_PerpBusted) || PRead<int>(pursuitAll, P_Status) == PS_BUSTED);
@@ -903,7 +918,8 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     // ---- the other player is chased: so are we, wherever we are (one shared pursuit) ----
     // Only a pursuit that has just started there pulls us in (within 30 s of its start), and never right after
     // our own pursuit ended: at an escape the two games end a moment apart, and the later one must not drag
-    // the earlier one back into a chase.
+    // the earlier one back into a chase. "Right after" = NEW_PURSUIT_GRACE_MS, the same time in which no game of
+    // ours starts a new pursuit at all, so a chase starting after it pulls everyone in.
     static bool peerWasActive[MAX_PLAYERS] = {}; static DWORD peerStartAt[MAX_PLAYERS] = {}, ownEndAt = 0; static bool hadOwn = false;
     int joinOf = -1;   // the other player whose fresh pursuit pulls us in (index into others)
     for (int i = 0; i < nOthers; ++i) {
@@ -950,7 +966,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     if (hadOwn && !pursuit) ownEndAt = now;
     hadOwn = pursuit != nullptr;
     bool joinOpen = joinOf > 0 ? !resultsFreeze && OpenWorldShared(freeRoam, others[joinOf].place, pcShared) : openWorld;
-    if (me && joinOf >= 0 && g_sp.copsEngage[others[joinOf].slot] && !pursuit && (!ownEndAt || now - ownEndAt > 30000)) {
+    if (me && joinOf >= 0 && g_sp.copsEngage[others[joinOf].slot] && !pursuit && !newGrace && (!ownEndAt || now - ownEndAt > SharedPursuit::NEW_PURSUIT_GRACE_MS)) {
         static DWORD nextJoin = 0;
         float peerDist = -1.f;
         if (!joinOpen) {   // in a race: only when we are close to them
@@ -968,7 +984,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         }
     }
     // ---- the other player's cops spot us too: a chasing one close to our car, or a patrol one we speed past ----
-    if (me && !pursuit && g_sp.anyCopsEngage) {
+    if (me && !pursuit && g_sp.anyCopsEngage && !newGrace) {
         static DWORD nextSpot = 0;
         void* myRb = RigidBodyOf(me);
         if (myRb && Tick::Due(now, nextSpot)) {

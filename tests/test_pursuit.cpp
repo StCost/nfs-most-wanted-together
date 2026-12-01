@@ -831,3 +831,12 @@ TEST(tally_credits_each_player_apart) {
     REQUIRE(TallyToAdd(a, add));
     CHECK_EQ(add[T_COPS_DESTROYED], 1);
 }
+
+TEST(pursuit_new_pursuit_grace) {
+    CHECK(!SharedPursuit::InNewPursuitGrace(0, 5000));            // never ended: no grace
+    CHECK(SharedPursuit::InNewPursuitGrace(1000, 1000));
+    CHECK(SharedPursuit::InNewPursuitGrace(1000, 20999));
+    CHECK(!SharedPursuit::InNewPursuitGrace(1000, 21000));
+    CHECK(SharedPursuit::InNewPursuitGrace(0xFFFFF000u, 0x00001000u));   // across the tick wrap (8 s)
+    CHECK(!SharedPursuit::InNewPursuitGrace(0xFFFFF000u, 0x00010000u));
+}
