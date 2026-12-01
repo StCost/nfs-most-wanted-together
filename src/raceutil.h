@@ -516,4 +516,33 @@ namespace CoopRace {
     inline bool CreditBeforeLoseScreen(bool peerWon, bool racing, bool localOut, bool localWon, bool doneThisRun) {
         return peerWon && racing && localOut && !localWon && !doneThisRun;
     }
+    // Race intro cast: the intro names us, then the AI racers, then the other players' racers. Each normal AI
+    // racer's part goes to the next queued player racer (rivals / helpers keep theirs) and that AI racer takes
+    // the player's own later name. A player racer named in the AI range (the partner as the first AI racer, a
+    // race without the added slot) keeps its part and leaves the queue. Cars are opaque ids.
+    struct IntroCast {
+        static constexpr int kMax = 8;
+        const void* queue[kMax] = {}; int qn = 0;     // player racers still to place (null = placed / gone)
+        const void* in[kMax] = {}; const void* out[kMax] = {}; int n = 0;
+    };
+    inline void IntroCastStart(IntroCast& c, const void* const* players, int np) {
+        c = IntroCast{};
+        for (int i = 0; i < np && c.qn < IntroCast::kMax; ++i) if (players[i]) c.queue[c.qn++] = players[i];
+    }
+    inline const void* IntroCastFor(IntroCast& c, const void* car, bool normalAi, bool isPlayer) {
+        if (!car) return car;
+        for (int i = 0; i < c.n; ++i) if (c.in[i] == car) return c.out[i];         // a placed player's own name
+        if (isPlayer) {                                                            // named itself before its turn
+            for (int i = 0; i < c.qn; ++i) if (c.queue[i] == car) c.queue[i] = nullptr;
+            return car;
+        }
+        if (!normalAi || c.n >= IntroCast::kMax) return car;
+        for (int i = 0; i < c.qn; ++i) {
+            if (!c.queue[i]) continue;
+            const void* p = c.queue[i]; c.queue[i] = nullptr;
+            c.in[c.n] = p; c.out[c.n] = car; ++c.n;
+            return p;
+        }
+        return car;
+    }
 }

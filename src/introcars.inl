@@ -42,27 +42,27 @@ namespace {
         LOG("Intro: %s -> %p (%s), from %p", NisCarName(name).c_str(), iv, IntroCarWho(iv).c_str(), ret);
     }
     void LogNisSwap(void* was) { LOG("Intro:   (in place of %s - the cutscene shows every player)", IntroCarWho(was).c_str()); }
-    // this intro's swaps: player racer put into an AI racer's part, and that AI racer
-    void* g_introIn[MAX_PLAYERS] = {}; void* g_introOut[MAX_PLAYERS] = {}; int g_introN = 0;
-    void* g_introQueue[MAX_PLAYERS] = {}; int g_introQN = 0, g_introQNext = 0;
+    CoopRace::IntroCast g_introCast;
     bool IsPlayerRacer(void* iv) { return iv && (iv == g_replacedRacer || IsExtraRacerCar(iv)); }
     void IntroStart() {
-        g_introN = g_introQN = g_introQNext = 0;
-        if (!g_coopLinked) return;   // (the race parameters are set only after the intro names its cars)
-        if (g_replacedRacer) g_introQueue[g_introQN++] = g_replacedRacer;
-        for (int k = 0; k < MAX_PLAYERS && g_introQN < MAX_PLAYERS; ++k)
-            if (g_xRacerIv[k] && g_xRacerIv[k] != g_replacedRacer && g_xRacerIv[k] != LocalVehicle()) g_introQueue[g_introQN++] = g_xRacerIv[k];
+        void* players[MAX_PLAYERS + 1] = {}; int np = 0;
+        if (g_coopLinked) {   // (the race parameters are set only after the intro names its cars)
+            // their racer from an earlier race may be gone (a later race that didn't build it): only a live one
+            if (g_replacedRacer && ListContains(VL_AIRACERS, g_replacedRacer) && StillOurCar(g_replacedRacer)) players[np++] = g_replacedRacer;
+            for (int k = 0; k < MAX_PLAYERS; ++k)
+                if (g_xRacerIv[k] && g_xRacerIv[k] != g_replacedRacer && g_xRacerIv[k] != LocalVehicle()) players[np++] = g_xRacerIv[k];
+        }
+        CoopRace::IntroCastStart(g_introCast, players, np);
     }
     // the car this name should go to
     void* IntroCarFor(void* iv) {
-        if (!iv) return iv;
-        for (int i = 0; i < g_introN; ++i) if (g_introIn[i] == iv) return g_introOut[i];   // the player's own later name
-        if (g_introQNext >= g_introQN || IsPlayerRacer(iv) || iv == LocalVehicle()) return iv;
-        void* ri = RacerInfoOf(iv);
-        if (!ri || RacerRoleOfSlot(RacerSlotOfInfo(ri)) != CoopRace::kRoleNormal) return iv;   // rival / helper / not a racer
-        void* in = g_introQueue[g_introQNext++];
-        if (g_introN < MAX_PLAYERS) { g_introIn[g_introN] = in; g_introOut[g_introN] = iv; ++g_introN; }
-        return in;
+        if (!iv || iv == LocalVehicle()) return iv;
+        bool player = IsPlayerRacer(iv), normalAi = false;
+        if (!player) {
+            void* ri = RacerInfoOf(iv);
+            normalAi = ri && RacerRoleOfSlot(RacerSlotOfInfo(ri)) == CoopRace::kRoleNormal;   // not a rival / helper
+        }
+        return (void*)CoopRace::IntroCastFor(g_introCast, iv, normalAi, player);
     }
     void* IntroCarForSafe(uint32_t name, uint32_t car1, void* iv) {
         __try {
