@@ -204,11 +204,25 @@ namespace {
         return false;
     }
 
-    // In a race (client, SharedInRaces) the game deactivated the cars of ours that show the host's (IVehicle
-    // slot 33 Deactivate, 0x6693C0: out of the lists, then the traffic manager re-uses the car for new traffic,
-    // 0x426380 takes inactive cars), and another car of ours was pulled in: the host's cars kept swapping cars,
-    // popping in and out (drag races). A car of ours stays active while it shows one of the host's in the world.
+    // In a race (client, SharedInRaces) the race script's characters let go of their cars (0x5F6E30, vtable
+    // 0x8A39E4: IVehicle slot 33 Deactivate 0x6693C0 - out of the lists - then the car goes into GManager's
+    // stock-car pool, GManager+0x8C by model), and our cars that showed the host's went with them: another car
+    // of ours was pulled in every few seconds, the host's cars kept swapping cars (drag races). A car of ours
+    // stays active while it shows one of the host's; it still goes into the pool, and once the script takes it
+    // out again (hk_GetStockCar) it is the script's alone.
     constexpr uintptr_t VT_PVehicleDeactivate = 0x8AA828 + 33 * 4, PVehicleDeactivateFn = 0x6693C0;
+    constexpr uintptr_t StockCarCallSite = 0x5FD8BC, GetStockCarFn = 0x5F3320;   // the next character's spawn: GManager::GetStockCar(name)
+    void* __fastcall hk_GetStockCar(void* gm, void*, const char* name) {
+        void* iv = ((void*(__thiscall*)(void*, const char*))GetStockCarFn)(gm, name);
+        __try {
+            static int logs = 0;
+            if (iv) for (auto& m : g_mirrors) if (m.used && m.bound && m.iv == iv) {
+                if (logs++ < 3) LOG("Traffic: the race script took our car %p back - it no longer shows the host's car %u", iv, (unsigned)m.id);
+                m.iv = nullptr; m.bound = false;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return iv;
+    }
     int g_deactivateKept = 0;   // statistics
     void __fastcall hk_PVehicleDeactivate(void* iv, void*) {
         bool keep = false;
@@ -903,8 +917,11 @@ bool Game::InstallTrafficHooks() {
         int cops = 0;
         for (uintptr_t site : CopSpotCallSites) cops += PatchCallChecked(site, CopSpotOkFn, (void*)&hk_CopSpotOk) ? 1 : 0;
         const uint32_t was = PVehicleDeactivateFn, now = (uint32_t)(uintptr_t)&hk_PVehicleDeactivate;
-        LOG("Traffic: races - our cars that show the host's stay active (deactivate %s)",
-            Mem::PatchBytes(VT_PVehicleDeactivate, &was, &now, 4) ? "hooked" : "FAIL");
+        // the stock-car hook first: a car kept active must be let go of when the script takes it back
+        bool stock = PatchCallChecked(StockCarCallSite, GetStockCarFn, (void*)&hk_GetStockCar);
+        bool deact = stock && Mem::PatchBytes(VT_PVehicleDeactivate, &was, &now, 4);
+        LOG("Traffic: races - our cars that show the host's stay active (deactivate %s, stock cars %s)",
+            deact ? "hooked" : "FAIL", stock ? "hooked" : "FAIL");
         LOG("Traffic: new traffic / cops never right in front of the other player - spot checks hooked: traffic %s, cops %d/4 (NoSpawnNearPlayers=%d)",
             t ? "ok" : "FAIL", cops, (int)g_cfg.trafficNoSpawnNearPlayers);
     }
