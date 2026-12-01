@@ -2021,10 +2021,14 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             }
         }
     }
-    // (a car built stock because its parts were refused: built again with them every 15 s, 4 times at most)
-    static DWORD stockRetryAt = 0; static int stockRetries = 0;
+    // (a car built stock because its parts were refused: built again with them every 15 s, 4 times at most, per car;
+    // not in an event or while the event start keeps our copy of their car for their racer - the rebuild would remove it)
+    static DWORD stockRetryAt = 0; static int stockRetries = 0; static uint32_t stockKey = 0;
+    if (pc && pc->carKey != stockKey) { stockKey = pc->carKey; stockRetries = 0; }
+    bool stockRetryNow = stockRetryAt && (int)(GetTickCount() - stockRetryAt) >= 0 &&
+        !(g_ghostYieldUntil && (int)(GetTickCount() - g_ghostYieldUntil) < 0) && !Game::CurrentEventHash();
     if (g_ghost && g_ghostKind == GK_SPAWNED && pc && (pc->carKey != g_spawnedKey || pc->customHash != g_spawnedHash) &&
-        (!stockRetryAt || (pc->carKey != g_spawnedKey) || (int)(GetTickCount() - stockRetryAt) >= 0)) {
+        (!stockRetryAt || (pc->carKey != g_spawnedKey) || stockRetryNow)) {
         if (stockRetryAt && pc->carKey == g_spawnedKey) LOG("Ghost: their car was built without its parts - building it again with them");
         else LOG("Peer changed car - respawning");
         stockRetryAt = 0;
@@ -2080,7 +2084,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
             g_spawnedKey = pc->carKey;
             g_spawnedHash = pc->customHash;
             if (stockBuilt && stockRetries < 4) { ++stockRetries; g_spawnedHash = ~pc->customHash; stockRetryAt = GetTickCount() + 15000; }
-            else if (!stockBuilt) stockRetries = 0;
+            else if (!stockBuilt) { stockRetries = 0; stockRetryAt = 0; }
         } else if (!pc) {
             RET("waiting for peer car info");
         } else {

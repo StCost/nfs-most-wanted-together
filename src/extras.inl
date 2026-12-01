@@ -46,7 +46,9 @@ static void ReleaseExtra(int k, const char* why, bool kill = true) {
 // for a moment after a spawn / jump and during our own teleport hold; back on once the boxes are apart
 static void ExtraCollisions(int k, ExtraGhost& g, void* rb, const Net::Snapshot& snap) {
     DWORD now = GetTickCount();
-    bool hitch = HitUtil::StateHitch(snap.valid && snap.s.hasCar, now - snap.recvTick);
+    // seen from a client their states come through the host (relayed): a longer gap before it counts as a hitch
+    bool hitch = HitUtil::StateHitch(snap.valid && snap.s.hasCar, now - snap.recvTick,
+                                     g_cfg.isHost ? HitUtil::STATE_HITCH_MS : HitUtil::STATE_HITCH_RELAYED_MS);
     bool hold = Tick::Before(now, g.holdUntil) || g_protectHolding || Tick::Before(now, g_noHitUntil);
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {

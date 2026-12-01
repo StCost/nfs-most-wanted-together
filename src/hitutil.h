@@ -79,6 +79,9 @@ namespace HitUtil {
     // Each box is scaled by this factor on every axis (25% of its half-extents on each side).
     constexpr float COLLIDE_EXTENT_SCALE = 1.25f;
     constexpr unsigned STATE_HITCH_MS = 200;   // no state packet for this long: a hitch (collisions off with that player)
+    // a player whose states come through the host (players 3+ seen from a client): the host's own stutters and its
+    // 30 ms send spacing add to the gap, so a normal 150..300 ms there is no hitch yet
+    constexpr unsigned STATE_HITCH_RELAYED_MS = 400;
     // Fallback if IRigidBody::GetDimension fails: a typical car, half-extents in metres (X width, Y height, Z length).
     constexpr float kDefaultHalfExtent[3] = { 1.05f, 0.70f, 2.20f };
 
