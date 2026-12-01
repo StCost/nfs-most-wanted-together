@@ -189,12 +189,7 @@ namespace {
     // to one of our own traffic cars (see BindRaceTraffic): no car is spawned, deleted or has its AI
     // switched off; our spare traffic cars keep driving on their own.
     bool   g_clientRacing = false;
-    // Drag races keep each player's own traffic: the game churns drag traffic so fast (cars culled behind and
-    // spawned ahead every second at 300 km/h, the host's ids re-used for other models) that following it
-    // pulled our cars 100+ m and swapped models in plain sight - traffic kept popping in and out.
-    bool   g_clientDrag = false;
-    bool   ShareRaceTrafficCfg() { return g_cfg.trafficSharedInRaces && !g_clientDrag; }
-    bool   SharedRaceTraffic() { return !g_cfg.isHost && g_clientRacing && ShareRaceTrafficCfg(); }
+    bool   SharedRaceTraffic() { return !g_cfg.isHost && g_clientRacing && g_cfg.trafficSharedInRaces; }
     DWORD  g_raceEndedTick = 0;        // the race scripts may still own cars for a moment: no culling for 8 s
     int    g_mirrorCount = 0, g_killedOwn = 0;
 
@@ -234,7 +229,7 @@ namespace {
             if (!g_cfg.isHost && !racer && !g_trafficNear) continue;   // far from the host: own traffic
             if (!g_cfg.isHost && !racer && fromClient != (g_trafficSrc != 0)) continue;   // not whose traffic we show now
             if (fromClient && racer) continue;
-            if (!g_cfg.isHost && !racer && g_clientRacing && !ShareRaceTrafficCfg() && !(e[i].flags & 1)) continue;   // in a race: own traffic too
+            if (!g_cfg.isHost && !racer && g_clientRacing && !g_cfg.trafficSharedInRaces && !(e[i].flags & 1)) continue;   // in a race: own traffic too
             Mirror* m = FindMirror(e[i].id);
             if (m && m->n) {
                 uint16_t oldF = m->s[m->n - 1].e.flags;
@@ -1855,8 +1850,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
             static bool lastPc = false; bool pc = mode == 1 && type == CoopRace::kTypePursuitChallenge;
             if (pc != lastPc) { lastPc = pc; if (pc) LOG("Traffic: pursuit challenge - sharing the host's traffic as in free roam"); }
         }
-        bool drag = racing && type == CoopRace::kTypeDrag;
-        if (racing != g_clientRacing || drag != g_clientDrag) {
+        if (racing != g_clientRacing) {
             // cars bound to the host's are our own: just released. Our copies go at the race start (the event
             // reloads the world); at its end they stay and go on as free-roam copies (no cars vanish).
             int released = 0;
@@ -1866,11 +1860,8 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
                 else if (racing) RemoveMirror(m);
             }
             g_clientRacing = racing;
-            g_clientDrag = drag;
             g_raceBindLogs = 0; g_raceLastBound = g_raceLastWaiting = -1;
-            if (drag)
-                LOG("Traffic: drag race - keeping our own traffic (the host's churns too fast to follow)");
-            else if (racing && g_cfg.trafficSharedInRaces)
+            if (racing && g_cfg.trafficSharedInRaces)
                 LOG("Traffic: in a race - mirroring the host's traffic with our own traffic cars, copies where none is free (SharedInRaces=1)");
             else
                 LOG("Traffic: %s", racing ? "in a race - keeping our own traffic" : "race over - sharing the host's traffic again");
@@ -1882,14 +1873,14 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
         g_suppressTraffic = false;
         // near the host no new traffic cars of our own: they'd be on this screen only (the host's cars are
         // shown by our cars or copies). The ones we have drive on; none is removed (race scripts own some).
-        g_raceDensityOff = ShareRaceTrafficCfg() && g_trafficNear;
+        g_raceDensityOff = g_cfg.trafficSharedInRaces && g_trafficNear;
         if (sendNow) {
             TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
             g_sentCount = CollectOwned({ VL_AICOPS }, peer.s.pos, out, 8);
             Net::SendTraffic(out, g_sentCount, Game::SimTimeSec());
         }
         g_mirrorCount = MaintainMirrors(now);
-        if (ShareRaceTrafficCfg()) {
+        if (g_cfg.trafficSharedInRaces) {
             // status line whenever the numbers change (at most every 5 s)
             int bound = 0, waiting = 0;
             for (auto& m : g_mirrors) if (m.used && IsRaceTrafficMirror(m)) { if (m.iv) ++bound; else ++waiting; }
