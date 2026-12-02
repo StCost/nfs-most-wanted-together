@@ -245,7 +245,7 @@ static void ExtrasTickImpl() {
         if (!Net::SampleExtra(k, (double)g_cfg.interpDelayMs, s, nullptr)) s = snap.s;
         if (g.iv && Dist(g.last, s.pos) > 300.f) { ReleaseExtra(k, "jumped far"); g.nextTry = GetTickCount() + 1500; }
         if (!g.iv) {
-            if (GetTickCount() < g.nextTry) continue;
+            if (!Tick::Due(GetTickCount(), g.nextTry)) continue;
             float dir[3] = { 1, 0, 0 };
             float vlen = sqrtf(s.linVel[0] * s.linVel[0] + s.linVel[2] * s.linVel[2]);
             if (vlen > 1.f) { dir[0] = s.linVel[0] / vlen; dir[2] = s.linVel[2] / vlen; }

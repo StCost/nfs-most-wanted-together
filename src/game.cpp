@@ -2365,9 +2365,9 @@ static void LogCarsOnGhostSafe() {
         if (!grb) return;
         const float* gp = RB_GetVec(grb, RB_GetPosition);
         void** b = nullptr;
-        int n = ListSize(-1, &b);
+        int n = ListSize(VL_ALL, &b);
         for (int i = 0; i < n; ++i) {
-            void* v = ListGet(-1, i);
+            void* v = ListGet(VL_ALL, i);
             if (!v || v == g_ghost || v == LocalVehicle()) continue;
             void* rb = RigidBodyOf(v);
             if (rb && Dist(RB_GetVec(rb, RB_GetPosition), gp) < 4.f)

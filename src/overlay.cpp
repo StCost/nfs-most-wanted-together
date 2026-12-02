@@ -599,6 +599,7 @@ namespace {
         Mem::Read(0x982BDC, gameDev);
         if (gameDev && gameDev != g_dev) {
             LOG("Game device changed %p -> %p", g_dev, gameDev);
+            if (g_tex) { g_tex->Release(); g_tex = nullptr; }
             if (g_tgTex) { g_tgTex->Release(); g_tgTex = nullptr; }
             if (g_tagTex) { g_tagTex->Release(); g_tagTex = nullptr; } g_tagN = 0;
             if (g_sb) { g_sb->Release(); g_sb = nullptr; }

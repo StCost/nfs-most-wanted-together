@@ -142,7 +142,7 @@ namespace Game {
     std::string DebugKillCops();   // test command 'uncop': remove every police car (lets a pursuit end in an escape)
     uint32_t LocalBlipColor();     // ARGB from local BASE_PAINT, or 0 to leave the game's colour
     uint32_t PeerBlipColor();      // ARGB from the friend's synced (or fake) record, or 0
-    void RefreshBlipColors();      // re-read when the paint record changes
+    void RefreshBlipColors(bool force = false);   // re-read when the paint record changes (once a second; force: now)
 #ifdef MWT_DEVTOOLS
     std::string DebugFakeFriend(); // test: spawn a purple-paint friend car + blip (no second PC)
     std::string DebugNosHeld();    // test 'nosheld': the autopilot holds nitrous all the time, also on an empty tank

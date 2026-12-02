@@ -392,7 +392,7 @@ static void EventTickImpl(bool connected) {
     }
     {   // while joining their event, an event menu of ours may still be open: close it (twice a second)
         static DWORD next = 0;
-        if (g_closeMenusUntil && (int)(g_closeMenusUntil - GetTickCount()) > 0 && GetTickCount() >= next) { next = GetTickCount() + 500; CloseEventMenusSafe(); }
+        if (g_closeMenusUntil && (int)(g_closeMenusUntil - GetTickCount()) > 0 && Tick::Due(GetTickCount(), next)) { next = GetTickCount() + 500; CloseEventMenusSafe(); }
     }
     // the other player's invitation we're working towards: retry each second until we're in it
     if (g_pending.hash) {
@@ -618,6 +618,7 @@ namespace {
     DWORD    g_extraSince[MAX_PLAYERS] = {};         // when the hold's clock started for them
     bool     g_extraChain[MAX_PLAYERS] = {};         // waited for by the prologue's rules (on the way by their chain)
     DWORD    g_extraMenuSince[MAX_PLAYERS] = {};     // ... and in the menus since
+    DWORD    g_primaryMenuSince = 0;                 // the prologue hold: the first client back in the menus since
 
     void ReleaseHold(const char* why) {
         if (!g_holding) return;
@@ -628,8 +629,11 @@ namespace {
         int req = 0;
         if (Mem::Read(0x91CAE4, req) && req > 0) { --req; Mem::Write(0x91CAE4, req); }
         g_startStatus[0] = 0;
+        g_primaryMenuSince = 0;
         LOG("Start: go (%s, waited %.1f s)", why, (GetTickCount() - g_holdSince) / 1000.f);
     }
+    // a fault in the hold tick: let go of the hold all the same, its pause request too (left set, the game stayed paused)
+    void ReleaseHoldSafe() { __try { ReleaseHold("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; } }
 }
 
 // coming = already in this event, or still on the way to it (no event yet and we invited them /
@@ -759,7 +763,7 @@ static void StartSyncTickImpl(bool connected) {
             int req = 0;
             if (Mem::Read(0x91CAE4, req)) {
                 ++req; Mem::Write(0x91CAE4, req); g_holding = true; g_holdSince = g_peerLoadingAt = now; g_prologueHeld = PrologueHoldOn(hash, pr);
-                g_waitPrimary = waitPrimary;
+                g_waitPrimary = waitPrimary; g_primaryMenuSince = 0;
                 for (int k = 0; k < MAX_PLAYERS; ++k) {
                     g_waitExtra[k] = waitExtra[k]; g_extraClock[k] = CoopRace::HoldClock{};
                     g_extraSince[k] = now; g_extraChain[k] = false; g_extraMenuSince[k] = 0;
@@ -775,6 +779,7 @@ static void StartSyncTickImpl(bool connected) {
         }
     }
     if (g_holding) {
+        { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { req = 1; Mem::Write(0x91CAE4, req); } }   // a closed menu took ours (as the story hold)
         const char* why = nullptr;      // the last player no longer waited for, and why
         bool status = true;             // the "is loading" line is ours to set (not the prologue's)
         int loadingSlot = -1, firstChainNow = -1;   // (the first other player still coming by their chain)
@@ -790,7 +795,7 @@ static void StartSyncTickImpl(bool connected) {
                 else if (!Prologue::WaitForPeer(true, Game::PrologueNow().step, PeerPrologue(), false))
                     why = "the other player is not on the way here";
                 else {   // back in the menus for 30 s (quit their career): not coming
-                    static DWORD menuSince = 0;
+                    DWORD& menuSince = g_primaryMenuSince;
                     if (pr.s.gameFlowState != 3) menuSince = 0; else if (!menuSince) menuSince = now;
                     if (menuSince && now - menuSince > 30000) { menuSince = 0; why = "the other player is in the menus"; }
                 }
@@ -1011,7 +1016,7 @@ void Game::PauseRuleTick(bool connected) {
             for (int k = 0; k < MAX_PLAYERS; ++k) parts[n++] = { g_waitExtra[k], now - g_extraSince[k], g_extraChain[k] };
             if (CoopRace::StartHoldSafetyOver(parts, n, now - g_holdSince, g_prologueHeld)) ReleaseHold("safety limit");
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ReleaseHoldSafe(); }
     __try {
         StartSyncTickImpl(connected);
         // while we wait on the grid, or a story scene holds / plays over the world, the pause must bite
