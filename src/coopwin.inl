@@ -179,8 +179,9 @@ uint8_t Game::LocalFinishRank(void* localRi) {
 //  by the race script, or counted after we were out - knocked out, totaled, on the Restart / Quit screen or the
 //  losing results list) gets the winner's photo too. Its line under the photo (time @ speed, written
 //  by PhotoFinishScreen::Setup 0x5A2AD0, called at 0x5A865D once the photo shows) names them instead:
-//  "<name> won the race". Setup picks the line by the photo's group: TOLL_BOOTH_GROUP 0x424BB244, RIVAL_GROUP
-//  0x37BEA03B, else 0xAB6AAFDD (FEngIsScriptSet 0x524A10(pkg, bStringHash 0x460BF0(group), APPEAR 0x5079C8F8)).
+//  "<name> won the race", or as much of it as the line holds (CoopRace::WinnerPhotoLine). Setup picks the line
+//  by the photo's group: TOLL_BOOTH_GROUP 0x424BB244, RIVAL_GROUP 0x37BEA03B, else 0xAB6AAFDD
+//  (FEngIsScriptSet 0x524A10(pkg, bStringHash 0x460BF0(group), APPEAR 0x5079C8F8)).
 //  The cash line is the win's, paid by NotifyRaceFinished as before.
 namespace {
     uint32_t g_teamWinEvent = 0;       // event whose win came from the other player
@@ -258,6 +259,7 @@ static void __cdecl ShowPostRaceFromFlow(bool won) {
 }
 namespace {
     constexpr uint32_t kFeAppear = 0x5079C8F8u, kPhotoObj = 0x286A9CD4u, kPhotoShown = 0x0016A259u;
+    constexpr int kPhotoLineCap = 14;   // the photo line's characters seen in 1.10.8, if its string can't be read
     bool PhotoGroupShown(const char* pkg, const char* group) {
         uint32_t h = ((uint32_t(__cdecl*)(const char*))0x460BF0)(group);
         return ((bool(__cdecl*)(const char*, uint32_t, uint32_t))0x524A10)(pkg, h, kFeAppear);
@@ -269,9 +271,16 @@ namespace {
                       : PhotoGroupShown(pkg, "RIVAL_GROUP") ? 0x37BEA03Bu : 0xAB6AAFDDu;
         char name[32], text[64];
         NetUtil::CopyHudName(name, g_winnerSlot >= 0 ? Net::SlotName(g_winnerSlot) : Net::Stats().peerName.c_str());
-        sprintf_s(text, "%s won the race", name[0] ? name : "Your partner");
+        // the line's string object keeps a fixed number of characters (+0x68 with the end): fit the text to it
+        int cap = kPhotoLineCap;
+        void* pk = ((void*(__thiscall*)(void*, const char*))0x516AF0)(*(void**)0x91CADC, pkg);   // FEngFindPackage
+        void* str = pk ? ((void*(__thiscall*)(void*, uint32_t))0x5B8550)(pk, line) : nullptr;      // FindObject
+        uint32_t strType = 0, size = 0;
+        if (str && Mem::Read((uintptr_t)str + 0x18, strType) && strType == 2 && Mem::Read((uintptr_t)str + 0x68, size) &&
+            size >= 2 && size < 0x400) cap = (int)size - 1;
+        CoopRace::WinnerPhotoLine(text, sizeof(text), name, cap);
         ((int(__cdecl*)(const char*, uint32_t, const char*, ...))0x5252D0)(pkg, line, "%s", text);
-        LOG("Race: the winner's photo for the other player's win - \"%s\"", text);
+        LOG("Race: the winner's photo for the other player's win - \"%s\" (the line holds %d characters)", text, cap);
     }
     void __fastcall hk_PhotoSetup(void* scr, void*) {
         ((void(__thiscall*)(void*))0x5A2AD0)(scr);

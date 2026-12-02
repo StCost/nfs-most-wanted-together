@@ -5,6 +5,42 @@
 
 using namespace NetUtil;
 
+TEST(util_event_cop_spot_guard) {
+    using namespace NetUtil;
+    EventCopSpotGuard g;
+    CHECK(!g.Refuse(false, 0));                        // a clear spot: fine
+    CHECK(g.Refuse(true, 100));                        // in front of a player: refused
+    for (int i = 1; i < EventCopSpotGuard::MAX_STREAK; ++i) CHECK(g.Refuse(true, 100 + i));
+    CHECK(!g.Refuse(true, 300));                       // too many in a row: this one goes through
+    CHECK(g.Refuse(true, 400));                        // and the count starts over
+    CHECK(!g.Refuse(false, 500));
+    EventCopSpotGuard t;
+    CHECK(t.Refuse(true, 1000));
+    CHECK(t.Refuse(true, 1000 + EventCopSpotGuard::MAX_MS));
+    CHECK(!t.Refuse(true, 1001 + EventCopSpotGuard::MAX_MS));   // refused for too long
+    EventCopSpotGuard w;                               // GetTickCount wraps
+    CHECK(w.Refuse(true, 0xFFFFFF00u));
+    CHECK(w.Refuse(true, 0x00000010u));
+}
+
+TEST(util_mirror_reused_for_a_new_car) {
+    using namespace NetUtil;
+    auto in = [](float jump, double dt) { MirrorReuseIn x; x.jumpM = jump; x.dtMs = dt; x.packetMs = 1000; return x; };
+    CHECK(!MirrorReused(in(0.f, 100)));
+    CHECK(!MirrorReused(in(10.f, 100)));                  // 100 m/s: a very fast car, still the same one
+    CHECK(!MirrorReused(in(60.f, 750)));                  // a rotated cop at 290 km/h between two of their packets
+    CHECK(!MirrorReused(in(25.f, 300)));
+    CHECK(MirrorReused(in(400.f, 300)));                  // re-used far away
+    CHECK(MirrorReused(in(150.f, 500)));                  // 300 m/s
+    CHECK(!MirrorReused(in(150.f, 0)));                   // no time between them: unknown
+    CHECK(!MirrorReused(in(NAN, 300)));
+    MirrorReuseIn w = in(400.f, 300); w.ownerWreck = true;     CHECK(!MirrorReused(w));   // still their wreck
+    MirrorReuseIn b = in(0.f, 300); b.prevOwnerWreck = true;   CHECK(MirrorReused(b));    // a wreck there, now not: a new car in the same place
+    MirrorReuseIn r = in(400.f, 300); r.racer = true;          CHECK(!MirrorReused(r));   // a player's racer: never
+    MirrorReuseIn o = in(400.f, 300); o.repairedForMs = 1000;  CHECK(!MirrorReused(o));   // once per packet
+    o.packetMs = 1100;                                         CHECK(MirrorReused(o));
+}
+
 TEST(util_slot_memory_gives_old_slot_back) {
     SlotMemory m;
     bool used[MAX_PLAYERS] = { true, true, false, false, false, false, false, false };

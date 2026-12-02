@@ -3,6 +3,8 @@
 // (tests\test_race.cpp). coopwin.inl and traffic.inl read the game, ask these, and do what they say.
 #include <cstdint>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include "net.h"
 
 namespace CoopRace {
@@ -459,6 +461,23 @@ namespace CoopRace {
     // under the photo naming them ("<name> won the race"; coopwin.inl hk_PhotoSetup).
     inline bool TeamWinPhoto(uint32_t event, uint32_t teamWinEvent) {
         return event && event == teamWinEvent;
+    }
+    // That line holds a fixed number of characters: the photo's string object cuts the rest (FEString +0x68, 15 with
+    // the end, so "StGrikus won the race" showed as "StGrikus won t"). The longest of these that fits:
+    // "<name> won the race", "<name> won", the name alone, the name cut with a '.' at the end.
+    // maxChars: the characters the line shows (without the end); out gets at most that many.
+    inline void WinnerPhotoLine(char* out, size_t outSize, const char* name, int maxChars) {
+        if (!out || !outSize) return;
+        out[0] = 0;
+        if (maxChars > 0 && (size_t)maxChars > outSize - 1) maxChars = (int)(outSize - 1);
+        if (maxChars < 1) return;
+        const char* who = name && name[0] ? name : "Your partner";
+        const int n = (int)strlen(who);
+        if (n + 13 <= maxChars) { snprintf(out, outSize, "%s won the race", who); return; }
+        if (n + 4 <= maxChars) { snprintf(out, outSize, "%s won", who); return; }
+        if (n <= maxChars) { snprintf(out, outSize, "%s", who); return; }
+        if (maxChars < 2) { out[0] = who[0]; out[1] = 0; return; }
+        memcpy(out, who, maxChars - 1); out[maxChars - 1] = '.'; out[maxChars] = 0;
     }
     constexpr uint32_t kFeAccept = 0x406415E3u, kFeExitComplete = 0xE1FDE1D1u, kFeRestart = 0xE1A57D51u;
     // The photo's Continue (coopwin.inl hk_PhotoNotify). outWinEvent: the event whose win was counted for us after we

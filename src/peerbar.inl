@@ -380,7 +380,9 @@ namespace PB {
         // in an event that hides it: none. In free roam it hides nothing - after a race in which a pursuit began the
         // flag stays set on the reloaded HUD (1.9.2 then showed no strip at all) while our meter is drawn all the same
         // (1.9.3/1.9.4 put the full copy right on top of it): there it is up, and the copies go under it
-        bool gameHides = (own == 1 || own == 3) && meterHidden && Game::CurrentEventHash() != 0;
+        // (a Challenge Series pursuit as free roam: SharedPursuit::EventHidesPeerBars)
+        bool gameHides = (own == 1 || own == 3) && meterHidden &&
+                         SharedPursuit::EventHidesPeerBars(Game::CurrentEventHash() != 0, g_sp.pursuitChallenge);
         bool ownUp = (own == 1 || own == 3) && !gameHides;     // our chase meter up: only the strips, under ours
         // with our cooldown up: none (the cooldown is shared)
         int shown = (own != 2 && !gameHides) ? (n < g.nb ? n : g.nb) : 0;

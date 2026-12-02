@@ -118,12 +118,22 @@ namespace {
         return SpotNearPeer(pos, false);
     }
     bool g_localChased = false;   // set by pursuit.inl each tick
+    NetUtil::EventCopSpotGuard g_eventCopGuard;
+    int g_eventCopLetThrough = 0;
     bool __fastcall hk_CopSpotOk(void* self, void*, const float* pos, int a, int b, int c, int d) {
         if (!((bool(__fastcall*)(void*, void*, const float*, int, int, int, int))CopSpotOkFn)(self, nullptr, pos, a, b, c, d)) return false;
         // our pursuit's cops too, also near us: in a joint chase the other player drives next to us, and
         // our cops kept popping up right in front of them (the game finds another spot behind or beside)
-        if (Game::CurrentEventHash() != 0) return true;  // both on the same route; first pursuit cops must be able to spawn
-        return !SpotNearPeer(pos, true);
+        if (Game::CurrentEventHash() == 0) return !SpotNearPeer(pos, true);
+        // in an event both are on the same route: refused in front of them as well, but the event's cops
+        // still come (a spot nothing else takes goes through after a while: EventCopSpotGuard)
+        static uint32_t guardEvent = 0;
+        if (uint32_t ev = Game::CurrentEventHash(); ev != guardEvent) { guardEvent = ev; g_eventCopGuard = NetUtil::EventCopSpotGuard{}; }   // a new event starts the count over
+        bool blocked = SpotNearPeer(pos, true);
+        bool refuse = g_eventCopGuard.Refuse(blocked, GetTickCount());
+        if (blocked && !refuse && g_eventCopLetThrough++ < 6)
+            LOG("Cops: no spot clear of the other players for a while in this event - the game's spot goes through");
+        return !refuse;
     }
 
     float __fastcall hk_ComputeDensity(void* self, void* edx) {
@@ -177,6 +187,7 @@ namespace {
         bool     wreckSent = false;   // "wrecked here" sent to the owner
         bool     wasWreck = false;    // the owner said it is a wreck: never wrecked (and paid) again by our hit
         float    wreckPos[3] = {};    //  until it shows up elsewhere (their game re-used the car)
+        double   repairedFor = 0;     // the packet (sendMs) a re-used car's copy was made new for
         uint8_t  owner = 0;           // net slot of the player whose car it is (host: 1; client: 0, or its bubble's owner)
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
@@ -1055,12 +1066,27 @@ static void BindRaceTraffic() {
 }
 
 // A cop the owner reported wrecked stays a wreck for our hits too; a car of theirs back 50 m away is a
-// re-used one (a new cop)
+// re-used one (a new cop). The owner's game re-uses its car objects under the same id: a car of theirs that
+// jumps far between two packets and isn't a wreck there is a new one, so our copy (wrecked or dented here,
+// by our hits or as their old wreck) is made new too - 1.10.8 showed later roadblock / traffic cars as wrecks.
 static void NoteMirrorWreck(Mirror& m) {
     if (!m.n) return;
     const TrafficEntry& e = m.s[m.n - 1].e;
-    if ((e.flags & 1) && (e.flags & TE_WRECKED)) { if (!m.wasWreck) { m.wasWreck = true; memcpy(m.wreckPos, e.pos, 12); } }
+    bool ownerWreck = (e.flags & 1) && (e.flags & TE_WRECKED);
+    NetUtil::MirrorReuseIn in;
+    in.ownerWreck = ownerWreck; in.racer = m.racer; in.packetMs = m.s[m.n - 1].sendMs; in.repairedForMs = m.repairedFor;
+    if (m.n >= 2) {
+        const MirrorSample& prev = m.s[m.n - 2];
+        in.prevOwnerWreck = (prev.e.flags & 1) && (prev.e.flags & TE_WRECKED);
+        in.jumpM = Dist(e.pos, prev.e.pos); in.dtMs = m.s[m.n - 1].sendMs - prev.sendMs;
+    }
+    if (ownerWreck) { if (!m.wasWreck) { m.wasWreck = true; memcpy(m.wreckPos, e.pos, 12); } }
     else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) { m.wasWreck = false; m.wreckSent = false; m.hitByUsAt = 0; }
+    if (m.iv && NetUtil::MirrorReused(in)) {
+        m.repairedFor = in.packetMs;
+        m.wreckSent = false; m.hitByUsAt = 0;
+        RepairCar(m.iv, "copy of the other player's car, now a new car of theirs");
+    }
 }
 
 // ---- smooth handover (client, free roam) ----------------------------------------------------------
@@ -1427,6 +1453,15 @@ static int MaintainMirrors(double now) {
             void* grb = RigidBodyOf(g_ghost);
             if ((lrb && Dist(RB_GetVec(lrb, RB_GetPosition), e.pos) < 6.f) ||
                 (grb && Dist(RB_GetVec(grb, RB_GetPosition), e.pos) < 6.f)) continue;
+            {   // players 3-8 too (where they say they are)
+                bool inPlayer = false;
+                for (int k = 0; k < MAX_PLAYERS && !inPlayer; ++k) {
+                    if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+                    const Net::Snapshot& p = Net::ExtraLatest(k);
+                    inPlayer = p.valid && p.s.hasCar && NetUtil::FiniteWithin(p.s.pos, 3, NetUtil::MAX_POS) && Dist(p.s.pos, e.pos) < 6.f;
+                }
+                if (inPlayer) continue;
+            }
             if (Net::LocalClockMs() < m.noSpawnUntil) continue;   // the game just deleted it for room
             // the world is at the game's 20-car limit: wait for room instead of making the game delete one of
             // its cars for this copy (a car vanished in front of the player, then the game took the copy back)

@@ -18,6 +18,9 @@ namespace Roadblock {
     constexpr int SETUPS_NORMAL = 15, SETUPS_SPIKES = 9;   // usable entries of the two setup lists
     constexpr float kPlaceRange = 500.f;     // their pieces are built here once we are this close
     constexpr float kSuppressRange = 600.f;  // a live roadblock of theirs this close: our game builds none
+    constexpr float kPieceClearM = 4.f;      // a player's car this near their roadblock's centre or a piece's end: not built yet
+    constexpr float kSawhorseHalfM = 2.5f;   // half a piece's length along its matrix row 0 (the long side)
+    constexpr float kSpikesHalfM = 7.f;      //  (a spike strip spans a lane or more)
     constexpr float kPieceFromCentre = 40.f; // a piece is never farther than this from the centre
     constexpr uint32_t kExpireMs = 5000;     // the owner repeats a live roadblock every second
     constexpr uint32_t kResendMs = 1000;
@@ -148,6 +151,34 @@ namespace Roadblock {
     inline bool Expired(const PeerEntry& x, uint32_t nowMs) { return x.used && nowMs - x.lastMs > kExpireMs; }
     inline bool InRange(const PeerEntry& x, const float* ourPos, float range) {
         return x.used && ourPos && Dist3(x.d.centre, ourPos) <= range;
+    }
+    // From a point to a piece: to the segment along its long side (matrix row 0, flat) through its position.
+    // The long axis isn't known for sure, so a piece whose row 0 is unusable counts as a circle of that length.
+    inline float DistToPiece(const Piece& pc, const float* c) {
+        const float* m = pc.m;
+        float half = pc.kind == PIECE_SPIKES ? kSpikesHalfM : kSawhorseHalfM;
+        float rx = c[0] - m[12], ry = c[1] - m[13], rz = c[2] - m[14];
+        float ax = m[0], az = m[2], al = std::sqrt(ax * ax + az * az);
+        if (!(al > 1e-3f)) { float d = std::sqrt(rx * rx + ry * ry + rz * rz) - half; return d > 0.f ? d : 0.f; }
+        ax /= al; az /= al;
+        float t = rx * ax + rz * az;
+        if (t > half) t = half; else if (t < -half) t = -half;
+        float dx = rx - t * ax, dz = rz - t * az;
+        return std::sqrt(dx * dx + ry * ry + dz * dz);
+    }
+    // Their roadblock is built here only with every player's car clear of it: a sawhorse or spike strip made
+    // inside a car flings it and the roadblock's cars (1.10.8: the other player's roadblock appeared right in the
+    // user's car). cars: nCars positions (x y z each). It waits until they have moved on.
+    inline bool CarInRoadblock(const Desc& d, const float* cars, int nCars, float clearM = kPieceClearM) {
+        if (!cars) return false;
+        for (int i = 0; i < nCars; ++i) {
+            const float* c = cars + 3 * i;
+            if (!Finite(c, 3, 1.0e6f)) continue;
+            if (Dist3(c, d.centre) < clearM) return true;
+            for (int k = 0; k < d.nPieces && k < MAX_PIECES; ++k)
+                if (DistToPiece(d.p[k], c) < clearM) return true;
+        }
+        return false;
     }
     // Our game wants to build a roadblock: refused while one of theirs is live near us (both games
     // would block the same road twice, differently). The game asks again later; once theirs is gone

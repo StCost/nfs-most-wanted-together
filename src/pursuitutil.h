@@ -420,6 +420,12 @@ namespace SharedPursuit {
     inline bool OpenWorldShared(bool localFreeRoam, Place place, bool pursuitChallenge) {
         return localFreeRoam || (place == Place::SameEvent && pursuitChallenge);
     }
+    // The other players' bars (peerbar.inl) in an event: a race with cops hides the police HUD (the game's meter
+    // flagged invisible, or no pursuit of ours), so theirs stay hidden too. A Challenge Series pursuit is driven
+    // as in free roam - its meter flag says nothing there (1.10.8 showed no bar of the partner's in it at all).
+    inline bool EventHidesPeerBars(bool inEvent, bool pursuitChallenge) {
+        return inEvent && !pursuitChallenge;
+    }
     // The other player's cops in an event both of us are in (a Challenge Series tollbooth or sprint, a
     // career race with cops): each game runs its own cops, and theirs are only mirrors here that the
     // game's own spotting never sees. So their cops engage us as in free roam: a chasing one close to

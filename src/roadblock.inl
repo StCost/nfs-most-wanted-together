@@ -91,6 +91,20 @@ namespace {
         memcpy(out, RB_GetVec(rb, RB_GetPosition), 12);
         return true;
     }
+    // every player's car here: ours (me), the partner's copy, and the others where they say they are
+    uint32_t g_rbClearWait[Roadblock::MAX_PEER] = {};   // their roadblock (id) that waits for a car to move on (logged once)
+    int RbPlayerCars(float* out, const float* me) {
+        int n = 0;
+        memcpy(out, me, 12); ++n;
+        if (void* grb = RigidBodyOf(g_ghost)) { memcpy(out + 3 * n, RB_GetVec(grb, RB_GetPosition), 12); ++n; }
+        for (int k = 0; k < MAX_PLAYERS && n < MAX_PLAYERS + 1; ++k) {
+            if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
+            const Net::Snapshot& p = Net::ExtraLatest(k);
+            if (!p.valid || !p.s.hasCar || !NetUtil::FiniteWithin(p.s.pos, 3, NetUtil::MAX_POS)) continue;
+            memcpy(out + 3 * n, p.s.pos, 12); ++n;
+        }
+        return n;
+    }
 
     // ---- hooks inside CreateRoadBlock ----
     void* __cdecl hk_RbPick(float width, int cars, bool spikes) {
@@ -350,8 +364,13 @@ namespace {
             if (!x.used) continue;
             if (!linked) { RbForget(i, false, "- co-op not linked, removed here"); continue; }
             if (Roadblock::Expired(x, now)) { RbForget(i, false, "- not heard of for 5 s, removed here"); continue; }
-            if (!x.placed && haveMe && Game::GameFlowState() == 6 && Roadblock::InRange(x, me, Roadblock::kPlaceRange)) RbPlacePieces(i);
-            if (x.placed && haveMe) RbCheckPass(x, me);
+            if (!x.placed && haveMe && Game::GameFlowState() == 6 && Roadblock::InRange(x, me, Roadblock::kPlaceRange)) {
+                float cars[3 * (MAX_PLAYERS + 1)]; int nc = RbPlayerCars(cars, me);
+                if (Roadblock::CarInRoadblock(x.d, cars, nc)) {
+                    if (g_rbClearWait[i] != x.d.id) { g_rbClearWait[i] = x.d.id; LOG("Roadblock: the other player's roadblock #%u waits - a player's car is in its place", x.d.id); }
+                } else { g_rbClearWait[i] = 0; RbPlacePieces(i); }
+            }
+            if ((x.placed || g_rbClearWait[i] == x.d.id) && haveMe) RbCheckPass(x, me);   // (one still waiting for a car to move on: driven through all the same)
         }
     }
 }

@@ -592,6 +592,13 @@ TEST(pursuit_tally_cost_formula) {
 }
 
 // ---- remote cops in a Challenge Series pursuit / the results screen (1.7.4) ---------------------
+TEST(pursuit_peer_bars_in_events) {
+    CHECK(!EventHidesPeerBars(false, false));   // free roam: shown
+    CHECK(EventHidesPeerBars(true, false));     // a race with cops: the game hides the police HUD
+    CHECK(!EventHidesPeerBars(true, true));     // a Challenge Series pursuit: shown as in free roam
+    CHECK(!EventHidesPeerBars(false, true));
+}
+
 TEST(pursuit_remote_cops_chase_us_in_free_roam_and_pursuit_challenges) {
     using SharedPursuit::Place; using SharedPursuit::OpenWorldShared;
     CHECK(OpenWorldShared(true, Place::FreeRoam, false));

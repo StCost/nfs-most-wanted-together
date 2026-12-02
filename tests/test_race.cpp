@@ -16,6 +16,33 @@ static FinishInputs Ready() {
     return in;
 }
 
+TEST(race_winner_photo_line_fits) {
+    char out[64];
+    WinnerPhotoLine(out, sizeof out, "Al", 15);             CHECK(!strcmp(out, "Al won the race"));
+    WinnerPhotoLine(out, sizeof out, "StGrikus", 14);       CHECK(!strcmp(out, "StGrikus won"));   // the 1.10.8 card
+    WinnerPhotoLine(out, sizeof out, "TenLetters", 14);     CHECK(!strcmp(out, "TenLetters won"));
+    WinnerPhotoLine(out, sizeof out, "ElevenChars", 14);    CHECK(!strcmp(out, "ElevenChars"));
+    WinnerPhotoLine(out, sizeof out, "FifteenCharName", 14); CHECK(!strcmp(out, "FifteenCharNa."));
+    WinnerPhotoLine(out, sizeof out, "", 14);               CHECK(!strcmp(out, "Your partner"));
+    WinnerPhotoLine(out, sizeof out, nullptr, 14);          CHECK(!strcmp(out, "Your partner"));
+    WinnerPhotoLine(out, sizeof out, "Bob", 1);             CHECK(!strcmp(out, "B"));
+    WinnerPhotoLine(out, sizeof out, "Bob", 0);             CHECK(!strcmp(out, ""));
+    char one[1] = { 'x' };
+    WinnerPhotoLine(one, sizeof one, "Bob", 14);           CHECK(one[0] == 0);
+    char small[6];
+    WinnerPhotoLine(small, sizeof small, "Someone", 14);    CHECK(!strcmp(small, "Some."));
+    // never more than the line holds, for every name length the HUD keeps (15) and every line size
+    const char* full = "ABCDEFGHIJKLMNO";
+    for (int len = 0; len <= 15; ++len) {
+        char name[16]; memcpy(name, full, len); name[len] = 0;
+        for (int cap = 1; cap <= 30; ++cap) {
+            WinnerPhotoLine(out, sizeof out, name, cap);
+            CHECK((int)strlen(out) <= cap);
+            CHECK(out[0] != 0);
+        }
+    }
+}
+
 TEST(race_finish_as_winner_when_partner_won) {
     CHECK(ShouldFinishAsWinner(Ready()));
     for (int t = 0; t <= 5; ++t) { FinishInputs in = Ready(); in.raceType = t; CHECK(ShouldFinishAsWinner(in)); }

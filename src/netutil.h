@@ -284,6 +284,22 @@ namespace NetUtil {
         }
         return !anyDir;                                          // heading unknown: the whole circle counts
     }
+    // Cop spots in an event (a race with cops, a Challenge Series pursuit) are checked against the other players
+    // too (1.10.8 put them right in front of a partner on the same route). There a refused cop must still come
+    // in the end - the event's first pursuit cops, a pursuit challenge's chase: after this many refusals in a
+    // row (the cop manager asks again every frame or so), or this long, one spot goes through as the game chose it.
+    struct EventCopSpotGuard {
+        static constexpr int      MAX_STREAK = 90;
+        static constexpr uint32_t MAX_MS = 4000;
+        int streak = 0; uint32_t since = 0;
+        // blocked: the spot is in front of another player. True = refuse it now.
+        bool Refuse(bool blocked, uint32_t nowMs) {
+            if (!blocked) { streak = 0; return false; }
+            if (!streak) since = nowMs;
+            if (++streak > MAX_STREAK || nowMs - since > MAX_MS) { streak = 0; return false; }
+            return true;
+        }
+    };
     // A host car (or the other player's cop) we haven't created here yet may appear now: not inside
     // our camera's view within NOSPAWN_RADIUS_M (else it waits until it is out of view or farther).
     // A copy of one of the other player's cops (TrafficEntry flags: 1 cop, 4 in a pursuit, 0x10 in a roadblock).
@@ -295,6 +311,27 @@ namespace NetUtil {
     inline bool CopCopyMayAppearInView(uint16_t flags) { return (flags & 1) && (flags & 4); }
     inline bool MirrorMayAppear(const CamView& c, const float* p) {
         return !InCameraView(c, p, NOSPAWN_RADIUS_M);
+    }
+    // The owner's game re-uses its car objects under the same id. Our copy of such a car (a wreck or dented here)
+    // is made new when the owner's car is a new one: it was a wreck there and no longer is (cars don't come back
+    // from a wreck), or it moved between two packets faster than any car drives (far away: re-used elsewhere).
+    // Once per packet; never a player's racer. Rotated cops come only every 0.3-0.75 s, so the jump is measured
+    // as a speed, not a distance (a live cop at 300 km/h jumps 60 m between two of their packets).
+    constexpr float MIRROR_REUSE_SPEED_MS = 120.f;   // m/s (430 km/h)
+    struct MirrorReuseIn {
+        bool   ownerWreck = false;      // the newest packet: a wreck in the owner's game
+        bool   prevOwnerWreck = false;  // the packet before
+        float  jumpM = 0.f;             // between those two packets
+        double dtMs = 0;                // their send times apart
+        bool   racer = false;           // a player's racer: never
+        double packetMs = 0;            // the newest packet's send time
+        double repairedForMs = 0;       // the packet a repair was last made for
+    };
+    inline bool MirrorReused(const MirrorReuseIn& in) {
+        if (in.racer || in.ownerWreck || in.packetMs == in.repairedForMs) return false;
+        if (in.prevOwnerWreck) return true;
+        if (!(in.dtMs > 0) || !std::isfinite(in.jumpM)) return false;
+        return in.jumpM / (float)(in.dtMs / 1000.0) > MIRROR_REUSE_SPEED_MS;
     }
 
     // ---- AI catch-up in co-op ----------------------------------------------------------------

@@ -323,6 +323,7 @@ namespace {
         float    catchUpLeftSeen = -1.f;      // our P_CoolLeft when we last added a catch-up
         uint8_t  copsNow = 0, copsInvolved = 0;        // ours, for the wire
         int      peerCopsNow = 0, peerCopsInvolved = 0; // theirs, added on our board while both chases are on
+        bool     pursuitChallenge = false;   // a Challenge Series pursuit someone shares with us (pcShared)
     } g_sp;
 
     // IPerpetrator slots 11 / 12 (hidden from cars / helicopters). Vanilla for everyone, except that our
@@ -875,6 +876,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         if (Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1968, parms) && parms)
             pcShared = ((int(__thiscall*)(void*))0x5FAA20)(parms) == CoopRace::kTypePursuitChallenge;
     }
+    g_sp.pursuitChallenge = pcShared;
     bool openWorld = OpenWorldShared(freeRoam, place, pcShared);
     // results / win / Continue screens: no bust meter, nothing new starts (see PursuitFrozenForResults)
     bool resultsFreeze = false;
@@ -1606,7 +1608,7 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
         own = st == PS_COOLDOWN ? 2 : st == PS_BACKUP ? 3 : st == PS_CHASE ? 1 : 0;
     }
     // in an event with no pursuit of ours the game shows no police HUD (a race): theirs neither
-    if (n && !forced && own == 0 && Game::CurrentEventHash()) n = 0;
+    if (n && !forced && own == 0 && SharedPursuit::EventHidesPeerBars(Game::CurrentEventHash() != 0, g_sp.pursuitChallenge)) n = 0;
     int shown = PeerBarNativeSet(w, n, own);   // (no copy of the meter: said in the log once, nothing shown)
     if (shown != lastShown) {
         lastShown = shown;

@@ -24,3 +24,17 @@ static bool InstallNisSoundGuard() {
     LOG("Sound: race intro sound guard %s/%s", a ? "ok" : "FAIL", b ? "ok" : "FAIL");
     return a && b;
 }
+
+// ---------------------------------------------------------------------------
+// Police radio crash (1.10.8, both players rammed a cop): Speech::StrategyFlow::CallToPos 0x70D750 takes its
+// car from [flow+0xDC]; when that is null but [flow+0x130] is set it still calls through it (0x70D791 mov eax,
+// [ecx] with ecx 0 - right after the cars in the chase were evicted for room). With no car there is nothing to
+// call out: the null case returns as the "nothing set" case does (0x70D783: jmp 0x70D87A, the function's end).
+// ---------------------------------------------------------------------------
+static bool InstallSpeechCallGuard() {
+    const uint8_t expect[5] = { 0x8B, 0x87, 0x30, 0x01, 0x00 };   // mov eax, [edi+0x130] (first 5 bytes)
+    const uint8_t jmp[5] = { 0xE9, 0xF2, 0x00, 0x00, 0x00 };      // jmp 0x70D87A
+    bool ok = Mem::PatchBytes(0x70D783, expect, jmp, 5);
+    LOG("Sound: police radio call-out guard %s", ok ? "ok" : "FAIL");
+    return ok;
+}

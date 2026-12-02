@@ -21,6 +21,42 @@ namespace {
     }
 }
 
+TEST(roadblock_waits_for_cars_in_its_place) {
+    using namespace Roadblock;
+    Desc d{}; d.id = 7; d.nPieces = 2; d.centre[0] = 100.f; d.centre[2] = 50.f; d.dir[2] = 1.f;
+    for (int k = 0; k < 2; ++k) { d.p[k].m[0] = d.p[k].m[5] = d.p[k].m[10] = d.p[k].m[15] = 1.f; d.p[k].m[12] = 100.f + (k ? 8.f : -8.f); d.p[k].m[14] = 50.f; }
+    float far[6] = { 100.f, 0.f, 0.f,   400.f, 0.f, 50.f };
+    CHECK(!CarInRoadblock(d, far, 2));
+    float onCentre[3] = { 101.f, 0.5f, 51.f };
+    CHECK(CarInRoadblock(d, onCentre, 1));
+    float onPiece[6] = { 0.f, 0.f, 0.f,   108.f, 0.f, 53.f };      // the second player's car is on a piece
+    CHECK(CarInRoadblock(d, onPiece, 2));
+    float justOut[3] = { 100.f + 8.f + kSawhorseHalfM + kPieceClearM + 0.1f, 0.f, 50.f };
+    float nearEnd[3] = { 100.f + 8.f + kSawhorseHalfM + kPieceClearM - 0.5f, 0.f, 50.f };
+    CHECK(CarInRoadblock(d, nearEnd, 1));
+    CHECK(!CarInRoadblock(d, justOut, 1));
+    float bad[3] = { NAN, 0.f, 0.f };
+    CHECK(!CarInRoadblock(d, bad, 1));
+    CHECK(!CarInRoadblock(d, nullptr, 3));
+}
+
+TEST(roadblock_long_spike_strip_footprint) {
+    using namespace Roadblock;
+    Desc d{}; d.id = 8; d.nPieces = 1; d.centre[0] = 0.f; d.centre[2] = 0.f;
+    Piece& sp = d.p[0]; sp.kind = PIECE_SPIKES;
+    // across the road along z: row 0 = (0, 0, 1)
+    sp.m[2] = 1.f; sp.m[4] = 1.f; sp.m[8] = 1.f; sp.m[15] = 1.f; sp.m[12] = 0.f; sp.m[14] = 30.f;
+    float nearOneEnd[3] = { 1.f, 0.f, 30.f + kSpikesHalfM - 1.f };      // over the strip, 6 m from its middle
+    CHECK(CarInRoadblock(d, nearOneEnd, 1));
+    float pastEnd[3] = { 0.f, 0.f, 30.f + kSpikesHalfM + 2.f };        // 2 m past its end
+    CHECK(CarInRoadblock(d, pastEnd, 1));
+    float beside[3] = { kPieceClearM + 0.5f, 0.f, 30.f + kSpikesHalfM - 1.f };   // beside it, clear
+    CHECK(!CarInRoadblock(d, beside, 1));
+    float far[3] = { 0.f, 0.f, 30.f + kSpikesHalfM + kPieceClearM + 0.5f };
+    CHECK(!CarInRoadblock(d, far, 1));
+    CHECK_NEAR(DistToPiece(sp, pastEnd), 2.f, 1e-4f);
+}
+
 TEST(roadblock_valid_desc) {
     CHECK(ValidDesc(Make(1, 100, 200, 3)));
     CHECK(ValidDesc(Make(1, 100, 200, 0)));                  // cars only (pieces knocked off the list): still a roadblock

@@ -97,6 +97,7 @@ static bool IsExtraGhost(void* iv);   // extras.inl: the cars of the players bey
 
 static bool InstallIntroCarsHook();   // introcars.inl
 static bool InstallNisSoundGuard();   // nissound.inl
+static bool InstallSpeechCallGuard(); // nissound.inl
 namespace {
     bool g_ok = false;
     bool g_coopLinked = true;   // co-op is active right now: connected, and both players are past the prologue
@@ -402,6 +403,7 @@ bool Game::Init() {
     InstallVehicleFactoryHook();
     InstallIntroCarsHook();
     InstallNisSoundGuard();
+    InstallSpeechCallGuard();
     Net::LocalClockMs = &SimClockMs;
     return true;
 }
