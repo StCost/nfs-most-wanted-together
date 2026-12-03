@@ -429,24 +429,29 @@ TEST(join_context_travels_and_old_builds_keep_the_old_rule) {
 }
 
 TEST(race_lose_screen_gives_way_to_the_results_list) {
-    // (koHeld, peerWon, racing, localOut, localWon, doneThisRun, pauseUp, resultsUp, photoUp)
-    CHECK(OutOfRaceWin(true, true, true, false, false, true, false, false) == OutWin::ViaPauseScreen);
-    CHECK(OutOfRaceWin(false, true, true, false, false, true, false, false) == OutWin::None);  // they haven't won
-    CHECK(OutOfRaceWin(true, true, true, false, false, false, false, false) == OutWin::None);  // "race over" message / left
-    CHECK(OutOfRaceWin(true, true, false, false, false, true, false, false) == OutWin::None);  // we still race (a plain pause)
-    CHECK(OutOfRaceWin(true, true, true, true, false, true, false, false) == OutWin::None);    // we won ourselves
-    CHECK(OutOfRaceWin(true, true, true, false, true, true, false, false) == OutWin::None);    // once per run
+    // (peerWon, racing, localOut, localWon, doneThisRun, pauseUp, resultsUp, photoUp, knockedOut)
+    CHECK(OutOfRaceWin(true, true, true, false, false, true, false, false, true) == OutWin::ViaPauseScreen);
+    CHECK(OutOfRaceWin(false, true, true, false, false, true, false, false, true) == OutWin::None);  // they haven't won
+    CHECK(OutOfRaceWin(true, true, true, false, false, false, false, false, true) == OutWin::None);  // "race over" message / left
+    CHECK(OutOfRaceWin(true, true, false, false, false, true, false, false, true) == OutWin::None);  // we still race (a plain pause)
+    CHECK(OutOfRaceWin(true, true, true, true, false, true, false, false, true) == OutWin::None);    // we won ourselves
+    CHECK(OutOfRaceWin(true, true, true, false, true, true, false, false, true) == OutWin::None);    // once per run
+    // their win marks us finished while our own pause menu is open (not knocked out): not the race-over
+    // screen - closing it for their photo left the event in place here (refused every event after)
+    CHECK(OutOfRaceWin(true, true, true, false, false, true, false, false, false) == OutWin::None);
+    // ...the results list then comes as usual and gives way to their photo; busted counts as out (knockedOut)
+    CHECK(OutOfRaceWin(true, true, true, false, false, false, true, false, false) == OutWin::ViaResults);
 }
 
 TEST(race_out_player_gets_the_team_win) {
     // totaled / knocked out with the losing results list up, then they win: the list closes for the winner's photo
-    CHECK(OutOfRaceWin(true, true, true, false, false, false, true, false) == OutWin::ViaResults);
-    CHECK(OutOfRaceWin(true, true, true, false, false, false, true, true) == OutWin::None);    // the photo, not ours
-    CHECK(OutOfRaceWin(true, true, true, false, true, false, true, false) == OutWin::None);    // already counted
+    CHECK(OutOfRaceWin(true, true, true, false, false, false, true, false, true) == OutWin::ViaResults);
+    CHECK(OutOfRaceWin(true, true, true, false, false, false, true, true, true) == OutWin::None);    // the photo, not ours
+    CHECK(OutOfRaceWin(true, true, true, false, true, false, true, false, true) == OutWin::None);    // already counted
     // quit / continued off the losing screen before they won: the race is over here - not counted
-    CHECK(OutOfRaceWin(true, false, true, false, false, false, false, false) == OutWin::None);
-    CHECK(OutOfRaceWin(true, false, true, false, false, false, true, false) == OutWin::None);
-    CHECK(OutOfRaceWin(true, false, true, false, false, true, false, false) == OutWin::None);
+    CHECK(OutOfRaceWin(true, false, true, false, false, false, false, false, true) == OutWin::None);
+    CHECK(OutOfRaceWin(true, false, true, false, false, false, true, false, true) == OutWin::None);
+    CHECK(OutOfRaceWin(true, false, true, false, false, true, false, false, true) == OutWin::None);
     // they won while "race over" was shown: the winner's photo instead of the losing screen
     CHECK(CreditBeforeLoseScreen(true, true, true, false, false));
     CHECK(!CreditBeforeLoseScreen(false, true, true, false, false));  // they haven't won (yet)
@@ -847,6 +852,26 @@ TEST(race_intro_cast) {
     CHECK(IntroCastFor(c, Id(2), true, false) == Id(2));
     CHECK(IntroCastFor(c, Id(11), false, true) == Id(1));
     CHECK(IntroCastFor(c, nullptr, true, false) == nullptr);
+}
+
+TEST(race_restart_on_own_winner_photo) {
+    // Restart on our own winner's photo: no restart flag, our "finished" drops back to 0 in the same event
+    CHECK(RunRestartedUnflagged(0xAA, 0xAA, true, false, true, 0.f));
+    CHECK(!RunRestartedUnflagged(0xAA, 0xAA, false, false, true, 0.f));  // never finished: still the same run
+    CHECK(!RunRestartedUnflagged(0xAA, 0xAA, true, true, true, 0.f));    // still finished
+    CHECK(!RunRestartedUnflagged(0xBB, 0xAA, true, false, true, 0.f));   // another event (a rejoin / a new event)
+    CHECK(!RunRestartedUnflagged(0, 0, true, false, true, 0.f));         // out of the event
+    CHECK(!RunRestartedUnflagged(0xAA, 0xAA, true, false, false, 0.f));  // the run of a flagged restart (slow load)
+    CHECK(!RunRestartedUnflagged(0xAA, 0xAA, true, false, true, 100.f)); // not back at the start (leaving the race)
+    // (edge, drop, anyBefore, lastWasDrop, sinceLastMs)
+    CHECK(NewRestartHere(true, false, false, false, 0));          // a flag edge: always a restart...
+    CHECK(NewRestartHere(true, false, true, false, 300));         // ...also right after another flagged one (both re-restart)
+    CHECK(!NewRestartHere(true, false, true, true, 1200));        // ...but not the late flag of a photo restart just told
+    CHECK(NewRestartHere(true, false, true, true, kRestartHereSameMs));
+    CHECK(NewRestartHere(false, true, false, false, 0));          // a drop: the first restart here
+    CHECK(!NewRestartHere(false, true, true, false, 1200));       // the drop of the restart just told
+    CHECK(NewRestartHere(false, true, true, false, kRestartHereSameMs));
+    CHECK(!NewRestartHere(false, false, true, false, 60000));     // no trigger
 }
 
 TEST(race_rejoin_restarted_race) {

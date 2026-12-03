@@ -292,6 +292,20 @@ namespace CoopRace {
     // copies of two players restarting at once don't restart us once per copy. Another player's restart
     // within kRestartSameMs of one we followed is the same restart.
     constexpr uint32_t kRestartSameMs = 2500;
+    // A run of the same event starting again with no restart flag (0x91CF28): Restart on our own winner's photo
+    // restarts the race without it. Our racer's "finished" dropping back to 0 in the same event, its progress back
+    // at the start, is that restart (armed: false from a flag edge until "finished" reads 0 once - that drop is the
+    // flagged restart's own run). A flag edge is always a restart; a drop within kRestartHereSameMs of a restart
+    // here (either kind) is part of that one, and so is an edge within kRestartHereSameMs after a drop.
+    constexpr uint32_t kRestartHereSameMs = 5000;
+    inline bool RunRestartedUnflagged(uint32_t event, uint32_t lastEvent, bool lastFin, bool fin, bool armed, float progress) {
+        return armed && event && event == lastEvent && lastFin && !fin && progress < 1.f;
+    }
+    inline bool NewRestartHere(bool edge, bool drop, bool anyBefore, bool lastWasDrop, uint32_t sinceLastMs) {
+        bool soon = anyBefore && sinceLastMs < kRestartHereSameMs;
+        if (edge) return !(soon && lastWasDrop);
+        return drop && !soon;
+    }
     // a partner's restart of the race we left a moment ago (we closed our results): we join it again
     constexpr uint32_t kRejoinRestartMs = 60000;
     inline bool RejoinRestartedRace(uint32_t restartHash, uint32_t leftHash, uint32_t sinceLeftMs) {
@@ -535,14 +549,16 @@ namespace CoopRace {
     // Out of the event ("raceover": totaled, knocked out, beaten), the race still
     // running here, and then the other player wins (once per run): what happens to the screen up.
     // The screen up closes and the winner's photo comes instead, the win counted (coopwin.inl LoseScreenWinTickImpl):
-    //  ViaPauseScreen - the race-over Restart / Quit screen
+    //  ViaPauseScreen - the race-over Restart / Quit screen (Pause_Main while our racer is knocked out / busted /
+    //                   wrecked: our own pause menu, opened while their win marks us finished, is not it)
     //  ViaResults     - the losing results list
     //  None           - nothing yet (the "race over" message: ShowLosingPostRaceScreen decides), or we left
     enum class OutWin { None, ViaResults, ViaPauseScreen };
     inline OutWin OutOfRaceWin(bool peerWon, bool racing, bool localOut,
-                               bool localWon, bool doneThisRun, bool pauseScreenUp, bool resultsUp, bool photoUp) {
+                               bool localWon, bool doneThisRun, bool pauseScreenUp, bool resultsUp, bool photoUp,
+                               bool knockedOut) {
         if (!peerWon || !racing || !localOut || localWon || doneThisRun) return OutWin::None;
-        if (pauseScreenUp) return OutWin::ViaPauseScreen;
+        if (pauseScreenUp && knockedOut) return OutWin::ViaPauseScreen;
         if (resultsUp && !photoUp) return OutWin::ViaResults;
         return OutWin::None;
     }

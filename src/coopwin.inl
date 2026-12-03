@@ -388,7 +388,7 @@ namespace {
 // Forget the other player's win when the event changes, the race is restarted (here or there: their
 // "finished" drops back to 0) or we leave to the menus. Runs in every flow state.
 static void CoopWinLatchTick(bool connected, const Net::Snapshot& peer) {
-    static uint32_t lastEvent = 0; static uint8_t lastPeerFin = 0, lastRestart = 0;
+    static uint32_t lastEvent = 0, lastOwnRuns = 0; static uint8_t lastPeerFin = 0, lastRestart = 0;
     uint32_t ev = Game::GameFlowState() == 6 ? Game::CurrentEventHash() : 0;
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     bool sameEvent = peer.valid && peer.s.eventHash && peer.s.eventHash == ev;
@@ -403,7 +403,9 @@ static void CoopWinLatchTick(bool connected, const Net::Snapshot& peer) {
         if (lastXFin[k] && !f && in && x.s.inRace) xRestart = true;
         lastXFin[k] = f;
     }
-    if (ev != lastEvent || (restart && !lastRestart) || (lastPeerFin && !pfin && sameEvent && peer.s.inRace) || xRestart) {
+    bool ownRun = g_ownRunRestarts != lastOwnRuns;              // restarted here with no flag (our winner's photo)
+    lastOwnRuns = g_ownRunRestarts;
+    if (ev != lastEvent || (restart && !lastRestart) || ownRun || (lastPeerFin && !pfin && sameEvent && peer.s.inRace) || xRestart) {
         g_coopWinLogged = false; g_peerWonEvent = 0; g_peerRacedHere = false; g_teamWinEvent = 0; g_outWinEvent = 0; g_swapEvent = 0;
         g_winnerSlot = -1;
         for (bool& r : g_xRacedHere) r = false;
@@ -761,12 +763,13 @@ static void LoseScreenWinTickImpl() {
         return;
     }
     if (!ev || !PeerWonThisEvent()) return;
-    void* ri = RacerInfoOfLocal(); int rank = 0; uint8_t fin = 0;
-    if (ri) { Mem::Read((uintptr_t)ri + 0x10, rank); Mem::Read((uintptr_t)ri + 0x21, fin); }
+    void* ri = RacerInfoOfLocal(); int rank = 0; uint8_t fin = 0; uint32_t outs = 0;
+    if (ri) { Mem::Read((uintptr_t)ri + 0x10, rank); Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs); }
     CoopRace::OutWin step = CoopRace::OutOfRaceWin(true, RacingMode(), LocalRacerOut(),
                                                    fin && rank == 1, (g_loseToWinEvent == ev && g_loseToWinGen == g_runGen) || g_outWinEvent == ev,
                                                    FEScreens::IsPushed("Pause_Main.fng"),
-                                                   FEScreens::IsPushed("PostRace_Results.fng"), FEScreens::IsPushed("InGamePhotoMaster.fng"));
+                                                   FEScreens::IsPushed("PostRace_Results.fng"), FEScreens::IsPushed("InGamePhotoMaster.fng"),
+                                                   outs != 0 || LocalBustedThisRun());
     if (step == CoopRace::OutWin::None) return;
     g_loseToWinEvent = ev; g_loseToWinGen = g_runGen;
     bool list = step == CoopRace::OutWin::ViaResults;

@@ -642,6 +642,8 @@ namespace {
     bool  g_restartFromPeer = false;
     DWORD g_restartFromPeerAt = 0;   // when we pressed Restart on our results screen for the peer (it restarts a moment later)
     uint8_t g_lastRestartFlag = 0;
+    DWORD g_restartHereAt = 0;       // the last restart here (flag edge or unflagged), for CoopRace::NewRestartHere
+    uint32_t g_ownRunRestarts = 0;   // restarts here with no flag (Restart on our own winner's photo): a new run
 
     void SetNoPause(bool on) {
         if (on == g_noPausePatched) return;
@@ -1047,18 +1049,35 @@ static void RestartTickImpl(bool connected) {
     __try { PeerRestartByState(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     uint8_t flag = 0;
     Mem::Read(0x91CF28, flag);
-    if (flag && !g_lastRestartFlag) {
+    // a restart here: the flag's edge, or (no flag: Restart on our own winner's photo) our racer's "finished"
+    // dropping back to 0 in the same event
+    static uint32_t finEvent = 0; static bool lastFin = false, dropArmed = true, lastWasDrop = false;
+    int fmode = 0;
+    void* fparms = CurrentParms(&fmode);
+    uint32_t fev = (fparms && fmode == 1 && Game::GameFlowState() == 6) ? EventHashOf(fparms) : 0;
+    uint8_t fin = 0; float progress = 100.f;
+    void* fri = fev ? RacerInfoOfLocal() : nullptr;
+    bool finRead = fri && Mem::Read((uintptr_t)fri + 0x21, fin) && Mem::Read((uintptr_t)fri + 0x18, progress);
+    bool edge = flag && !g_lastRestartFlag;
+    bool unflagged = !edge && finRead && CoopRace::RunRestartedUnflagged(fev, finEvent, lastFin, fin != 0, dropArmed, progress);
+    if (edge) dropArmed = false;
+    else if (finRead && !fin) dropArmed = true;
+    if (finRead || !fev) { finEvent = fev; lastFin = finRead && fin != 0; }   // (racer unreadable a moment: unknown, kept)
+    DWORD now = GetTickCount();
+    bool newRestart = CoopRace::NewRestartHere(edge, unflagged, g_restartHereAt != 0, lastWasDrop, now - g_restartHereAt);
+    if (edge && !newRestart && g_restartFromPeer && g_restartFromPeerAt == 0) g_restartFromPeer = false;   // (a skipped edge: never left set)
+    if (newRestart) {
+        g_restartHereAt = now; lastWasDrop = !edge;
+        if (!edge) { ++g_ownRunRestarts; LOG("Race: the race restarted here with no restart flag (Restart on the winner's photo)"); }
         Game::OnRaceRestart();
         // we did it because the peer did (a Restart pressed on our results screen fires only when its winner's
         // photo closes - the player may sit there a while, so that one counts for 2 minutes)
         if (g_restartFromPeer && (!g_restartFromPeerAt || GetTickCount() - g_restartFromPeerAt < 120000)) { g_restartFromPeer = false; g_restartFromPeerAt = 0; }
         else if (connected) {
-            int mode = 0;
-            void* parms = CurrentParms(&mode);
             if (!g_restartSeq) g_restartSeq = GetTickCount();     // differs after a relaunch
             ++g_restartSeq; g_ownRestartAt = GetTickCount();
-            Net::SendRestart(EventHashOf(parms), g_restartSeq);
-            g_restartResendHash = EventHashOf(parms);            // twice more, in case it was lost
+            Net::SendRestart(fev ? fev : EventHashOf(fparms), g_restartSeq);
+            g_restartResendHash = fev ? fev : EventHashOf(fparms);   // twice more, in case it was lost
             g_restartResendAt[0] = GetTickCount() + 700; g_restartResendAt[1] = GetTickCount() + 1600;
             LOG("Race: restarted here - telling the peer");
         }
