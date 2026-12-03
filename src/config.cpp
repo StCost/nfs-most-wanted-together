@@ -58,6 +58,8 @@ void Config::Load(const char* ini) {
     bootTrace = ReadInt(ini, "Debug", "BootTrace", 0) != 0;
     sharedWins = ReadInt(ini, "Career", "SharedWins", 1) != 0;
     sharedMilestones = ReadInt(ini, "Career", "SharedMilestones", 1) != 0;
+    autoSave = ReadInt(ini, "Career", "AutoSave", 1) != 0;
+    freeDragSteering = ReadInt(ini, "Race", "FreeDragSteering", 1) != 0;
     startTogether = ReadInt(ini, "Coop", "StartTogether", 1) != 0;
     separateGridSlots = ReadInt(ini, "Coop", "SeparateGridSlots", 1) != 0;
     maxCars = ReadInt(ini, "Traffic", "MaxCars", 64);

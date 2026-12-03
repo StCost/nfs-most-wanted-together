@@ -143,6 +143,7 @@ namespace {
             const SM::Msg& m = done[i];
             if (g_msApplied.Has(m.kind, m.key)) continue;              // the other player's, applied here
             g_msRecentOwn.Add(m.kind, m.key, GetTickCount());
+            AutoSave::Note(m.kind == SM::KIND_MILESTONE ? "a milestone" : "a speed trap");
             if (!linked) { LOG("Milestones: we completed %s %08X (rival %u) - not shared (co-op is off)", MsKindName(m.kind), m.key, m.bin); continue; }
             uint32_t id = ++g_msNextId;
             g_msOut.Push(m, id, GetTickCount());
@@ -180,7 +181,7 @@ namespace {
                 continue;
             }
             bool ok = MsAppliedOk(m, after);
-            if (ok) g_msApplied.Add(m.kind, m.key);
+            if (ok) { g_msApplied.Add(m.kind, m.key); AutoSave::Note("the other player's milestone"); }
             LOG("Milestones: the other player's %s %08X (rival %u) %s here (state now %d)", MsKindName(m.kind), m.key, m.bin,
                 ok ? "completed" : "NOT completed", after);
             bool show = ok && SM::ShowPeerCompletionNotice(mine.done, mine.reached,

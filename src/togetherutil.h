@@ -45,6 +45,8 @@ struct Settings {
     bool        overlay = false;
     bool        marker = true;          // [UI] FriendMarker: the partner's marker over their car
     bool        nameTags = true;        // [UI] NameTags: the players' 3-letter tags (marker, minimap, pursuit bars)
+    bool        autoSave = true;        // [Career] AutoSave: save the career after races, milestones, pursuits
+    bool        freeDrag = true;        // [Race] FreeDragSteering: drag races steer freely (no lanes)
 };
 
 inline std::string Trim(const std::string& s) {
@@ -94,6 +96,8 @@ inline std::vector<IniLine> ToIni(const Settings& s) {
     v.push_back({ "Debug", "Overlay", s.overlay ? "1" : "0" });
     v.push_back({ "UI", "FriendMarker", s.marker ? "1" : "0" });
     v.push_back({ "UI", "NameTags", s.nameTags ? "1" : "0" });
+    v.push_back({ "Career", "AutoSave", s.autoSave ? "1" : "0" });
+    v.push_back({ "Race", "FreeDragSteering", s.freeDrag ? "1" : "0" });
     v.push_back({ "UI", "TogetherSetupDone", "1" });
     return v;
 }

@@ -70,12 +70,16 @@ Every feature of the mod, with the `scripts\MWTogether.ini` setting that control
 - [x] The prologue together: start a new career on both PCs. Each game plays its own prologue, and whoever is ahead waits on the next grid. Your partner races next to you, and the Razor race is still lost for both (`[Coop] Prologue`)
 - [x] After beating a rival, each of you picks your own markers and gets your own rewards (pink slip, cash, parts)
 - [x] Bounty goes to each player's own career
+- [x] Quick races: the player who starts one sends its settings (laps, direction, opponents, difficulty, traffic, catch-up, cops), and every other PC starts it with the same settings
+- [x] Free steering in drag races: no lanes, you steer like in any race (`[Race] FreeDragSteering`, on by default)
+- [x] A restart from the other player after you left the race (results closed) takes you back into it, within 60 s
 - [x] Shared milestones and speed traps: when one of you completes one for your current rival, the other gets it too, with the bounty, if they're at the same rival (`[Career] SharedMilestones`)
 - [x] Starting an event together: when either of you starts a career race, a Blacklist race, a milestone or pursuit event, a quick race or a Challenge Series event, the other player is pulled into the same one, from free roam, the world map, any menu, the results screens or the main menu. Open menus are closed first. For a Challenge Series event or a quick race, a partner who's roaming quits to the main menu first and then loads the same event (Challenge Series: with its car). A partner who's driving another event isn't pulled out. You both get a notice and they finish their own event
 
 ## Career
 
 - [x] Each of you keeps your own career; wins are shared, so both move forward together
+- [x] Auto save (`[Career] AutoSave`, on by default): with the game's own autosave option off, your career saves in free roam a few seconds after a race, challenge or pursuit ends, and after a milestone or speed trap with `SharedMilestones=1`. With the game's option on, the game saves and the mod doesn't. Blacklist rival races are left to the game's own save after the marker picks
 - [x] A cutscene you both watch is skipped only when both of you press skip
 - [x] Story movies and cutscenes outside events: the other player gets a notice and waits in free roam until it's done (`SyncStoryScenes`). The next Blacklist rival's intro and the marker picks after beating a rival are each player's own: nobody waits for them. With `SyncStoryScenes=2` the movie plays on their PC too if their career is that far
 - [x] Shared pursuits (`[Coop] SharedPursuits`): you get the same heat, the higher one counts
@@ -98,7 +102,7 @@ Every feature of the mod, with the `scripts\MWTogether.ini` setting that control
 - [x] Several profiles: the quick start loads the one you used last (`[Start] LastProfile`); the first time you pick it yourself
 - [x] **F1** hides the minimap, heat meter and speedometer, keeping the rear-view mirror. F1 again brings them back (`[UI] HideHudKey`)
 
-- [x] Pads and wheels plugged in mid-game (USB or Bluetooth) work right away, reconnects too, and keep your bindings (`[Input] GamepadHotplug`). Known issue in 1.10.9: on a pad plugged in mid-game the d-pad doesn't work until the game restarts
+- [x] Pads and wheels plugged in mid-game (USB or Bluetooth) work right away, d-pad included, reconnects too, and keep your bindings (`[Input] GamepadHotplug`)
 - [x] Your pad keeps its bindings even when the game starts without it (`[Input] KeepPadBindings`)
 
 ## Test tools (`[Debug] TestKeys=1`)

@@ -146,6 +146,12 @@ TEST(native_name_tags_ini) {
     CHECK_STR(IniValue(ToIni(s), "UI", "NameTags").c_str(), "1");
     s.nameTags = false;
     CHECK_STR(IniValue(ToIni(s), "UI", "NameTags").c_str(), "0");
+    CHECK_STR(IniValue(ToIni(s), "Career", "AutoSave").c_str(), "1");
+    s.autoSave = false;
+    CHECK_STR(IniValue(ToIni(s), "Career", "AutoSave").c_str(), "0");
+    CHECK_STR(IniValue(ToIni(s), "Race", "FreeDragSteering").c_str(), "1");
+    s.freeDrag = false;
+    CHECK_STR(IniValue(ToIni(s), "Race", "FreeDragSteering").c_str(), "0");
 }
 
 TEST(native_together_rows) {
@@ -162,8 +168,10 @@ TEST(native_together_rows) {
     CHECK(std::find(hostCon.begin(), hostCon.end(), W_AUTO) != hostCon.end());
     CHECK(std::find(hostCon.begin(), hostCon.end(), W_MARKER) != hostCon.end());
     CHECK(std::find(hostCon.begin(), hostCon.end(), W_NAMES) != hostCon.end());
-    CHECK_EQ((int)hostCon.size(), 5);     // no nickname row (1.7.6: the profile alias), no gamepad row (ini only)
-    CHECK_EQ((int)joinCon.size(), 6);
+    CHECK(std::find(hostCon.begin(), hostCon.end(), W_AUTOSAVE) != hostCon.end());
+    CHECK(std::find(hostCon.begin(), hostCon.end(), W_FREEDRAG) != hostCon.end());
+    CHECK_EQ((int)hostCon.size(), 7);     // no nickname row (1.7.6: the profile alias), no gamepad row (ini only)
+    CHECK_EQ((int)joinCon.size(), 8);
     CHECK((int)hostCon.size() <= 9);
     CHECK((int)joinCon.size() <= 9);
     // Options > Together is the same list
@@ -198,7 +206,7 @@ TEST(native_scroll_window) {
     CHECK_EQ(NativeUtil::ClampScroll(15, 10, 9), 5);
     CHECK_EQ(NativeUtil::ClampScroll(4, 10, 2), 0);
     auto set = TogetherRows(Screen::Settings, false);
-    CHECK_EQ((int)set.size(), 6);        // Connection, Connect to IP, Reconnect on launch, Partner marker, Show nicknames, Connect
+    CHECK_EQ((int)set.size(), 8);        // Connection, Connect to IP, Reconnect on launch, Partner marker, Show nicknames, Auto save, Free drag steering, Connect
     CHECK(NativeUtil::VisibleIndex((int)set.size(), 9, 0, 0) == 0);
     CHECK(NativeUtil::VisibleIndex((int)set.size(), 9, 0, (int)set.size() - 1) >= 0);   // the last row fits
 }

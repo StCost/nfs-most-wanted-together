@@ -126,6 +126,8 @@ The full list, with the setting for each feature: [docs/FEATURES.md](docs/FEATUR
 - A win by either of you counts for both. A loss counts for both too.
 - AI catch-up follows whoever of you is ahead.
 - Blacklist rival races together, with one extra AI racer on the rival's side.
+- A quick race starts with the same settings (laps, opponents, traffic, cops) on every PC.
+- Free steering in drag races: no lanes (`[Race] FreeDragSteering`).
 - Shared milestones and speed traps for your current rival.
 - The prologue works in co-op.
 
@@ -139,18 +141,19 @@ The full list, with the setting for each feature: [docs/FEATURES.md](docs/FEATUR
 **Career**
 - Each of you keeps your own career and save.
 - A cutscene you both watch is skipped only when both of you press skip.
+- With the game's own autosave off, the mod saves your career after races, challenges and pursuits (`[Career] AutoSave`).
 
 **Quality of life**
 - The quick start loads the profile you used last.
 - F1 hides the minimap, heat meter and speedometer.
-- Pads and wheels plugged in mid-game work right away and keep your bindings. In 1.10.9 the d-pad on such a pad needs a game restart.
+- Pads and wheels plugged in mid-game work right away, d-pad included, and keep your bindings.
 
 </details>
 
 <details><summary><h2>Configuration</h2></summary>
 
 All options are in `scripts\MWTogether.ini`, with a comment on each. Sections:
-`[Network]`, `[Ghost]`, `[Traffic]`, `[Career]`, `[Start]`, `[Coop]`, `[UI]`, `[Window]`, `[Input]`, `[Debug]`.
+`[Network]`, `[Ghost]`, `[Traffic]`, `[Career]`, `[Race]`, `[Start]`, `[Coop]`, `[UI]`, `[Window]`, `[Input]`, `[Debug]`.
 
 </details>
 

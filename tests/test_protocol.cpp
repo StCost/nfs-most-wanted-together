@@ -30,7 +30,7 @@ static_assert(offsetof(TrafficEntry, pos) == 12 && offsetof(TrafficEntry, rot) =
               offsetof(TrafficEntry, linVel) == 40 && offsetof(TrafficEntry, angVel) == 52, "TrafficEntry layout changed");
 static_assert(offsetof(TrafficPacket, e) == 24, "TrafficPacket layout changed");
 static_assert(sizeof(TrafficPacket) == 24 + MAX_TRAFFIC_PER_PACKET * 64, "TrafficPacket layout changed");
-static_assert(sizeof(EventPacket) == 60, "EventPacket layout changed");
+static_assert(sizeof(EventPacket) == 80 && offsetof(EventPacket, quickRace) == 60, "EventPacket layout changed");
 static_assert(sizeof(RosterPacket) == 16 + 8 + 24 + CUSTOM_RECORD_SIZE, "RosterPacket layout changed");
 static_assert(offsetof(RosterPacket, carKey) == 20 && offsetof(RosterPacket, name) == 24 &&
               offsetof(RosterPacket, custom) == 48, "RosterPacket layout changed");
@@ -79,7 +79,7 @@ TEST(protocol_struct_sizes) {
     CHECK_EQ(sizeof(CarPacket), 436);
     CHECK_EQ(sizeof(TrafficEntry), 64);
     CHECK_EQ(sizeof(TrafficPacket), 1304);
-    CHECK_EQ(sizeof(EventPacket), 60);
+    CHECK_EQ(sizeof(EventPacket), 80);
     CHECK_EQ(sizeof(RosterPacket), 456);
     CHECK_EQ(sizeof(RacerNamePacket), 48);
     CHECK_EQ(sizeof(CarState), 128);
@@ -105,7 +105,7 @@ TEST(protocol_magic_and_version) {
     PacketHeader h = th::Hdr(PKT_PING, 1);
     CHECK(memcmp(&h, "MWCO", 4) == 0);              // little-endian bytes on the wire
     // Pinned on purpose: if you changed a packet layout, bump COOP_VERSION and this number together.
-    CHECK_EQ(COOP_VERSION, 27);
+    CHECK_EQ(COOP_VERSION, 28);
     CHECK_EQ(offsetof(HelloPacket, modVersion), 44);   // fixed for good: other versions read the version here
     CHECK(WIRE_VERSION & 0x8000);                       // never equal to the plain numbers older builds sent
     CHECK(MakeWireVersion("1.10.2", COOP_VERSION) != MakeWireVersion("1.10.3", COOP_VERSION));

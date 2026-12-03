@@ -1,6 +1,10 @@
 // Pure helpers from src/netutil.h: names, traffic ids, race traffic binding, interpolation math, validation.
 #include "net_helpers.h"
 #include "../src/hitutil.h"
+#include "../src/padutil.h"
+#include "../src/autosaveutil.h"
+#include "../src/quickraceutil.h"
+#include "../src/dragsteerutil.h"
 #include <limits>
 
 using namespace NetUtil;
@@ -21,6 +25,108 @@ TEST(util_event_cop_spot_guard) {
     EventCopSpotGuard w;                               // GetTickCount wraps
     CHECK(w.Refuse(true, 0xFFFFFF00u));
     CHECK(w.Refuse(true, 0x00000010u));
+}
+
+TEST(util_pad_connected_mid_game_keeps_player_bindings) {
+    using namespace PadUtil;
+    static_assert(kTableSize == 0xF70, "the game's table: 0x91F418 .. 0x920388");
+    static_assert(kProfileBytes == 19 * 0x34, "the profile stores 19 entries");
+    static uint8_t before[kTableSize], table[kTableSize];
+    memset(before, 0x11, sizeof(before));             // the player's bindings + "no pad" defaults
+    memset(table, 0x22, sizeof(table));               // after the new pad's defaults
+    KeepProfileEntries(table, before);
+    for (size_t i = 0; i < kProfileEntries; ++i) {
+        CHECK(table[i * kEntrySize] == 0x22 && table[i * kEntrySize + 3] == 0x22);         // not stored: the pad's
+        CHECK(table[i * kEntrySize + 4] == 0x11 && table[i * kEntrySize + 0x33] == 0x11);  // stored: the player's
+    }
+    CHECK(table[kProfileBytes] == 0x22 && table[kTableSize - 1] == 0x22);   // d-pad, menus: the pad's
+    uint32_t owner = 0xAAAA0001; bool ran = false;
+    RunDefaultsKeepingOwner(owner, [&] { ran = true; owner = 0xBBBB0002; });   // the defaults note the new pad
+    CHECK(ran && owner == 0xAAAA0001);                                         // the bindings' owner is put back
+}
+
+TEST(util_autosave_waits_for_calm_free_roam) {
+    using namespace AutoSaveUtil;
+    CHECK(EventEnded(0x1234, 0)); CHECK(EventEnded(0x1234, 0x5678));   // free roam, or straight into another event
+    CHECK(!EventEnded(0, 0)); CHECK(!EventEnded(0, 0x1234)); CHECK(!EventEnded(0x1234, 0x1234));   // a restart keeps the hash
+    CHECK(PursuitEnded(0, -1)); CHECK(PursuitEnded(3, -1)); CHECK(!PursuitEnded(-1, -1)); CHECK(!PursuitEnded(-2, -1)); CHECK(!PursuitEnded(-1, 0));
+    Gate g;
+    CHECK(!g.Due(true, true, 1000));                    // nothing to save
+    g.Note("an event");
+    CHECK(!g.Due(true, false, 2000));                   // still on a results screen / in a pursuit
+    CHECK(!g.Due(true, true, 3000));                    // calm from now
+    CHECK(!g.Due(true, true, 3000 + kCalmMs - 1));
+    CHECK(g.Due(true, true, 3000 + kCalmMs));           // calm long enough: save
+    CHECK_STR(g.reason, "an event");
+    g.Done(false, 3000 + kCalmMs);                      // the memory card wasn't ready: still due
+    CHECK(!g.Due(true, true, 3000 + kCalmMs + 10));
+    uint32_t t0 = 3000 + 2 * kCalmMs;
+    CHECK(g.Due(true, true, t0));                       // tried again after the calm time
+    g.Done(true, t0);
+    CHECK(!g.Due(true, true, t0 + 10));                 // once
+    g.Note("a pursuit"); g.Note("a milestone");         // the first reason is kept
+    CHECK_STR(g.reason, "a pursuit");
+    CHECK(!g.Due(true, true, t0 + kMinGapMs - 1));      // too soon after the last save
+    CHECK(g.Due(true, true, t0 + kMinGapMs));
+    g.Done(true, t0 + kMinGapMs);
+    g.Note("an event");
+    CHECK(!g.Due(false, true, t0 + 3 * kMinGapMs));     // option off: dropped
+    CHECK(!g.Due(true, true, t0 + 4 * kMinGapMs));
+    Gate w; w.Note("x");                                // GetTickCount wraps
+    CHECK(!w.Due(true, true, 0xFFFFFF00u));
+    CHECK(w.Due(true, true, 0xFFFFFF00u + kCalmMs));
+}
+
+TEST(util_quick_race_settings) {
+    using namespace QuickRace;
+    uint8_t s[kSize] = {};
+    s[kLaps] = 3; s[kOpp] = 3; s[kDiff] = 1; s[kTraffic] = 2; s[kCatchUp] = 1; s[kCops] = 0; s[kDir] = 1;
+    CHECK(Valid(s));
+    char d[128]; Describe(s, d, sizeof(d));
+    CHECK_STR(d, "3 lap(s), 3 opponent(s), medium, traffic 2, catch-up on, cops off, reversed");
+    uint8_t b[kSize]; memcpy(b, s, kSize); b[kLaps] = 0; CHECK(Valid(b));          // a sprint has no laps
+    b[kLaps] = 11; CHECK(!Valid(b));
+    memcpy(b, s, kSize); b[kDiff] = 3; CHECK(!Valid(b));
+    memcpy(b, s, kSize); b[kTraffic] = 9; CHECK(!Valid(b));
+    memcpy(b, s, kSize); b[kCops] = 2; CHECK(!Valid(b));
+    CHECK(!Valid(nullptr));
+}
+
+TEST(util_quick_race_store) {
+    using namespace QuickRace;
+    uint8_t a[kSize] = {}, c[kSize] = {}, out[kSize];
+    a[kLaps] = 2; c[kLaps] = 5;
+    Store st;
+    CHECK(!st.ForSend(0x11, 0, out)); CHECK(!st.ForJoin(0x11, out));
+    st.SetOwn(0x11, a);
+    CHECK(st.ForSend(0x11, 0, out) && out[kLaps] == 2);
+    CHECK(!st.ForSend(0x11, 2, out));                  // a career invitation carries none
+    CHECK(!st.ForJoin(0x11, out));                     // our own block is never used to join
+    st.ClearOwn();
+    CHECK(!st.ForSend(0x11, 0, out));                  // our race is over
+    st.Received(0x22, c);
+    CHECK(st.ForJoin(0x22, out) && out[kLaps] == 5);
+    CHECK(st.ForSend(0x22, 0, out) && out[kLaps] == 5);  // the host passes it on
+    st.Received(0x22, nullptr);                        // a later invitation for it without settings
+    CHECK(!st.ForJoin(0x22, out));
+    for (uint32_t h = 1; h <= 4; ++h) st.Received(h, c);
+    st.Received(0x33, a);                              // the oldest of 4 goes
+    CHECK(st.ForJoin(0x33, out) && out[kLaps] == 2);
+    CHECK(!st.ForJoin(1, out)); CHECK(st.ForJoin(4, out));
+}
+
+TEST(util_drag_steer_patch_state) {
+    using namespace DragSteerUtil;
+    CHECK(ShouldPatch(Unknown, true, false));          // on at start: patch
+    CHECK(!ShouldPatch(Unknown, false, false));        // off at start: nothing to do
+    CHECK(!ShouldPatch(Lanes, true, true));            // switched on in a race: waits
+    CHECK(ShouldPatch(Lanes, true, false));
+    CHECK(!ShouldPatch(Free, true, false));
+    CHECK(ShouldPatch(Free, false, false));
+    CHECK(!ShouldPatch(Failed, true, false));
+    CHECK_EQ(After(Lanes, true, true), (int)Free);
+    CHECK_EQ(After(Free, false, true), (int)Lanes);
+    CHECK_EQ(After(Lanes, true, false), (int)Failed);
 }
 
 TEST(util_mirror_reused_for_a_new_car) {

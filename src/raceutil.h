@@ -292,6 +292,22 @@ namespace CoopRace {
     // copies of two players restarting at once don't restart us once per copy. Another player's restart
     // within kRestartSameMs of one we followed is the same restart.
     constexpr uint32_t kRestartSameMs = 2500;
+    // a partner's restart of the race we left a moment ago (we closed our results): we join it again
+    constexpr uint32_t kRejoinRestartMs = 60000;
+    inline bool RejoinRestartedRace(uint32_t restartHash, uint32_t leftHash, uint32_t sinceLeftMs) {
+        return restartHash && restartHash == leftHash && sinceLeftMs < kRejoinRestartMs;
+    }
+    // the event we left last, kept only when our run of it was over (finished / results up): a deliberate
+    // quit isn't pulled back. Its own context goes with it (not the last invitation's).
+    struct LeftEvent {
+        uint32_t hash = 0; int ctx = 0; uint32_t at = 0; bool set = false;
+        void Leave(uint32_t h, int c, bool runOver, uint32_t now) { set = h && runOver; hash = h; ctx = c; at = now; }
+        // their restart of hash: rejoin it (out: its context) unless we restarted too or follow theirs already
+        bool Rejoin(uint32_t restartHash, uint32_t now, bool ownRestartNow, bool followingPeer, int* ctxOut) {
+            if (!set || ownRestartNow || followingPeer || !RejoinRestartedRace(restartHash, hash, now - at)) return false;
+            set = false; *ctxOut = ctx; return true;
+        }
+    };
     struct RestartSeen {
         uint32_t seqOf[MAX_PLAYERS] = {};
         uint32_t ranAt = 0; int ranFrom = -1;

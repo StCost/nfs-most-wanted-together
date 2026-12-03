@@ -279,6 +279,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("story ", 0) == 0) r = Game::DebugStory(c.substr(6).c_str());
                     else if (c == "slowai") r = Game::DebugStopOpponents();
                     else if (c == "cash") r = Game::DebugCash();
+                    else if (c.rfind("autosaveopt ", 0) == 0) r = Game::DebugAutoSaveOption(atoi(c.c_str() + 12));
                     else if (c == "milestones") r = Game::DebugMilestones("");
                     else if (c == "ground") r = Game::DebugGround();
                     else if (c == "roadblock" || c.rfind("roadblock ", 0) == 0) r = Game::DebugRoadblock(c.size() > 10 ? c.substr(10).c_str() : "");
@@ -485,7 +486,9 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         if (netTicks && g_gameOk) Game::NisTick(linked);
         if (netTicks && g_gameOk) Game::StoryTick(linked);
         if (netTicks && g_gameOk) Game::CoopWinTick(linked, Net::Latest());
-        if (netTicks && g_gameOk) Game::MilestoneTick(linked);
+        if (g_gameOk) Game::MilestoneTick(netTicks && linked);   // also without a session: AutoSave notes milestones
+        if (g_gameOk) Game::AutoSaveTick();
+        if (g_gameOk) Game::DragSteerTick();
         Macro::Tick();
         }
 

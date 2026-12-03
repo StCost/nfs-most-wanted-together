@@ -236,6 +236,7 @@ struct EventPacket {
     uint32_t eventHash;   // Attrib::StringHash32 of the event ID
     char     eventId[40]; // e.g. "1.2.3"; [39] = 0x80 | race context (JoinUtil::ContextToWire), 0 from older builds;
                           // [38] = 0x80 | the other players its AI make room for (NetUtil::EventPlayersToWire), 0 = not sent
+    uint8_t  quickRace[20];   // [0] = 1: [1..16] the quick race settings (quickraceutil.h), 0 = none; [17..19] spare
 };
 struct RosterPacket {
     PacketHeader h;
@@ -360,7 +361,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 27;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 28;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -371,6 +372,7 @@ constexpr uint16_t COOP_VERSION = 27;   // 18: shared pursuits (CarState heat100
                                         // 25: players' racers after the AI ones, traffic bubbles, any player starts races
                                         // 26: HelloPacket modVersion; headers carry WIRE_VERSION
                                         // 27: pursuit flag SAFEHOUSE
+                                        // 28: quick race settings with the event invitation (EventPacket quickRace)
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
@@ -432,6 +434,8 @@ namespace Net {
     void   SendTrailers(const TrailerEntry* e, int count, float simTime);
     extern void (*OnTrailers)(const TrailerEntry* e, int count, double sendMs);
     void SendEvent(uint32_t eventHash, const char* eventId, int context = -1);   // context: GRaceStatus race context (-1 = not sent)
+    void SetOwnQuickRace(uint32_t eventHash, const uint8_t* settings);   // our quick race's settings (16 bytes), sent with its invitation; nullptr clears
+    bool ReceivedQuickRace(uint32_t eventHash, uint8_t* out);           // the settings that came with that event's invitation
     int  LastEventFrom();      // the Net slot of the player who sent the last event
     int  LastRosterFrom();     // ... and the last roster packet
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)

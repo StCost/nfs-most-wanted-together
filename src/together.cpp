@@ -22,7 +22,7 @@
 using namespace TogetherUtil;
 
 namespace {
-    enum Row { R_MODE, R_HOSTIP, R_AUTOCONNECT, R_MARKER, R_NAMES, R_OVERLAY, R_SAVE, R_CANCEL, R_COUNT };
+    enum Row { R_MODE, R_HOSTIP, R_AUTOCONNECT, R_MARKER, R_NAMES, R_AUTOSAVE, R_FREEDRAG, R_OVERLAY, R_SAVE, R_CANCEL, R_COUNT };
 
     std::string g_ini;
     bool     g_open = false;
@@ -69,6 +69,8 @@ namespace {
         s.autoConnect = ReadIni("Network", "AutoConnect", "1") != "0";
         s.marker = g_cfg.friendMarker;
         s.nameTags = g_cfg.nameTags;
+        s.autoSave = g_cfg.autoSave;
+        s.freeDrag = g_cfg.freeDragSteering;
         return s;
     }
 
@@ -171,6 +173,8 @@ namespace {
         g_cfg.showOverlay = ed.overlay; Overlay::SetVisible(ed.overlay);
         g_cfg.friendMarker = ed.marker;                 // the marker follows at once
         g_cfg.nameTags = ed.nameTags;                   // the tags too
+        g_cfg.autoSave = ed.autoSave;
+        g_cfg.freeDragSteering = ed.freeDrag;      // applied outside races (DragSteerTick)
         if (net) g_netChange = true;
         else ApplyNetwork(ed);
         if (connect) { g_chosen = true; g_setupDone = true; }
@@ -205,6 +209,8 @@ namespace {
         case R_AUTOCONNECT: g_ed.autoConnect = !g_ed.autoConnect; break;
         case R_MARKER: g_ed.marker = !g_ed.marker; break;
         case R_NAMES: g_ed.nameTags = !g_ed.nameTags; break;
+        case R_AUTOSAVE: g_ed.autoSave = !g_ed.autoSave; break;
+        case R_FREEDRAG: g_ed.freeDrag = !g_ed.freeDrag; break;
         case R_SAVE: case R_CANCEL: g_sel = g_sel == R_SAVE ? R_CANCEL : R_SAVE; break;
         default:
             if (IsText(g_sel) && g_padEdit) {       // pad: right adds a character, left removes one
@@ -480,6 +486,8 @@ namespace {
         case R_AUTOCONNECT: return "Reconnect on launch";
         case R_MARKER: return "Partner marker";
         case R_NAMES: return "Show nicknames";
+        case R_AUTOSAVE: return "Auto save";
+        case R_FREEDRAG: return "Free steering in drag races";
         case R_OVERLAY: return "Show status overlay (F8)";
         }
         return "";
@@ -489,7 +497,7 @@ namespace {
 bool Together::Paint(uint32_t* pixels, int pitch, int maxW, int maxH, int* outW, int* outH) {
     g_dirty = false;
     if (!g_open && !g_hint) return false;
-    const int W = g_open ? 620 : 430, H = g_open ? 406 : 34;
+    const int W = g_open ? 620 : 430, H = g_open ? 484 : 34;
     if (W > maxW || H > maxH) return false;
     HDC dc = CreateCompatibleDC(nullptr);
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;
@@ -537,7 +545,7 @@ bool Together::Paint(uint32_t* pixels, int pitch, int maxW, int maxH, int* outW,
             switch (r) {
             case R_MODE: v = g_ed.host ? "<  Host LAN  >" : "<  Join LAN  >"; vc = kAccent; break;
             default: {
-                bool on = r == R_OVERLAY ? g_ed.overlay : r == R_MARKER ? g_ed.marker : r == R_NAMES ? g_ed.nameTags : g_ed.autoConnect;
+                bool on = r == R_OVERLAY ? g_ed.overlay : r == R_MARKER ? g_ed.marker : r == R_NAMES ? g_ed.nameTags : r == R_AUTOSAVE ? g_ed.autoSave : r == R_FREEDRAG ? g_ed.freeDrag : g_ed.autoConnect;
                 v = on ? "ON" : "OFF"; vc = on ? kAccent : kDim; break; }
             }
             Text(dc, fLabel, vx, y, vw - 26, rowH - 3, v, vc, DT_LEFT);

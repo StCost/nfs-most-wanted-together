@@ -11,6 +11,7 @@
 #include "log.h"
 #include "logutil.h"
 #include "joinutil.h"
+#include "quickraceutil.h"
 #include <cstring>
 #include <cstddef>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
+    QuickRace::Store g_qr;                  // quick race settings: ours and the invitations' (quickraceutil.h)
     int         g_lastEventContext = -1;    // race context of the last PKT_EVENT (-1 = not sent)
     int         g_lastEventFrom = 0;        // the Net slot of the player who sent it
     int         g_lastRosterFrom = 0;       // ... and of the last PKT_ROSTER
@@ -696,6 +698,7 @@ namespace {
             g_lastEventContext = JoinUtil::ContextFromWire((uint8_t)p->eventId[39]);
             int players = NetUtil::EventPlayersFromWire((uint8_t)p->eventId[38]);
             if (players >= 0) g_eventPlayers.Take(p->eventHash, players, Tick32(), !g_cfg.isHost);
+            g_qr.Received(p->eventHash, p->quickRace[0] == 1 ? p->quickRace + 1 : nullptr);   // passed on with our own invitation too
             g_lastEventFrom = g_cfg.isHost ? (g_extraFrom ? g_extraFrom : 1) : 0;
             if (Net::OnEvent) Net::OnEvent(p->eventHash, id);
             break;
@@ -1437,8 +1440,11 @@ void Net::SendEvent(uint32_t eventHash, const char* eventId, int context) {
     int players = g_eventPlayers.Get(eventHash, Tick32());
     if (players < 0) { players = PlayerCount() - 1; g_eventPlayers.Set(eventHash, players, Tick32()); }
     p.eventId[38] = (char)NetUtil::EventPlayersToWire(players);
+    if (g_qr.ForSend(eventHash, context, p.quickRace + 1)) p.quickRace[0] = 1;
     for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));   // important + tiny: send 3 copies (UDP)
 }
+void Net::SetOwnQuickRace(uint32_t eventHash, const uint8_t* settings) { if (settings) g_qr.SetOwn(eventHash, settings); else g_qr.ClearOwn(); }
+bool Net::ReceivedQuickRace(uint32_t eventHash, uint8_t* out) { return g_qr.ForJoin(eventHash, out); }
 int Net::EventPlayers(uint32_t eventHash) { return g_eventPlayers.Get(eventHash, Tick32()); }
 void Net::SetEventPlayers(uint32_t eventHash, int n) { g_eventPlayers.Set(eventHash, n, Tick32()); }
 int Net::LastEventContext() { return g_lastEventContext; }

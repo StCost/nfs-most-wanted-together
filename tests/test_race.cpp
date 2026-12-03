@@ -848,3 +848,22 @@ TEST(race_intro_cast) {
     CHECK(IntroCastFor(c, Id(11), false, true) == Id(1));
     CHECK(IntroCastFor(c, nullptr, true, false) == nullptr);
 }
+
+TEST(race_rejoin_restarted_race) {
+    using namespace CoopRace;
+    CHECK(RejoinRestartedRace(0x955E7B2F, 0x955E7B2F, 3500));        // the log: results closed, their restart 3.5 s later
+    CHECK(!RejoinRestartedRace(0x955E7B2F, 0x12345678, 3500));       // another race
+    CHECK(!RejoinRestartedRace(0x955E7B2F, 0x955E7B2F, kRejoinRestartMs));   // too long ago
+    CHECK(!RejoinRestartedRace(0, 0, 0));
+
+    LeftEvent l; int ctx = -1;
+    l.Leave(0x955E7B2F, 1, true, 1000);                                // our Speed Trap (career, context 1), results were up
+    CHECK(l.Rejoin(0x955E7B2F, 4500, false, false, &ctx) && ctx == 1); // its own context, not an older quick race's 0
+    CHECK(!l.Rejoin(0x955E7B2F, 4600, false, false, &ctx));           // once
+    l.Leave(0x955E7B2F, 1, false, 1000);                               // quit from the pause menu: not pulled back
+    CHECK(!l.Rejoin(0x955E7B2F, 2000, false, false, &ctx));
+    l.Leave(0x955E7B2F, 1, true, 1000);
+    CHECK(!l.Rejoin(0x955E7B2F, 2000, true, false, &ctx));            // we restarted at the same moment
+    CHECK(!l.Rejoin(0x955E7B2F, 2000, false, true, &ctx));            // already following their restart
+    CHECK(l.Rejoin(0x955E7B2F, 2000, false, false, &ctx));
+}

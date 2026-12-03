@@ -31,8 +31,8 @@
 //      - feed each new one to the game's own enum callback 0x7F1A6B (exactly what happens at start),
 //      - take devices that are no longer attached out of the joystick list (they stop being polled),
 //      - the same for the force feedback library (0x6D81D0 + the per-slot setup of 0x6DC590/0x6DC790).
-//    The player's bindings are kept. Only if the current bindings are the "no pad" defaults (no pad at
-//    start and nothing else loaded) the new pad gets its defaults, as if it had been there at start.
+//    The new pad gets its defaults, as if it had been there at start (d-pad, menus); the player's own
+//    bindings (the 19 entries the profile stores) are put back after, unless they were the "no pad" defaults.
 //  * Bindings ([Input] KeepPadBindings): while no pad is attached, 0x634DA0 answers with the pad the
 //    bindings were made for, so loading the profile without the pad keeps them and saving keeps the pad
 //    identity. A reset of the joystick bindings from anywhere other than the three known callers is
@@ -47,6 +47,7 @@
 #include "config.h"
 #include "log.h"
 #include "mem.h"
+#include "padutil.h"
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -61,6 +62,7 @@ namespace {
     constexpr uintptr_t A_GameDevCount  = 0x9203C0;  // live GameDevice objects
     constexpr uintptr_t A_BindTable     = 0x91F418;
     constexpr size_t    BindTableSize   = 0xF70;
+    static_assert(BindTableSize == PadUtil::kTableSize, "binding table size");
     constexpr uintptr_t A_FFLib         = 0x9203C4;  // force feedback library M
     constexpr uintptr_t A_FFDevs        = 0x93DF00;  // [2] IDirectInputDevice8A*
     constexpr uintptr_t A_FFFlagJoy     = 0x982904;  // [2] DI8DEVTYPE_JOYSTICK
@@ -348,8 +350,23 @@ namespace {
             g_allowDefaults = true;
             ((Thiscall0)0x63CD80)(gd);
             g_allowDefaults = false;
-        } else {
-            LOG("Pad: keeping the controller bindings (made for %08X, this pad %08X)", g_bindingsFor, padHash);
+        } else if (gd) {
+            // the player's own bindings (the 19 entries the profile stores) stay; everything else (d-pad,
+            // menus) gets this pad's defaults - at start the game does the same: defaults, then the profile
+            static uint8_t keep[PadUtil::kProfileBytes];
+            if (Mem::SafeRead((const void*)A_BindTable, keep, sizeof(keep))) {
+                PadUtil::RunDefaultsKeepingOwner(g_bindingsFor, [gd] {
+                    g_allowDefaults = true;
+                    ((Thiscall0)0x63CD80)(gd);
+                    g_allowDefaults = false;
+                });
+                static uint8_t table[PadUtil::kTableSize];
+                if (Mem::SafeRead((const void*)A_BindTable, table, sizeof(table))) {
+                    PadUtil::KeepProfileEntries(table, keep);
+                    Mem::SafeWrite((void*)A_BindTable, table, sizeof(table));
+                }
+            }
+            LOG("Pad: this pad's defaults, the player's 19 bindings kept (made for %08X, this pad %08X)", g_bindingsFor, padHash);
         }
     }
 

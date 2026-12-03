@@ -1579,6 +1579,8 @@ bool Game::ReadLocalCarInfo(CarInfo& out) {
 #include "worldmap.inl"
 #include "hud.inl"
 #include "pursuit.inl"
+#include "autosave.inl"
+#include "dragsteer.inl"
 #include "peerbar.inl"
 #include "marker.inl"
 #include "stream.inl"

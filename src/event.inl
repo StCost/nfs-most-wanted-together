@@ -1,3 +1,4 @@
+#include "quickraceutil.h"
 // Included from game.cpp (uses its vehicle helpers).
 // ---------------------------------------------------------------------------
 // Shared event start
@@ -27,6 +28,12 @@ namespace {
     uint32_t g_handledHash = 0; DWORD g_handledAt = 0;   // invitation we already acted on (repeats are ignored)
     DWORD    g_followStartAt = 0;            // when we started an event the peer started (before the game's call)
     uint32_t g_curEventHash = 0;             // event we are in (0 = none), sent with our state
+    char     g_curEventId[40] = ""; int g_curEventCtx = 0; bool g_curEventOver = false;   // ...its context, and our run of it is over (finished / results up)
+    // the event we left last after our run of it was over (finished, results up): a partner's restart of it pulls us back,
+    // with its own context. A deliberate quit (pause menu, a lost pursuit) isn't recorded.
+    CoopRace::LeftEvent g_left; char g_leftEventId[40] = "";
+    int      g_eventFromOverride = -1;   // the player whose event we join now, when it isn't the last invitation's sender
+    int EventFrom() { return g_eventFromOverride >= 0 ? g_eventFromOverride : Net::LastEventFrom(); }
     char     g_eventStatus[96] = "";
 
     void* RaceStatus() { void* p = nullptr; Mem::Read(0x91E000, p); return p; }
@@ -131,15 +138,15 @@ namespace {
                                   // "race the rival" between rival races: continue like they did - only when both
                                   // careers are at the same rival (else ours would start a different rival's race)
                                   : (FEScreens::IsPushed("InGameRivalChallenge.fng") &&
-                                     PeerCareerBin(Net::LastEventFrom()) && PeerCareerBin(Net::LastEventFrom()) == Game::CareerBin()) ? "InGameRivalChallenge.fng"
+                                     PeerCareerBin(EventFrom()) && PeerCareerBin(EventFrom()) == Game::CareerBin()) ? "InGameRivalChallenge.fng"
                                   : nullptr;
         if (cur && mode == 1 && fromPeer && EventHashOf(cur) != eventHash && resultsScreen) {
             void* db0 = nullptr; Mem::Read(0x91E004, db0);
             void* next = db0 ? ((void*(__thiscall*)(void*, uint32_t))0x5FB710)(db0, eventHash) : nullptr;
             // a Challenge Series event / quick race is joined too now: Continue to free roam, then to the menus
-            if (!next || !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(next), eventId, Game::CareerBin(), PeerCareerBin(Net::LastEventFrom()))) {
+            if (!next || !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(next), eventId, Game::CareerBin(), PeerCareerBin(EventFrom()))) {
                 static DWORD lastRefuseLog = 0;            // one we'd refuse in free roam anyway: stay on the results
-                if (GetTickCount() - lastRefuseLog > 10000) { lastRefuseLog = GetTickCount(); LOG("Event: %s invited while we're on the results screen - not joined (a rival event of another Blacklist rival: ours #%d, theirs #%d)", eventId, (int)Game::CareerBin(), PeerCareerBin(Net::LastEventFrom())); }
+                if (GetTickCount() - lastRefuseLog > 10000) { lastRefuseLog = GetTickCount(); LOG("Event: %s invited while we're on the results screen - not joined (a rival event of another Blacklist rival: ours #%d, theirs #%d)", eventId, (int)Game::CareerBin(), PeerCareerBin(EventFrom())); }
                 return false;
             }
             // "race the rival": the game starts their next race by itself once we leave - their roster first
@@ -177,7 +184,7 @@ namespace {
         Mem::Read(0x91E004, db);
         void* parms = db ? ((void*(__thiscall*)(void*, uint32_t))0x5FB710)(db, eventHash) : nullptr;
         if (!parms) { LOG("Event: unknown event %s (%08X)", eventId, eventHash); return false; }
-        if (fromPeer && !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(parms), eventId, Game::CareerBin(), PeerCareerBin(Net::LastEventFrom()))) {
+        if (fromPeer && !Prologue::BossEventJoinable(((bool(__thiscall*)(void*))0x5FBD90)(parms), eventId, Game::CareerBin(), PeerCareerBin(EventFrom()))) {
             // a Blacklist rival's race or story event (Razor's races, the final pursuit) of a rival our career
             // isn't at: winning it here would count for the wrong rival
             static DWORD lastLog = 0;
@@ -247,6 +254,15 @@ namespace {
             if (!c) { LOG("Event: could not create the race for %s", eventId); return false; }
             g_followStartAt = fromPeer ? (GetTickCount() | 1) : 0;
             // challenge events and quick races use context 0 (the world load then builds the preset car), career 2
+            uint8_t qr[QuickRace::kSize];
+            if (fromPeer && sentContext == 0 && !IsChallengeEvent(parms) && Net::ReceivedQuickRace(eventHash, qr)) {
+                char d[128]; QuickRace::Describe(qr, d, sizeof(d));
+                void* fdb = nullptr;
+                if (QuickRace::Valid(qr) && Mem::Read(0x91CF90, fdb) && fdb) {
+                    ((void(__thiscall*)(void*, void*, const uint8_t*))0x56DD20)(fdb, c, qr);   // cFrontendDatabase::FillCustomRace
+                    LOG("Event: quick race settings from the other player: %s", d);
+                } else LOG("Event: the other player's quick race settings not used (%s)", d);
+            }
             ((void(__thiscall*)(void*, void*, int))0x600AB0)(db, c, fromPeer ? JoinUtil::LoadContext(sentContext, IsChallengeEvent(parms)) : (IsChallengeEvent(parms) ? 0 : 2));
             ((void(__thiscall*)(void*, void*))0x5E39E0)(db, c);
             ((void(__cdecl*)())0x57ECA0)();
@@ -318,12 +334,25 @@ static void EventTickImpl(bool connected) {
     if (!connected) g_closeMenusUntil = 0;   // a menu-closing timer never outlives the session it was for
     int mode = 0, ctx = 0;
     void* parms = CurrentParms(&mode, &ctx);
+    if (parms && parms == g_lastParms) {   // our run is over: its results are up (a restart starts a new run)
+        void* ri = RacerInfoOfLocal(); uint8_t fin = 0;
+        bool read = ri && Mem::Read((uintptr_t)ri + 0x21, fin);
+        bool results = FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("PostRace_Pursuit.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
+        // only a results / photo screen ends the run: quitting from the pause menu marks our racer finished
+        // for a moment before the event goes, and that quit must not count as a finished run
+        if (results) g_curEventOver = true;
+        else if (read && !fin) g_curEventOver = false;
+    }
     if (parms != g_lastParms) {
         g_lastParms = parms;
         const char* id = EventIdOf(parms);
+        if (!parms && g_curEventHash) { g_left.Leave(g_curEventHash, g_curEventCtx, g_curEventOver, GetTickCount()); strcpy_s(g_leftEventId, g_curEventId); }
         g_curEventHash = (parms && id) ? EventHashOf(parms) : 0;
+        g_curEventOver = false;
+        if (parms && id) { strncpy_s(g_curEventId, id, _TRUNCATE); g_curEventCtx = ctx; }
         if (!parms) g_handledHash = 0;                         // event over: the same one may be started again
         if (!parms) g_startingEventHash = 0;
+        if (!parms) Net::SetOwnQuickRace(0, nullptr);          // our quick race is over: its settings go no further
         if (g_inviteHash && g_inviteHash != g_curEventHash) g_inviteHash = 0;   // we left it: stop inviting
         if (parms && id) {
             uint32_t h = EventHashOf(parms);
@@ -420,7 +449,36 @@ static void EventTickImpl(bool connected) {
     }
 }
 
+// Quick race starts fill the race from the settings (FillCustomRace 0x56DD20, called from the brief
+// 0x7B4779 and from 0x7AB4E8): we keep a copy for that event, sent with our invitation (quickraceutil.h).
+static uintptr_t g_qrFillOrig = 0;
+static void __fastcall hk_QrFill(void* db, void*, void* race, const uint8_t* settings) {
+    ((void(__thiscall*)(void*, void*, const uint8_t*))g_qrFillOrig)(db, race, settings);
+    __try {
+        uint32_t h = EventHashOf(race);
+        if (h && settings && QuickRace::Valid(settings)) {
+            Net::SetOwnQuickRace(h, settings);
+            char d[128]; QuickRace::Describe(settings, d, sizeof(d));
+            LOG("Event: our quick race %08X: %s", h, d);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void InstallQuickRaceSettings() {
+    const uintptr_t at[2] = { 0x7B4779, 0x7AB4E8 };
+    for (uintptr_t a : at) {
+        uint8_t op = 0; int32_t rel = 0;
+        if (!Mem::Read(a, op) || !Mem::Read(a + 1, rel) || op != 0xE8 || a + 5 + rel != 0x56DD20) {
+            LOG("Event: quick race settings NOT shared (game code differs at %08X)", (unsigned)a);
+            return;
+        }
+    }
+    for (uintptr_t a : at) g_qrFillOrig = Mem::PatchCall(a, (void*)&hk_QrFill);
+    LOG("Event: quick race settings shared (laps, opponents, traffic, difficulty, catch-up, cops, direction)");
+}
+
+static void JoinPeerEvent(uint32_t hash, const char* id, int ctx, int from);
 bool Game::InstallEventSync() {
+    InstallQuickRaceSettings();
     Net::OnRoster = [](const RosterPacket& p) {
         if (!g_coopLinked || p.index >= 8 || p.count > 8) return;
         // a new roster only after a pause: repeats of the same invitation must not reset it mid-build
@@ -437,7 +495,12 @@ bool Game::InstallEventSync() {
         if (p.index + 1 > g_peerRosterN) g_peerRosterN = p.index + 1;
         g_peerRosterAt = GetTickCount();
     };
-    Net::OnEvent = [](uint32_t hash, const char* id) {
+    Net::OnEvent = [](uint32_t hash, const char* id) { JoinPeerEvent(hash, id, Net::LastEventContext(), Net::LastEventFrom()); };
+    return true;
+}
+
+// The other player's event (an invitation, or their restart of the event we just left): ctx and from are that event's
+static void JoinPeerEvent(uint32_t hash, const char* id, int ctx, int from) {
         if (!g_coopLinked) return;     // one of us is in the prologue and the other past it: no shared events
         if (Prologue::IsPrologueEvent(id) || Game::PrologueNow().inPrologue) { LOG("Event: %s from the other player ignored - in the prologue each game runs its own chain", id); return; }
         if (!g_cfg.isHost && Net::PlayerCount() >= 3 && hash == g_ownStartHash && GetTickCount() - g_ownStartAt < 30000) {
@@ -445,15 +508,14 @@ bool Game::InstallEventSync() {
             if (GetTickCount() - lastLog > 10000) { lastLog = GetTickCount(); LOG("Event: %s passed back by the host - we started it, not joined again", id); }
             return;
         }
-        int ctx = Net::LastEventContext();
         bool keep = false;
+        g_eventFromOverride = from;
         __try { keep = OnEventPacket(hash, id, true, ctx); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Event: exception handling peer event"); }
+        g_eventFromOverride = -1;
         if (keep && g_pending.hash != hash) {   // a step on the way (menu, results, main menu): keep working on it
-            g_pending.hash = hash; g_pending.since = GetTickCount(); g_pending.context = ctx; g_pendingFrom = Net::LastEventFrom();
+            g_pending.hash = hash; g_pending.since = GetTickCount(); g_pending.context = ctx; g_pendingFrom = from;
             strncpy_s(g_pendingId, id, _TRUNCATE);
         }
-    };
-    return true;
 }
 
 void Game::EventTick(bool connected) {
@@ -1062,7 +1124,21 @@ bool Game::InstallRestartSync() {
             if (g_peerRestart.Repeat(from, seq)) return;                      // a repeat of one we already handled
             LOG("Race: the other player restarted (event %08X, ours %08X, mode %d, flow %d)", hash, EventHashOf(parms), mode, Game::GameFlowState());
             if (g_ownRestartAt && GetTickCount() - g_ownRestartAt < 2500) LOG("Race: ... we restarted at the same moment - nothing to do");
-            if (hash && EventHashOf(parms) != hash) { LOG("Race: peer restarted a different event - ignored"); return; }
+            if (hash && EventHashOf(parms) != hash) {
+                g_peerRestart.Take(from, seq);                                  // its repeats are not logged again
+                // the race we just left (results closed, back in free roam): their restart takes us back into it
+                bool ownRestart = g_ownRestartAt && GetTickCount() - g_ownRestartAt < 2500;
+                bool followingPeer = g_restartFromPeer && g_restartFromPeerAt && GetTickCount() - g_restartFromPeerAt < 5000;
+                int leftCtx = 0;
+                if (!parms && Game::GameFlowState() == 6 && g_left.Rejoin(hash, GetTickCount(), ownRestart, followingPeer, &leftCtx)) {
+                    LOG("Race: the other player restarted %s, which we just left - joining it again (context %d)", g_leftEventId, leftCtx);
+                    char id[40]; strcpy_s(id, g_leftEventId);
+                    JoinPeerEvent(hash, id, leftCtx, from);
+                    return;
+                }
+                LOG("Race: peer restarted a different event - ignored");
+                return;
+            }
             g_peerRestart.Take(from, seq);
             if (g_ownRestartAt && GetTickCount() - g_ownRestartAt < 2500) return;   // we both restarted at once
             if (g_peerRestart.JustRan(from, GetTickCount())) { LOG("Race: ... the same restart as another player's we just followed - nothing to do"); return; }

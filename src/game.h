@@ -105,6 +105,9 @@ namespace Game {
     std::string DebugStory(const char* arg);   // test: "story" state / "story <movie>" play a movie here
     bool TakeRestartIgnoredNotice(std::string* who = nullptr);    // true once after the partner restarted while our race was over (who: another player's name, "" = the partner)
     bool InstallSharedMilestones();     // [Career] SharedMilestones (milestone.inl)
+    void DragSteerTick();
+    std::string DebugAutoSaveOption(int on);   // test command: the profile's own autosave option (-1 = read)               // [Race] FreeDragSteering: no lanes in drag races (dragsteer.inl)
+    void AutoSaveTick();                // [Career] AutoSave: save after events, pursuits, milestones (autosave.inl)
     void MilestoneTick(bool linked);    // find our completions, send them, apply the other player's
     std::string TakeMilestoneNotice(std::string* who = nullptr);  // "milestone - it counts for you too" once after one was applied here (who: as above)
     std::string DebugGround();                      // test: ground height / physics mode of our car and the AI cars
