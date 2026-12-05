@@ -79,6 +79,7 @@ namespace Game {
     std::string DebugPos();             // test: our position and speed
     std::string DebugLbRows(const char* args);     // test: 'lbrows <n>' - the race standings as if n racers | 'lbrows off'
     std::string DebugPeerBar(const char* args);    // test: 'peerbar chase <-100..100> [players 1..7] | off | dump' - fixed strips
+    std::string DebugOldRules(const char* args);   // test: 'oldrules 0|1' - 1.10.12 traffic hand-off / spawn rules
     std::string DebugTeleport(const char* args);   // test: 'tp x y z' puts our car there (2 m up, stopped)
     bool CloseInGameOverlays();         // PAD_BACK the top in-game FE overlay (pause, map, SMS, ...); true if one was / is still open
     std::string DebugNisSkip();         // test: press skip on the current cutscene
@@ -167,7 +168,7 @@ namespace Game {
     std::string DebugSpawnClone();
     std::string DebugKillClone();
     std::string DebugSpawnCop();   // F12 (TestKeys=1): spawn a patrol cop
-    std::string DebugForcePursuit(); // test command 'pursuit': the cops start a pursuit on us (heat 1)
+    std::string DebugForcePursuit(int heat = 1); // test command 'pursuit [N]': the cops start a pursuit on us (heat N, 1..5)
     std::string DebugKillCops();   // test command 'uncop': remove every police car (lets a pursuit end in an escape)
     uint32_t LocalBlipColor();     // ARGB from local BASE_PAINT, or 0 to leave the game's colour
     uint32_t PeerBlipColor();      // ARGB from the friend's synced (or fake) record, or 0

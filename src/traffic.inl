@@ -94,15 +94,25 @@ namespace {
         if (sp > 3.f) { memcpy(dirs, vel, 12); nDirs = 1; }
         return true;
     }
+    // test 'oldrules 1': the 1.10.12 rules (traffic hand-off at 450 m in a chase too, new cars and copies may
+    // appear in view from 60 m) - the same build for before / after runs, with the new spawn log in both
+    bool g_oldRules = false;
+    bool SpotBlocked(const float* s, const float* car, const float* dirs, int n) {
+        if (g_oldRules && NetUtil::Dist3(s, car) >= NetUtil::NOSPAWN_RADIUS_M) return false;
+        return NetUtil::SpawnSpotBlocked(s, car, dirs, n);
+    }
+    bool MayAppear(const NetUtil::CamView& c, const float* p, const float* car) {
+        return g_oldRules ? !NetUtil::InCameraView(c, p, NetUtil::NOSPAWN_RADIUS_M) : NetUtil::MirrorMayAppear(c, p, car);
+    }
     // true = this new-car spot is right in front of the other player (refuse it)
     bool SpotNearPeer(const float* spot, bool cop) {
         __try {
             float pos[3], dirs[6]; int nd = 0;
             float s[3];
             if (!spot || !Mem::SafeRead(spot, s, 12) || !NetUtil::FiniteWithin(s, 3, NetUtil::MAX_POS)) return false;
-            bool blocked = PeerForSpawnCheck(pos, dirs, nd) && NetUtil::SpawnSpotBlocked(s, pos, dirs, nd);
+            bool blocked = PeerForSpawnCheck(pos, dirs, nd) && SpotBlocked(s, pos, dirs, nd);
             for (int k = 0; k < MAX_PLAYERS && !blocked; ++k)
-                blocked = ExtraForSpawnCheck(k, pos, dirs, nd) && NetUtil::SpawnSpotBlocked(s, pos, dirs, nd);
+                blocked = ExtraForSpawnCheck(k, pos, dirs, nd) && SpotBlocked(s, pos, dirs, nd);
             if (!blocked) return false;
             ++(cop ? g_noSpawnCops : g_noSpawnTraffic);
             if (g_noSpawnLogs < 6) {
@@ -113,9 +123,10 @@ namespace {
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
+    bool OwnSpotInView(const float* spot);   // below
     bool __fastcall hk_TrafficSpotBlocked(void* self, void*, const float* pos) {
         if (((bool(__fastcall*)(void*, void*, const float*))TrafficSpotBlockedFn)(self, nullptr, pos)) return true;
-        return SpotNearPeer(pos, false);
+        return SpotNearPeer(pos, false) || OwnSpotInView(pos);
     }
     bool g_localChased = false;   // set by pursuit.inl each tick
     NetUtil::EventCopSpotGuard g_eventCopGuard;
@@ -124,15 +135,15 @@ namespace {
         if (!((bool(__fastcall*)(void*, void*, const float*, int, int, int, int))CopSpotOkFn)(self, nullptr, pos, a, b, c, d)) return false;
         // our pursuit's cops too, also near us: in a joint chase the other player drives next to us, and
         // our cops kept popping up right in front of them (the game finds another spot behind or beside)
-        if (Game::CurrentEventHash() == 0) return !SpotNearPeer(pos, true);
-        // in an event both are on the same route: refused in front of them as well, but the event's cops
-        // still come (a spot nothing else takes goes through after a while: EventCopSpotGuard)
+        // refused in front of them, but the cops still come (roadblocks, reinforcements, an event's cops): a spot
+        // nothing else takes goes through after a while (EventCopSpotGuard), in an event and in free roam
+        if (g_oldRules && Game::CurrentEventHash() == 0) return !SpotNearPeer(pos, true);
         static uint32_t guardEvent = 0;
         if (uint32_t ev = Game::CurrentEventHash(); ev != guardEvent) { guardEvent = ev; g_eventCopGuard = NetUtil::EventCopSpotGuard{}; }   // a new event starts the count over
         bool blocked = SpotNearPeer(pos, true);
         bool refuse = g_eventCopGuard.Refuse(blocked, GetTickCount());
         if (blocked && !refuse && g_eventCopLetThrough++ < 6)
-            LOG("Cops: no spot clear of the other players for a while in this event - the game's spot goes through");
+            LOG("Cops: no spot clear of the other players for a while - the game's spot goes through");
         return !refuse;
     }
 
@@ -905,6 +916,63 @@ namespace {
     bool  IsLoadingCar(void* iv) { return !IsVehicle(iv) || VCall<bool(__thiscall*)(void*)>(iv, IV_IsLoading)(iv); }
     bool  OnScreen(void* iv) { float s = OnScreenS(iv); return !(s <= 0.f); }
 
+    // ---- where new cars appear, seen from our camera (reported: "traffic spawns right before my eyes or inside me") ----
+    // Every new traffic car (the game's own, and our copies of the other player's) is logged with its distance and
+    // angle from our camera and its distance to both cars; one in view within NOSPAWN_VIEW_M or within NOSPAWN_ANY_M
+    // of a car is counted as "in view" (the 30 s summary).
+    int g_spawnLogs = 0, g_spawnsSeen = 0, g_spawnsInView = 0, g_spawnsOnCar = 0;
+    void LogSpawnSpot(const char* what, const float* s) {
+        __try {
+            void* lrb = RigidBodyOf(LocalVehicle());
+            if (!lrb || !s || !NetUtil::FiniteWithin(s, 3, NetUtil::MAX_POS)) return;
+            const float* lp = RB_GetVec(lrb, RB_GetPosition);
+            NetUtil::CamView cam = ReadCamera(lp);
+            float d[3] = { s[0] - cam.pos[0], s[1] - cam.pos[1], s[2] - cam.pos[2] };
+            float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            float dl = sqrtf(cam.dir[0] * cam.dir[0] + cam.dir[1] * cam.dir[1] + cam.dir[2] * cam.dir[2]);
+            float ang = cam.valid && dist > 1e-3f && dl > 1e-3f
+                ? acosf(fmaxf(-1.f, fminf(1.f, (d[0] * cam.dir[0] + d[1] * cam.dir[1] + d[2] * cam.dir[2]) / (dist * dl)))) * 57.2958f : -1.f;
+            float toUs = NetUtil::Dist3(s, lp);
+            void* grb = g_ghost ? RigidBodyOf(g_ghost) : nullptr;
+            float toThem = grb ? NetUtil::Dist3(s, RB_GetVec(grb, RB_GetPosition)) : -1.f;
+            bool inView = NetUtil::InCameraView(cam, s, NetUtil::NOSPAWN_VIEW_M);
+            bool onCar = toUs < NetUtil::NOSPAWN_ANY_M || (toThem >= 0.f && toThem < NetUtil::NOSPAWN_ANY_M);
+            ++g_spawnsSeen; if (inView) ++g_spawnsInView; if (onCar) ++g_spawnsOnCar;
+            static int flaggedLogs = 0;
+            bool flagged = (inView || onCar) && flaggedLogs++ < 300;
+            if ((g_spawnLogs < 400 && !(inView || onCar)) || flagged) {
+                ++g_spawnLogs;
+                LOG("Spawn: %s %.0f m from our camera, %.0f deg off its view, %.0f m from our car, %.0f m from the other player's%s%s",
+                    what, dist, ang, toUs, toThem, inView ? " - IN VIEW" : "", onCar ? " - ON A CAR" : "");
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    // client in its own traffic: a spot for a new traffic car of ours that we could see, or right by a car, is refused
+    int g_ownSpotsRefused = 0;
+    bool OwnSpotInView(const float* spot) {
+        if (g_cfg.isHost || !g_coopLinked || g_trafficNear || g_oldRules) return false;
+        __try {
+            float s[3];
+            if (!spot || !Mem::SafeRead(spot, s, 12) || !NetUtil::FiniteWithin(s, 3, NetUtil::MAX_POS)) return false;
+            void* lrb = RigidBodyOf(LocalVehicle());
+            if (!lrb) return false;
+            const float* lp = RB_GetVec(lrb, RB_GetPosition);
+            NetUtil::CamView cam = ReadCamera(lp);
+            if (!cam.valid) return false;   // (unknown camera: the game's own rules)
+            if (NetUtil::MirrorMayAppear(cam, s, lp)) return false;
+            ++g_ownSpotsRefused;
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    // AITrafficManager::Update 0x439BB0 calls SpawnTraffic 0x439A10 (thiscall) at 0x439C6B; on true a car was
+    // placed at the spot of its road nav (mgr+0xB4, position at +0x98)
+    constexpr uintptr_t SpawnTrafficCallSite = 0x439C6B, SpawnTrafficFn = 0x439A10;
+    bool __fastcall hk_SpawnTraffic(void* mgr, void*) {
+        bool ok = ((bool(__fastcall*)(void*, void*))SpawnTrafficFn)(mgr, nullptr);
+        if (ok && mgr) { float s[3]; if (Mem::SafeRead((uint8_t*)mgr + 0xB4 + 0x98, s, 12)) LogSpawnSpot("our traffic car", s); }
+        return ok;
+    }
+
     // AITrafficManager: its constructor (0x4418D0) stores the object + 0x48 in 0x92C674. Object vtable
     // 0x89221C; IAttachable at +0x2C (vtable 0x892200, slot 2 = Attach(IUnknown*) -> 0x402900 ->
     // 0x6FBF80). Its OnAttached (0x4399C0) adds an attached vehicle to its car list (+0x90); its update
@@ -1125,6 +1193,8 @@ bool Game::InstallTrafficHooks() {
     LOG("Cops: spawn hooks %s/%s/%s", c1 ? "ok" : "FAIL", c2 ? "ok" : "FAIL", c3 ? "ok" : "FAIL");
     {   // [Traffic] NoSpawnNearPlayers (checked at run time, so the hooks are always in place)
         bool t = PatchCallChecked(TrafficSpotCallSite, TrafficSpotBlockedFn, (void*)&hk_TrafficSpotBlocked);
+        bool sl = PatchCallChecked(SpawnTrafficCallSite, SpawnTrafficFn, (void*)&hk_SpawnTraffic);
+        LOG("Traffic: new traffic cars logged with where they appear (hook %s)", sl ? "ok" : "FAIL");
         int cops = 0;
         for (uintptr_t site : CopSpotCallSites) cops += PatchCallChecked(site, CopSpotOkFn, (void*)&hk_CopSpotOk) ? 1 : 0;
         const uint32_t was = PVehicleDeactivateFn, now = (uint32_t)(uintptr_t)&hk_PVehicleDeactivate;
@@ -1250,7 +1320,7 @@ static void BindRaceTraffic() {
             if ((lrb && Dist(lp, e.pos) < 6.f) || (grb && Dist(gp, e.pos) < 6.f)) continue;
             int k = NetUtil::PickTrafficPartner(m.model, e.pos, cand, nc, pass == 1, WantTrailer(m));
             if (k < 0) continue;
-            bool inView = viewRule && !NetUtil::MirrorMayAppear(cam, e.pos);
+            bool inView = viewRule && !MayAppear(cam, e.pos, lrb ? lp : nullptr);
             if (inView && !(Dist(cand[k].pos, e.pos) <= 10.f)) { if (pass == 1) ++g_viewWaiting; continue; }
             if (inView) m.blendPending = true;
             cand[k].skip = true;
@@ -1681,7 +1751,10 @@ static int MaintainMirrors(double now) {
             if (placed && !PlaceHostCar(m, cam, lp, gp, own)) { if (!m.iv) ++g_hoWaiting; continue; }
             if (!placed && g_cfg.trafficNoSpawnNearPlayers) {
                 if (!viewCamRead) { viewCamRead = true; viewCam = ReadCamera(lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr); }
-                if (!NetUtil::CopCopyMayAppearInView(e.flags) && !NetUtil::MirrorMayAppear(viewCam, e.pos)) {
+                const float* myp = lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr;
+                // a chasing cop's copy may appear in view, but never on top of us either
+                if (NetUtil::CopCopyMayAppearInView(e.flags) ? (!g_oldRules && myp && NetUtil::Dist3(myp, e.pos) < NetUtil::NOSPAWN_ANY_M)
+                                                             : !MayAppear(viewCam, e.pos, myp)) {
                     ++g_viewWaiting; if (e.flags & 1) ++g_copViewWaits; continue;
                 }
             }
@@ -1693,6 +1766,7 @@ static int MaintainMirrors(double now) {
                 if (m.fails <= 3) LOG("Traffic: mirror spawn of %08X failed (%d), retrying in 1.5 s", e.model, m.fails);
                 continue;
             }
+            LogSpawnSpot((e.flags & 1) ? "copy of the other player's police car" : "copy of the other player's traffic car", e.pos);
             m.trailerSnap = true;   // a truck builds its trailer facing our spawn direction: put it at the hitch once the truck is in place
             if (e.flags & 1) RepairCar(m.iv, "copy of the partner's cop, from the car pool");
             if (e.flags & 1) LOG("Cops: showing the other player's police car (id %u, model %08X%s%s)", (unsigned)m.id, e.model,
@@ -1841,11 +1915,13 @@ static void NoSpawnStatusTick(double now) {
     static int lastT = 0, lastC = 0, lastW = -1;
     static double nextLog = 0;
     if (nextLog - now > 10000) nextLog = now;   // the sim clock restarted (world reload)
-    if (now < nextLog || (g_noSpawnTraffic == lastT && g_noSpawnCops == lastC && g_viewWaiting == lastW)) return;
-    if (lastW < 0 && !g_noSpawnTraffic && !g_noSpawnCops && !g_viewWaiting) { lastW = 0; return; }
-    lastT = g_noSpawnTraffic; lastC = g_noSpawnCops; lastW = g_viewWaiting; nextLog = now + 5000;
-    LOG("Traffic: no-spawn - %d traffic / %d police spots refused in front of the other player so far, %d of their cars wait until out of our view",
-        lastT, lastC, lastW);
+    static int lastO = 0, lastS = 0;
+    if (now < nextLog || (g_noSpawnTraffic == lastT && g_noSpawnCops == lastC && g_viewWaiting == lastW && g_ownSpotsRefused == lastO && g_spawnsSeen == lastS)) return;
+    if (lastW < 0 && !g_noSpawnTraffic && !g_noSpawnCops && !g_viewWaiting && !g_ownSpotsRefused && !g_spawnsSeen) { lastW = 0; return; }
+    lastT = g_noSpawnTraffic; lastC = g_noSpawnCops; lastW = g_viewWaiting; lastO = g_ownSpotsRefused; lastS = g_spawnsSeen; nextLog = now + 5000;
+    LOG("Traffic: no-spawn - %d traffic / %d police spots refused in front of the other player so far, %d of their cars wait until out of our view, "
+        "%d of our own traffic spots refused in our view; %d new cars seen, %d of them in our view, %d on a car",
+        lastT, lastC, lastW, lastO, g_spawnsSeen, g_spawnsInView, g_spawnsOnCar);
 }
 
 // ---- traffic bubbles (host, 3+ players; clients that do them) ----
@@ -1858,6 +1934,61 @@ struct BubbleSlot { int src = -1; double changedAt = -1e9, ownSince = 0; };
 static BubbleSlot g_bub[MAX_PLAYERS];
 // the host's cars go to a client that does bubbles only while it shows the host's traffic
 static bool HostFeeds(int k) { return !Net::BubbleCapable(k) || g_bub[k].src <= 0; }   // (also before the first word)
+// Leaving the host's traffic drops every host cop around that client at once. In a two-player chase the
+// distance swung around 450 m and the client switched back and forth 10 times in 14 min - the host's cops
+// blinking out and in (all 15 at once, some 42 m away). So in a pursuit (either player's) the host's traffic
+// is left only past HOST_LEAVE_CHASE_M, and while one of the host's cops is within HOST_COP_KEEP_M of
+// the client only past HOST_LEAVE_MAX_M.
+constexpr float HOST_ENTER_M = 350.f, HOST_LEAVE_M = 450.f, HOST_LEAVE_CHASE_M = 700.f, HOST_LEAVE_MAX_M = 900.f, HOST_COP_KEEP_M = 150.f;
+static bool HostCopNear(const float* p) {
+    __try {
+        void** b = nullptr;
+        int cnt = ListSize(VL_AICOPS, &b);
+        for (int i = 0; i < cnt; ++i) {
+            void* c = ListGet(VL_AICOPS, i);
+            if (!c || !IsVehicle(c) || c == g_ghost || IsMirrorCar(c)) continue;
+            void* rb = RigidBodyOf(c);
+            if (rb && Dist(RB_GetVec(rb, RB_GetPosition), p) < HOST_COP_KEEP_M) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
+// host: a client that shows the host's traffic keeps it (d: the client's distance to the host)
+static float HostLeaveM(int16_t clientHeat, const float* clientPos, const char** why = nullptr) {
+    if (g_oldRules) { if (why) *why = "old rules"; return HOST_LEAVE_M; }
+    if (clientPos && HostCopNear(clientPos)) { if (why) *why = "a host cop near them"; return HOST_LEAVE_MAX_M; }
+    if (Game::LocalPursuitHeat() > 0 || clientHeat > 0) { if (why) *why = "pursuit"; return HOST_LEAVE_CHASE_M; }
+    if (why) *why = "";
+    return HOST_LEAVE_M;
+}
+// host: how far it sends its cars to client k. A client without a fresh bubble word keeps the host's traffic by
+// its own rule (ClientKeepM, up to HOST_LEAVE_MAX_M), so the host feeds that far too - else past 450 m (e.g. acks
+// late during a world load) the client would neither get the host's cars nor spawn its own, and the host's cop
+// copies there would time out (the drop the chase rules fix).
+static float HostFeedM(int k) {
+    if (g_oldRules) return Net::BubbleCapable(k) && g_bub[k].src == 0 ? HOST_LEAVE_MAX_M : HOST_LEAVE_M;
+    return HOST_LEAVE_MAX_M;
+}
+// client without a bubble word: the same rule as the host's HostLeaveM - a copy of a host cop within
+// HOST_COP_KEEP_M of us keeps the host's traffic up to HOST_LEAVE_MAX_M, a pursuit (ours or theirs) up to
+// HOST_LEAVE_CHASE_M
+static bool MirrorCopNear(const float* p);
+static float ClientKeepM(int16_t hostHeat, const float* myPos) {
+    if (g_oldRules) return HOST_LEAVE_M;
+    if (myPos && MirrorCopNear(myPos)) return HOST_LEAVE_MAX_M;
+    if (Game::LocalPursuitHeat() > 0 || hostHeat > 0) return HOST_LEAVE_CHASE_M;
+    return HOST_LEAVE_M;
+}
+static bool MirrorCopNear(const float* p) {
+    __try {
+        for (auto& m : g_mirrors) {
+            if (!m.used || !m.n || !(m.s[m.n - 1].e.flags & 1)) continue;
+            void* rb = m.iv ? RigidBodyOf(m.iv) : nullptr;
+            if (Dist(rb ? RB_GetVec(rb, RB_GetPosition) : m.s[m.n - 1].e.pos, p) < HOST_COP_KEEP_M) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
 static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
     static double next = 0;
     double wall = (double)GetTickCount64();   // (wall clock: under load the sim clock runs slower than real time)
@@ -1865,6 +1996,7 @@ static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
     next = wall + 500;
     bool cap[MAX_PLAYERS] = {}, in[MAX_PLAYERS] = {}, racing[MAX_PLAYERS] = {}, withHost[MAX_PLAYERS] = {};
     const float* pos[MAX_PLAYERS] = {};
+    int16_t heat[MAX_PLAYERS] = {};
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         cap[k] = Net::BubbleCapable(k);
         if (!cap[k]) {
@@ -1874,6 +2006,7 @@ static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
         const Net::Snapshot& s = k == Net::PrimarySlot() ? Net::Latest() : Net::ExtraLatest(k);
         in[k] = s.valid && s.s.hasCar && s.s.gameFlowState == 6;
         pos[k] = s.s.pos;
+        heat[k] = s.s.pursuitHeat;
         racing[k] = in[k] && s.s.inRace;
         withHost[k] = racing[k] && hostEv && s.s.eventHash == hostEv;
     }
@@ -1892,7 +2025,16 @@ static void BubbleTick(double now, const float* hostPos, uint32_t hostEv) {
         else if (racing[k]) want = k;
         else {
             bool hostOk = hostPos && (!hostEv || k == Net::PrimarySlot());   // (the first client: as before, also while the host races)
-            if (hostOk && Dist(hostPos, pos[k]) < (b.src == 0 ? 450.f : 350.f)) want = 0;
+            const char* why = "";
+            float leave = b.src == 0 && hostOk ? HostLeaveM(heat[k], pos[k], &why) : HOST_LEAVE_M;
+            float d = hostOk ? Dist(hostPos, pos[k]) : 0.f;
+            if (hostOk && d < (b.src == 0 ? leave : HOST_ENTER_M)) {
+                want = 0;
+                static bool keptLogged[MAX_PLAYERS] = {};
+                bool kept = b.src == 0 && d >= HOST_LEAVE_M;
+                if (kept && !keptLogged[k]) LOG("Traffic: bubbles - player %d stays in the host's traffic at %.0f m (%s: up to %.0f m)", k, d, why, leave);
+                keptLogged[k] = kept;
+            }
             else {
                 int best = -1;
                 for (int j = 1; j < MAX_PLAYERS; ++j) {
@@ -1982,7 +2124,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
                 const Net::Snapshot& xs = Net::ExtraLatest(k);
                 if (!xs.valid || !xs.s.hasCar || xs.s.gameFlowState != 6) continue;
                 bool racing = hostEv && xs.s.inRace && xs.s.eventHash == hostEv;
-                bool nearUs = Dist(hp, xs.s.pos) <= 450.f && HostFeeds(k);
+                bool nearUs = Dist(hp, xs.s.pos) <= HostFeedM(k) && HostFeeds(k);
                 if ((hostEv && !racing) || !(nearUs || racing)) continue;
                 TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
                 void* outIv[MAX_TRAFFIC_PER_PACKET] = {};
@@ -2030,7 +2172,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
         // host: in a race its AI opponents always go too (the client's own racers follow them)
         bool inRace = false;
         { void* rs = nullptr; int mode = 0; inRace = Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 1; }
-        bool feeds = distToPeer <= 450.f && HostFeeds(1);
+        bool feeds = distToPeer <= HostFeedM(1) && HostFeeds(1);
         if (sendNow && (feeds || inRace)) {
             TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
             { static int lastRacers = -1; void** rb_ = nullptr; int nr = inRace ? ListSize(VL_AIRACERS, &rb_) : 0;
@@ -2113,7 +2255,7 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     // traffic bubbles: the host says whose traffic we show (else the old rule: the host's within 350 / 450 m)
     int bsrc = Net::BubbleSource(), self = Net::SelfSlot();
     bool bubbled = bsrc >= 0 && self > 0;
-    bool isNear = bubbled ? bsrc != self : g_trafficNear ? distToPeer < 450.f : distToPeer < 350.f;
+    bool isNear = bubbled ? bsrc != self : g_trafficNear ? distToPeer < ClientKeepM(peer.s.pursuitHeat, myPos) : distToPeer < HOST_ENTER_M;
     int src = isNear && bubbled ? bsrc : 0;
     // not more than one switch every 15 s: each one removes and rebuilds all traffic around us (with
     // SmoothHandover it hands cars over instead, but a quick back-and-forth still churns them); with
@@ -2728,3 +2870,9 @@ std::string Game::DebugTrafGap(const char* args) {
     g_gapArmMs = ms; return "trafgap: the nearest moving traffic car is left out for " + std::to_string(ms) + " ms";
 }
 std::string Game::DebugTrafWatch(bool on) { g_trafWatch = on; return on ? "trafwatch: on" : "trafwatch: off"; }
+
+std::string Game::DebugOldRules(const char* args) {
+    g_oldRules = args && atoi(args) != 0;
+    LOG("Traffic test: %s rules (traffic hand-off distance, where new cars may appear)", g_oldRules ? "1.10.12" : "the new");
+    return g_oldRules ? "old rules" : "new rules";
+}

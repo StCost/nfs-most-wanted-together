@@ -474,15 +474,18 @@ TEST(util_nospawn_in_front_of_the_other_player) {
     float p[3];
     CHECK(SpawnSpotBlocked(at(0, 40, p), car, fwd, 1));        // straight ahead, 40 m
     CHECK(SpawnSpotBlocked(at(20, 45, p), car, fwd, 1));       // ahead, a little to the side
-    CHECK(!SpawnSpotBlocked(at(0, 70, p), car, fwd, 1));       // ahead but beyond 60 m
+    CHECK(SpawnSpotBlocked(at(0, 70, p), car, fwd, 1));        // ahead, 70 m: still in plain view
+    CHECK(SpawnSpotBlocked(at(0, 140, p), car, fwd, 1));       // ahead, 140 m
+    CHECK(!SpawnSpotBlocked(at(0, 160, p), car, fwd, 1));      // ahead but beyond 150 m
+    CHECK(!SpawnSpotBlocked(at(0, -100, p), car, fwd, 1));     // behind, 100 m
     CHECK(!SpawnSpotBlocked(at(0, -40, p), car, fwd, 1));      // behind
     CHECK(!SpawnSpotBlocked(at(45, -10, p), car, fwd, 1));     // beside and a bit behind: out of the cone
     CHECK(SpawnSpotBlocked(at(0, -10, p), car, fwd, 1));       // very close: any direction
     CHECK(SpawnSpotBlocked(at(12, 0, p), car, fwd, 1));
     // the cone starts at the chase camera behind the car: a spot close beside the car counts
     CHECK(SpawnSpotBlocked(at(18, 8, p), car, fwd, 1));
-    // height counts in the distance (a bridge 70 m above), not in the cone
-    const float above[3] = { car[0], car[1] + 70, car[2] + 10 };
+    // height counts in the distance (160 m straight up), not in the cone
+    const float above[3] = { car[0], car[1] + 160, car[2] + 10 };
     CHECK(!SpawnSpotBlocked(above, car, fwd, 1));
     const float slope[3] = { car[0], car[1] + 8, car[2] + 30 };
     CHECK(SpawnSpotBlocked(slope, car, fwd, 1));
@@ -514,7 +517,11 @@ TEST(util_nospawn_mirror_may_appear) {
     CamView c = Cam(0, 2, -5, 0, 0, 1);                       // chase camera 5 m behind the player
     const float ahead40[3] = { 0, 0, 40 }, ahead90[3] = { 0, 0, 90 }, behind30[3] = { 0, 0, -30 }, side50[3] = { 50, 0, 0 };
     CHECK(!MirrorMayAppear(c, ahead40));                      // in view and close: wait
-    CHECK(MirrorMayAppear(c, ahead90));                       // in view but farther than 60 m
+    CHECK(!MirrorMayAppear(c, ahead90));                      // in view at 90 m: still waits (popped up in plain view)
+    const float ahead160[3] = { 0, 0, 160 }, behind13[3] = { 0, 0, -13 }, beside[3] = { 6, 0, -3 };
+    CHECK(MirrorMayAppear(c, ahead160));                      // in view but farther than 150 m
+    CHECK(!MirrorMayAppear(c, behind13));                     // behind the camera but within 15 m: never on top of us
+    CHECK(!MirrorMayAppear(c, beside));
     CHECK(MirrorMayAppear(c, behind30));                      // behind the camera
     CHECK(MirrorMayAppear(c, side50));                        // out of the cone
     CamView none = Cam(0, 0, 0, 0, 0, 0, false);              // unknown camera: only farther than 60 m
@@ -523,6 +530,19 @@ TEST(util_nospawn_mirror_may_appear) {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float bad[3] = { nan, nan, nan };
     CHECK(!MirrorMayAppear(c, bad));
+    // the 15 m measured from the car (5 m ahead of that camera), not from the camera
+    const float car[3] = { 0, 0, 0 };
+    const float behindCar18[3] = { 0, 0, -18 }, sideBack[3] = { 14, 0, -10 };
+    CHECK(!MirrorMayAppear(c, behindCar18));                  // 13 m from the camera
+    CHECK(MirrorMayAppear(c, behindCar18, car));              // 18 m from the car
+    CHECK(MirrorMayAppear(c, sideBack, car));                 // 17 m from the car, 14.9 from the camera
+    CHECK(!MirrorMayAppear(c, behind13, car));                // 13 m from the car: never
+    const float carFar[3] = { 1000, 0, 1000 };
+    CHECK(MirrorMayAppear(none, behind30, carFar));           // unknown camera: the 60 m circle is around the car
+    const float car30[3] = { 0, 0, -10 };
+    CHECK(!MirrorMayAppear(none, behind30, car30));           // 20 m from that car: waits
+    const float carNan[3] = { nan, 0, 0 };
+    CHECK(!MirrorMayAppear(c, behind13, carNan));             // broken car position: measured from the camera
 }
 
 // ---- AI catch-up ----

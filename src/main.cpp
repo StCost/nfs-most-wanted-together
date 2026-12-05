@@ -294,6 +294,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("native ", 0) == 0) r = NativeUI::DebugCommand(c.substr(7));
                     else if (c.rfind("lbrows", 0) == 0) r = Game::DebugLbRows(c.size() > 7 ? c.substr(7).c_str() : "");
                     else if (c.rfind("peerbar", 0) == 0) r = Game::DebugPeerBar(c.size() > 8 ? c.substr(8).c_str() : "");
+                    else if (c.rfind("oldrules", 0) == 0) r = Game::DebugOldRules(c.size() > 9 ? c.c_str() + 9 : "");
                     else if (c.rfind("tp ", 0) == 0) r = Game::DebugTeleport(c.substr(3).c_str());
                     else if (c == "skipnis") r = Game::DebugNisSkip();
                     else if (c == "story") r = Game::DebugStory("");
@@ -310,6 +311,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "milestone") r = Game::DebugMilestones("milestone");
                     else if (c == "speedtrap") r = Game::DebugMilestones("speedtrap");
                     else if (c == "pursuit") r = Game::DebugForcePursuit();
+                    else if (c.rfind("pursuit ", 0) == 0) r = Game::DebugForcePursuit(atoi(c.c_str() + 8));
                     else if (c == "nosheld") r = Game::DebugNosHeld();
                     else if (c == "safehouse") r = Game::DebugEnterSafehouse();
                     else if (c == "clone") r = Game::DebugSpawnClone();

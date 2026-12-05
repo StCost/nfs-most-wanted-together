@@ -169,6 +169,7 @@ namespace {
     }
     int g_testCarBase = 0;   // test: 'carbase <n>' - the game's own cars get n instead of 20 (cops evicted sooner)
     int GameCarBase() { return g_testCarBase ? g_testCarBase : kGameCarLimit; }
+    int g_lastLim = 0, g_lastKept = 0, g_lastHanded = 0; bool g_lastChase = false;   // the last check's limit, for the eviction log
     bool __cdecl hk_BudgetCheck(void* cache, void* request) {
         int before = CarCount(), asked = 0;
         CarNote was[128]; int nWas = 0;
@@ -179,13 +180,16 @@ namespace {
         bool roomy = g_tablesBig && g_limitPatchOk && !AddressSpaceTight();
         if (roomy) {
             int copies = 0;
-            if (!g_copySpawn) { for (void* k : g_keepCars) if (k && ListContains(-1, k)) ++copies; copies += HandedInWorld(); }
+            int kept = 0, handed = 0;
+            if (!g_copySpawn) { for (void* k : g_keepCars) if (k && ListContains(-1, k)) ++kept; handed = HandedInWorld(); copies = kept + handed; }
             bool chase = !g_copySpawn && InPursuitNow();
             int lim = g_copySpawn ? CopyCarCap() : GameCarBase() + copies + (chase ? kPursuitRoom : 0);
+            g_lastLim = lim > CopyCarCap() ? CopyCarCap() : lim; g_lastKept = kept; g_lastHanded = handed; g_lastChase = chase;
             static bool saidChase = false;
             if (chase && !saidChase && before + asked > GameCarBase() + copies) { saidChase = true; LOG("Budget: in a pursuit - the game's own cars may use %d more (no chasing cop evicted for a new car)", kPursuitRoom); }
             SetCountLimit(lim > CopyCarCap() ? CopyCarCap() : lim);
         }
+        if (!roomy) { g_lastLim = kGameCarLimit; g_lastKept = g_lastHanded = 0; g_lastChase = false; }
         bool ok = ((bool(__cdecl*)(void*, void*))BudgetFn)(cache, request);
         if (roomy) SetCountLimit(kGameCarLimit);
         int after = CarCount();
@@ -198,7 +202,9 @@ namespace {
             DWORD now = GetTickCount();
             if (now - g_budgetLastRefusalLog > 2000) { g_budgetLastRefusalLog = now; LogRefusalSafe(before, asked, cache); }
         } else if (after < before) {
-            LOG("Budget: %d car(s) evicted to make room for %d new (%d in the world before, limit %d, %d for copies)", before - after, asked, before, GameCarBase(), CopyCarLimit());
+            LOG("Budget: %d car(s) evicted to make room for %d new (%d in the world before, limit %d, %d for copies) - this check: limit %d = %d + %d copies (%d kept, %d handed over)%s%s",
+                before - after, asked, before, GameCarBase(), CopyCarLimit(), g_lastLim, GameCarBase(), g_lastKept + g_lastHanded, g_lastKept, g_lastHanded,
+                g_lastChase ? " + pursuit room" : "", g_copySpawn ? " (a copy of the other player's car)" : "");
             LogEvictedSafe(was, nWas);
         }
         return ok;

@@ -260,14 +260,15 @@ namespace NetUtil {
     // close to that player's car and in front of it (their camera looks along the car), in any
     // direction when very close. The car's heading comes as up to two directions (the way the body
     // points, the way it moves); y is up, the cone is measured flat (x, z).
-    constexpr float NOSPAWN_RADIUS_M   = 60.f;   // farther than this a new car is fine anywhere
+    constexpr float NOSPAWN_RADIUS_M   = 60.f;   // farther than this a new car is fine anywhere when the heading is unknown
+    constexpr float NOSPAWN_VIEW_M     = 150.f;  // in front (in view) a new car only past this (60 m: cars popped up in plain view)
     constexpr float NOSPAWN_ANY_M      = 15.f;   // closer than this: never, whatever the direction
     constexpr float NOSPAWN_VIEW_COS   = 0.5f;   // cos 60 deg: the half-cone counted as "in front"
     constexpr float NOSPAWN_CAM_BACK_M = 6.f;    // the chase camera sits about this far behind the car
     inline bool SpawnSpotBlocked(const float* p, const float* car, const float* dirs, int nDirs) {
         float d = Dist3(p, car);
         if (!(d == d)) return false;                            // NaN spot: not ours to judge
-        if (d >= NOSPAWN_RADIUS_M) return false;
+        if (d >= NOSPAWN_VIEW_M) return false;
         if (d < NOSPAWN_ANY_M) return true;
         bool anyDir = false;
         for (int k = 0; k < nDirs; ++k) {
@@ -282,7 +283,7 @@ namespace NetUtil {
             if (!(vl > 1e-3f)) return true;
             if ((vx * fx + vz * fz) / vl >= NOSPAWN_VIEW_COS) return true;
         }
-        return !anyDir;                                          // heading unknown: the whole circle counts
+        return !anyDir && d < NOSPAWN_RADIUS_M;                  // heading unknown: the whole circle counts (within 60 m)
     }
     // Cop spots in an event (a race with cops, a Challenge Series pursuit) are checked against the other players
     // too (1.10.8 put them right in front of a partner on the same route). There a refused cop must still come
@@ -309,8 +310,17 @@ namespace NetUtil {
     // limit (one of our unseen traffic cars goes), and a chasing one may appear in view.
     inline bool CopCopyNeedsRoom(uint16_t flags) { return (flags & 1) && (flags & (4 | 0x10)); }
     inline bool CopCopyMayAppearInView(uint16_t flags) { return (flags & 1) && (flags & 4); }
-    inline bool MirrorMayAppear(const CamView& c, const float* p) {
-        return !InCameraView(c, p, NOSPAWN_RADIUS_M);
+    // (the 15 m are measured from our car when known - the chase camera sits ~6 m behind it - else from the camera)
+    // (an unknown camera: the 60 m circle around our car when known)
+    inline bool MirrorMayAppear(const CamView& c0, const float* p, const float* car = nullptr) {
+        CamView c = c0;
+        if (car && !(fabsf(car[0]) < 1.0e6f && fabsf(car[1]) < 1.0e6f && fabsf(car[2]) < 1.0e6f)) car = nullptr;   // a broken car position: the camera's
+        if (!c.valid && car) { c.pos[0] = car[0]; c.pos[1] = car[1]; c.pos[2] = car[2]; }
+        if (!InCameraView(c, p, c.valid ? NOSPAWN_VIEW_M : NOSPAWN_RADIUS_M)) {
+            float d = Dist3(car ? car : c.pos, p);
+            return !(d < NOSPAWN_ANY_M);   // never right on top of us (a car appeared inside the player's car)
+        }
+        return false;
     }
     // The owner's game re-uses its car objects under the same id. Our copy of such a car (a wreck or dented here)
     // is made new when the owner's car is a new one: it was a wreck there and no longer is (cars don't come back

@@ -195,17 +195,19 @@ std::string Game::DebugKillCops() {
 }
 // Test command 'pursuit': start a pursuit on the local player the way the game's scripts do
 // (ForcePursuitStart, 0x60AAC0 cdecl(int minHeatLevel); needs the cop manager *0x92C67C).
-static bool DebugForcePursuitImpl() {
+static bool DebugForcePursuitImpl(int heat = 1) {
     __try {
         void* mgr = nullptr;
         if (!Mem::Read(0x92C67C, mgr) || !mgr) return false;
-        ((void(__cdecl*)(int))0x60AAC0)(1);
+        ((void(__cdecl*)(int))0x60AAC0)(heat);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-std::string Game::DebugForcePursuit() {
+// 'pursuit N' (test): N = the pursuit's lowest heat level (1..5), for repros with many cops
+std::string Game::DebugForcePursuit(int heat) {
     if (!g_ok || GameFlowState() != 6) return "not in game";
-    return DebugForcePursuitImpl() ? "pursuit start requested" : "no cop manager";
+    if (heat < 1) heat = 1; if (heat > 5) heat = 5;
+    return DebugForcePursuitImpl(heat) ? "pursuit start requested (heat " + std::to_string(heat) + ")" : "no cop manager";
 }
 
 // ---------------------------------------------------------------------------
