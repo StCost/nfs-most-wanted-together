@@ -130,7 +130,7 @@ static void OnExtraHit(int k, const float* dv) {
         }
         bool recent = g_xg[k].contactAt && (GetTickCount() - g_xg[k].contactAt) < 600;
         char who[24]; sprintf_s(who, "player %d", k);
-        ApplyPlayerHit(dv, lp, peerPos, peerVel, ageS, recent, who);
+        ApplyPlayerHit(dv, lp, RB_GetVec(lrb, RB_GetLinearVelocity), peerPos, peerVel, ageS, recent, who);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 

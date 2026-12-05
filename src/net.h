@@ -116,6 +116,8 @@ struct CarState {
     // capped at 255), 0 when not chased. The other board shows the sum while both chases are on (23)
     uint8_t  copsNow;
     uint8_t  copsInvolved;
+    uint8_t  feMode;        // the part of the game the sender is in: ModeUtil::Mode (modeutil.h), 0 = main menu / unknown
+    uint8_t  pad2[3];       // [0] bit 0: on the Quick Race car screen (the car sent now is our pick, qrcarutil.h)
 };
 enum : uint8_t {
     PURSUIT_ACTIVE   = 1,   // in a pursuit that is still running (not busted / escaped)
@@ -237,6 +239,8 @@ struct EventPacket {
     char     eventId[40]; // e.g. "1.2.3"; [39] = 0x80 | race context (JoinUtil::ContextToWire), 0 from older builds;
                           // [38] = 0x80 | the other players its AI make room for (NetUtil::EventPlayersToWire), 0 = not sent
     uint8_t  quickRace[20];   // [0] = 1: [1..16] the quick race settings (quickraceutil.h), 0 = none; [17..19] spare
+    uint32_t carKey, carHash; // PKT_EVENT: the sender's car (CarInfo carKey / customHash), sent just before; 0 = none
+    uint32_t qrCarFor[MAX_PLAYERS];   // a quick race: the car (model key) the starter picked for each net slot, 0 = their own (qrcarutil.h)
 };
 struct RosterPacket {
     PacketHeader h;
@@ -361,7 +365,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 28;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 29;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -373,6 +377,7 @@ constexpr uint16_t COOP_VERSION = 28;   // 18: shared pursuits (CarState heat100
                                         // 26: HelloPacket modVersion; headers carry WIRE_VERSION
                                         // 27: pursuit flag SAFEHOUSE
                                         // 28: quick race settings with the event invitation (EventPacket quickRace)
+                                        // 29: CarState 128 -> 132 bytes, EventPacket 80 -> 120 (the event's car / quick race cars)
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
@@ -388,6 +393,7 @@ constexpr uint16_t MakeWireVersion(const char* modVersion, uint16_t layout) {
     return (uint16_t)(0x8000u | ((h ^ (h >> 15)) & 0x7FFFu));
 }
 constexpr uint16_t WIRE_VERSION = MakeWireVersion(MWT_VERSION, COOP_VERSION);
+static_assert(sizeof(MWT_VERSION) <= sizeof(HelloPacket::modVersion), "MWT_VERSION must fit the hello's modVersion (15 characters)");
 
 struct NetStats {
     bool        connected = false;
@@ -412,7 +418,11 @@ namespace Net {
     void Poll();        // receive everything pending, handle hello/ping
     void SendState(const CarState& s);
     void SetLocalCar(const CarInfo& c);   // remembered and re-sent periodically / on change
-    const CarInfo* PeerCar();              // nullptr until the peer told us its car
+    const CarInfo* PeerCar();              // nullptr until the peer told us its car (a quick race pick stands in, SetCarOverride)
+    void SetOwnQrCars(uint32_t eventHash, const uint32_t* keys);   // our quick race: each slot's car, sent with the invitation
+    uint32_t QrCarFor(uint32_t eventHash, int slot);                // the car the quick race's starter picked for that slot, 0 = none
+    void SetCarOverride(int slot, uint32_t key);                    // this slot's car is `key` (stock) until they report it; 0 ends it
+    void ClearCarOverrides();
     void Tick();        // periodic hello / ping / timeout handling
 
     // Latest snapshots from peer (newest first in [0]); valid == false if none
@@ -437,6 +447,7 @@ namespace Net {
     void SetOwnQuickRace(uint32_t eventHash, const uint8_t* settings);   // our quick race's settings (16 bytes), sent with its invitation; nullptr clears
     bool ReceivedQuickRace(uint32_t eventHash, uint8_t* out);           // the settings that came with that event's invitation
     int  LastEventFrom();      // the Net slot of the player who sent the last event
+    bool EventCarArrived(uint32_t eventHash);   // the car that event's invitation named is the one we have for its sender (or none named)
     int  LastRosterFrom();     // ... and the last roster packet
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)
     int  EventPlayers(uint32_t eventHash);              // the other players that event's AI make room for (-1 = not decided)

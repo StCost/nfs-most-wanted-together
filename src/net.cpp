@@ -12,6 +12,7 @@
 #include "logutil.h"
 #include "joinutil.h"
 #include "quickraceutil.h"
+#include "qrcarutil.h"
 #include <cstring>
 #include <cstddef>
 #include <cstdio>
@@ -21,9 +22,15 @@
 #pragma comment(lib, "ws2_32.lib")
 
 namespace {
+    QrCars::Store g_qrCars;                 // quick race cars per slot: ours and the invitations' (qrcarutil.h)
+    uint32_t g_overrideFrom[MAX_PLAYERS] = {};  // ... and the car they reported when it was set
+    uint32_t g_carOverride[MAX_PLAYERS] = {};   // a quick race pick standing in for that slot's car (until they report it)
+    CarInfo  g_overrideInfo[MAX_PLAYERS];
     QuickRace::Store g_qr;                  // quick race settings: ours and the invitations' (quickraceutil.h)
     int         g_lastEventContext = -1;    // race context of the last PKT_EVENT (-1 = not sent)
     int         g_lastEventFrom = 0;        // the Net slot of the player who sent it
+    struct EventCar { uint32_t event, key, hash; };          // the car each invitation named (its sender's; key 0 = none)
+    EventCar    g_eventCars[4] = {}; int g_eventCarNext = 0;
     int         g_lastRosterFrom = 0;       // ... and of the last PKT_ROSTER
     int         g_extraFrom = 0;            // host: the extra player whose packet Dispatch handles (0 = slot 1)
     int         g_relayFrom = 0;            // client: the other client whose relayed packet Dispatch handles (0 = the host)
@@ -386,6 +393,11 @@ namespace {
     // Another mod version: refused (host and client alike), and both players keep a red warning on screen
     // while it keeps trying (our hello back tells it our version). Its version comes from its hello.
     char g_verWarn[160] = ""; uint32_t g_verWarnAt = 0, g_verReplyAt = 0;
+    // the warning gone: the error it left goes too (else a later connect failure reads as that old mismatch)
+    void ClearVersionWarning() {
+        if (g_verWarn[0] && !strcmp(g_err, g_verWarn)) g_err[0] = 0;
+        g_verWarn[0] = 0;
+    }
     void VersionRefused(const char* buf, int len, const sockaddr_in& from) {
         const PacketHeader* h = (const PacketHeader*)buf;
         if (!g_cfg.isHost && g_havePeer && from.sin_addr.s_addr != g_peer.sin_addr.s_addr) return;   // not our host
@@ -551,7 +563,7 @@ namespace {
             g_stats.peerAddr = AddrToStr(from);
             g_stats.connectedTick = Tick32(); g_stats.peerHearsUsTick = 0;
             LOG("Connected to peer %s", g_stats.peerAddr.c_str());
-            if (!g_cfg.isHost) g_verWarn[0] = 0;   // our host has our version now
+            if (!g_cfg.isHost) ClearVersionWarning();   // our host has our version now
             if (g_cfg.isHost && h->type != PKT_HELLO) SendHelloTo(g_peer, 1);   // its slot (it may have been an extra player before)
         }
         Dispatch(buf, len, from);
@@ -699,7 +711,14 @@ namespace {
             int players = NetUtil::EventPlayersFromWire((uint8_t)p->eventId[38]);
             if (players >= 0) g_eventPlayers.Take(p->eventHash, players, Tick32(), !g_cfg.isHost);
             g_qr.Received(p->eventHash, p->quickRace[0] == 1 ? p->quickRace + 1 : nullptr);   // passed on with our own invitation too
+            g_qrCars.Received(p->eventHash, p->qrCarFor);
             g_lastEventFrom = g_cfg.isHost ? (g_extraFrom ? g_extraFrom : 1) : 0;
+            {   // (another player's invitation: their car is not our partner car - nothing to wait for)
+                EventCar* e = nullptr;
+                for (EventCar& c : g_eventCars) if (c.event == p->eventHash) e = &c;
+                if (!e) { e = &g_eventCars[g_eventCarNext]; g_eventCarNext = (g_eventCarNext + 1) % 4; *e = EventCar{ p->eventHash, 0, 0 }; }
+                if (!g_extraFrom) { e->key = p->carKey; e->hash = p->carHash; }   // (a third player's copy keeps the partner's car)
+            }
             if (Net::OnEvent) Net::OnEvent(p->eventHash, id);
             break;
         }
@@ -1441,7 +1460,20 @@ void Net::SendEvent(uint32_t eventHash, const char* eventId, int context) {
     if (players < 0) { players = PlayerCount() - 1; g_eventPlayers.Set(eventHash, players, Tick32()); }
     p.eventId[38] = (char)NetUtil::EventPlayersToWire(players);
     if (g_qr.ForSend(eventHash, context, p.quickRace + 1)) p.quickRace[0] = 1;
+    // our car first, then its name in the invitation: the other game builds our racer only once it has this car
+    // (it had built it from the last car it saw - a quick race pick made in the menu came too late)
+    if (g_haveLocalCar) {
+        if (Tick32() - g_lastCarSend > 1000) SendCar();   // (the invitation repeats every 1.5 s: not with every copy)
+        p.carKey = g_localCar.carKey; p.carHash = g_localCar.customHash;
+    }
+    if (p.quickRace[0] == 1) g_qrCars.ForSend(eventHash, p.qrCarFor);
     for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));   // important + tiny: send 3 copies (UDP)
+}
+bool Net::EventCarArrived(uint32_t eventHash) {
+    for (const EventCar& c : g_eventCars)
+        if (c.event == eventHash)
+            return !c.key || (g_havePeerCar && g_peerCar.carKey == c.key && g_peerCar.customHash == c.hash);
+    return true;
 }
 void Net::SetOwnQuickRace(uint32_t eventHash, const uint8_t* settings) { if (settings) g_qr.SetOwn(eventHash, settings); else g_qr.ClearOwn(); }
 bool Net::ReceivedQuickRace(uint32_t eventHash, uint8_t* out) { return g_qr.ForJoin(eventHash, out); }
@@ -1572,7 +1604,34 @@ bool Net::RemoteRacePctNow(double aheadMs, float& pct) {
     return true;
 }
 
-const CarInfo* Net::PeerCar() { return g_havePeerCar ? &g_peerCar : nullptr; }
+// a quick race pick stands in for a player's car until their own report names that car (or another car
+// since the pick, or any car while they drive in the race: QrCars::OverrideEnds)
+static const CarInfo* RealCar(int slot) {
+    if (slot == Net::PrimarySlot()) return g_havePeerCar ? &g_peerCar : nullptr;
+    return (slot >= 0 && slot < MAX_PLAYERS && g_rem[slot].haveCar) ? &g_rem[slot].car : nullptr;
+}
+static const CarInfo* WithOverride(int slot, const CarInfo* real) {
+    if (slot < 0 || slot >= MAX_PLAYERS || !g_carOverride[slot]) return real;
+    const Net::Snapshot& s = slot == Net::PrimarySlot() ? Net::Latest() : Net::ExtraLatest(slot);
+    bool inRace = s.valid && s.s.gameFlowState == 6 && s.s.inRace && s.s.hasCar;
+    if (QrCars::OverrideEnds(g_carOverride[slot], real ? real->carKey : 0, g_overrideFrom[slot], inRace)) {
+        LOG("Net: quick race car of player %d: their own report %08X from now on (the pick was %08X)", slot, real->carKey, g_carOverride[slot]);
+        g_carOverride[slot] = 0; return real;
+    }
+    return &g_overrideInfo[slot];
+}
+const CarInfo* Net::PeerCar() { return WithOverride(Net::PrimarySlot(), RealCar(Net::PrimarySlot())); }
+void Net::SetOwnQrCars(uint32_t eventHash, const uint32_t* keys) { g_qrCars.SetOwn(eventHash, keys); }
+uint32_t Net::QrCarFor(uint32_t eventHash, int slot) { return g_qrCars.ForJoin(eventHash, slot); }
+void Net::SetCarOverride(int slot, uint32_t key) {
+    if (slot < 0 || slot >= MAX_PLAYERS) return;
+    g_carOverride[slot] = key;
+    const CarInfo* real = RealCar(slot);
+    g_overrideFrom[slot] = real ? real->carKey : 0;
+    g_overrideInfo[slot] = CarInfo{};
+    g_overrideInfo[slot].carKey = key;
+}
+void Net::ClearCarOverrides() { for (uint32_t& k : g_carOverride) k = 0; }
 
 // ---- more than two players ----
 int  Net::SelfSlot() { return g_cfg.isHost ? 0 : g_selfSlot; }
@@ -1588,7 +1647,7 @@ bool Net::ExtraConnected(int k) { return ExtraSlot(k) && g_rem[k].used; }
 bool Net::ExtraBecamePrimary(int k) { return k >= 0 && k < MAX_PLAYERS && g_becamePrimary[k] && Tick32() - g_becamePrimaryAt[k] < 2000; }
 const char* Net::ExtraName(int k) { return Net::ExtraConnected(k) ? g_rem[k].name.c_str() : ""; }
 int Net::ExtraPingMs(int k) { return Net::ExtraConnected(k) ? g_rem[k].pingMs : -1; }
-const CarInfo* Net::ExtraCar(int k) { return Net::ExtraConnected(k) && g_rem[k].haveCar ? &g_rem[k].car : nullptr; }
+const CarInfo* Net::ExtraCar(int k) { return Net::ExtraConnected(k) ? WithOverride(k, g_rem[k].haveCar ? &g_rem[k].car : nullptr) : nullptr; }
 const Net::Snapshot& Net::ExtraLatest(int k) {
     static const Net::Snapshot none{};
     return Net::ExtraConnected(k) ? g_rem[k].latest : none;
@@ -1691,7 +1750,7 @@ const NetStats& Net::Stats() { return g_stats; }
 const char* Net::LastError() { return g_err; }
 // the warning stays while the other version keeps trying (its game still runs), and goes when it quits
 const char* Net::VersionMismatch() {
-    if (g_verWarn[0] && Tick32() - g_verWarnAt > TIMEOUT_MS) { LOG("Net: the other version stopped trying - warning off"); g_verWarn[0] = 0; }
+    if (g_verWarn[0] && Tick32() - g_verWarnAt > TIMEOUT_MS) { LOG("Net: the other version stopped trying - warning off"); ClearVersionWarning(); }
     return g_verWarn;
 }
 
@@ -1745,6 +1804,7 @@ void Net::Test_Reset() {
     g_latest = Net::Snapshot{}; g_prev = Net::Snapshot{};
     g_err[0] = 0; g_verWarn[0] = 0; g_verWarnAt = g_verReplyAt = 0;
     g_localCar = CarInfo{}; g_peerCar = CarInfo{};
+    for (uint32_t& k : g_carOverride) k = 0;
     g_ringHead = g_ringCount = 0;
     g_peerCarFile[0] = 0;
     g_haveLocalCar = g_havePeerCar = false;

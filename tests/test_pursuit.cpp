@@ -876,3 +876,23 @@ TEST(pursuit_safehouse_follow) {
     CHECK(!FollowIntoSafehouse(true, true, true, true, false, true));     // already followed
     CHECK((PURSUIT_SAFEHOUSE & PURSUIT_KNOWN_BITS) == PURSUIT_SAFEHOUSE);
 }
+
+TEST(pursuit_backup_timer_moves_with_the_bars) {
+    using namespace SharedPursuit;
+    CHECK_NEAR(BackupDown(0, OwnGap(0)), 0.f, 1e-6);             // no other bars: in its own place
+    // one other player: it moves (1.10.10 left it in place, between our strip and theirs)
+    float g1 = OwnGap(1);
+    CHECK_NEAR(g1, kBarGap, 1e-6);
+    CHECK_NEAR(BackupDown(1, g1), kBarThinH + kBarGap, 1e-5);
+    // every count: below the last strip, by its own distance while there is room and by at least a gap after
+    for (int m = 1; m <= 7; ++m) {
+        float g = OwnGap(m), d = BackupDown(m, g);
+        float lastBottom = StripDown(m, g) + kBarThinH;
+        CHECK(d > 0.f);
+        CHECK(d <= kBackupRoom + 1e-5f);
+        CHECK(kBackupAt + d - lastBottom >= g - 1e-4f);
+        if (d < kBackupRoom) CHECK_NEAR(kBackupAt + d - lastBottom, kBackupAt - kBarFull, 1e-4);
+        CHECK(BackupDown(m, g) >= BackupDown(m - 1, OwnGap(m - 1)));   // more players: never higher
+    }
+    CHECK_NEAR(OwnGap(7), 1.3125f, 1e-4);
+}

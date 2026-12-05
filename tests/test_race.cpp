@@ -245,6 +245,11 @@ TEST(race_ghost_model_is_always_the_peers_car) {
     CHECK(MayAcquireGhostRacer(true, peer, peer, true));
     CHECK(!MayAcquireGhostRacer(true, ai, peer, true));
     CHECK(!MayAcquireGhostRacer(false, peer, peer, true));  // ordinary AI racer, even if the model happens to match
+    CHECK(MayAcquireGhostRacer(true, ai, peer, true, true));    // in an event: their racer whatever its model
+    CHECK(!MayAcquireGhostRacer(false, ai, peer, true, true));  // ... but never another AI racer
+    CHECK(RespawnForNewModel(false, ai, peer, true));           // free roam: our copy follows their new car
+    CHECK(!RespawnForNewModel(false, peer, peer, true));
+    CHECK(!RespawnForNewModel(true, ai, peer, true));           // their racer in an event stays theirs
     CHECK(AcceptReplacedRacer(true));
     CHECK(!AcceptReplacedRacer(false));                // construct of their model failed: keep the AI opponent
 }
@@ -810,6 +815,48 @@ TEST(race_standings_rows_follow_the_local_racer) {
         }
     // odd input: the game's rows
     CHECK(RowPlace(2, 8, 9) == 3); CHECK(RowPlace(2, 8, -1) == 3); CHECK(RowPlace(4, 8, 6) == 5); CHECK(RowPlace(-1, 8, 6) == 0);
+}
+
+TEST(race_standings_more_rows) {
+    using Standings::RowPlace;
+    // enough rows for every racer: the plain places
+    for (int rows = 5; rows <= 12; ++rows)
+        for (int racers = 0; racers <= rows; ++racers)
+            for (int local = 0; local <= racers; ++local)
+                for (int row = 0; row < rows; ++row) CHECK(RowPlace(row, racers, local, rows) == row + 1);
+    // too few: the leader, then the places around ours, in order, ours among them
+    CHECK(RowPlace(1, 9, 9, 6) == 5); CHECK(RowPlace(5, 9, 9, 6) == 9);
+    CHECK(RowPlace(1, 12, 8, 6) == 6); CHECK(RowPlace(3, 12, 8, 6) == 8); CHECK(RowPlace(5, 12, 8, 6) == 10);
+    for (int rows = 4; rows <= 12; ++rows)
+        for (int racers = rows + 1; racers <= 16; ++racers)
+            for (int local = 1; local <= racers; ++local) {
+                bool ours = false;
+                for (int row = 0; row < rows; ++row) {
+                    int p = RowPlace(row, racers, local, rows);
+                    CHECK(p >= 1 && p <= racers);
+                    if (row) CHECK(p > RowPlace(row - 1, racers, local, rows));
+                    ours = ours || p == local;
+                }
+                CHECK(RowPlace(0, racers, local, rows) == 1 && ours);
+            }
+}
+
+TEST(race_standings_rows_fit) {
+    using Standings::Panel; using Standings::ExtraRowsFit;
+    // the race HUD: list bottom -80.2, three panels, the tach at 71
+    Panel p[3] = { { -44.9f, -12.9f, true }, { -9.9f, 22.1f, true }, { 25.3f, 57.3f, true } };
+    float s = -1.f;
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 1, &s) == 1 && s == 0.f);    // 5 racers: no move
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 2, &s) == 2 && s > 2.f && s < 3.f);
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 8, &s) == 2);                 // the panels can't go lower
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 0, &s) == 0 && s == 0.f);
+    // the first panel hidden: the rows go into its place
+    p[0].visible = false;
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 8, &s) == 4);
+    // none shown: down to the tach
+    p[1].visible = p[2].visible = false;
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 71.f, 18.f, 2.f, 8, &s) == 8 && s == 0.f);
+    CHECK(ExtraRowsFit(-80.2f, p, 3, 50.f, 18.f, 2.f, 8, &s) == 7);
 }
 
 namespace {

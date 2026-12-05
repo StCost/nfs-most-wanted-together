@@ -251,6 +251,9 @@ namespace {
     DWORD  g_lastHitSent = 0, g_hitT0 = 0;   // our own impact being measured / last one sent
     bool   g_ghostJumpHold = false;          // the remote car just jumped (HitUtil::GhostJumped): collisions off
     DWORD  g_noHitUntil = 0;                 // teleport / restart / cutscene: a velocity jump is not an impact
+    bool   g_sideShoveOff = false;           // test: "sideshove off" - the side-by-side limit off (the 1.10.10 push)
+    DWORD  g_sideTestAt = 0;                 // test: `ram side` was sent - the distance 1 s later is logged
+    DWORD  g_sideFollowUntil = 0;            // test: `ram side` from far - our car held 15 m behind theirs until then
     DWORD  g_testJumpOkUntil = 0;            // the `ram` test command teleports on purpose: don't treat that jump as one
     // lost velocity must point at the car we supposedly hit (horizontal plane)
     bool HitPointsAt(const float* dv, const float* from, const float* to) {
@@ -1070,19 +1073,26 @@ static void InstallRivalGate();
 static void OnExtraHit(int k, const float* dv);   // extras.inl: another player (3+) hit our car
 // A player's car hit ours (their game measured it): push ours along what they lost, if their car is
 // really next to ours. peerPos / peerVel: their car here; ageS: how old that is; recent: local contact.
-static void ApplyPlayerHit(const float* dv, const float* lp, const float* peerPos, const float* peerVel, float ageS, bool recent, const char* who) {
+static void ApplyPlayerHit(const float* dv, const float* lp, const float* myVel, const float* peerPos, const float* peerVel, float ageS, bool recent, const char* who) {
     if (!HitUtil::ShouldApplyPeerHit(true, g_protectHolding, recent, peerPos, peerVel, ageS, lp)) return;
     float mag = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
     float k = HitUtil::HitPushScale(mag);
     // A standing player car brakes itself, so one velocity write is gone within a frame or two:
     // remember the push and keep the car moving along it for 0.4 s (fading out), see ApplyPush.
     g_push[0] = dv[0] * k; g_push[1] = 0; g_push[2] = dv[2] * k;
+    float full = sqrtf(g_push[0] * g_push[0] + g_push[2] * g_push[2]);
+    bool side = !g_sideShoveOff && HitUtil::LimitSideShove(g_push, myVel, peerVel, lp, peerPos);   // side by side, the same way: no fling
     g_pushFrom = GetTickCount();
     g_hitT0 = 0; g_lastHitSent = g_pushFrom;      // this is THEIR impact: don't report the push back as ours
-    LOG("Collision: hit by %s, pushed by %.0f km/h", who, mag * k * 3.6f);
+    if (side) LOG("Collision: hit by %s side by side, sideways push cut: %.0f -> %.0f km/h", who, full * 3.6f,
+                  sqrtf(g_push[0] * g_push[0] + g_push[2] * g_push[2]) * 3.6f);
+    else LOG("Collision: hit by %s, pushed by %.0f km/h", who, mag * k * 3.6f);
 }
 static void InstallRoadblockSync();
 static void InstallBudgetLog();
+static void InstallLeaderBoardRows();   // lbrows.inl
+static void ForgetNoPerpLogged();       // pursuit.inl: a new world - its cars are new
+static void ForgetDroppedRacer();       // below: the same for the dropped player's racer
 // The helper's car per Blacklist rival: the partner the rival's race intro shows, where it shows one
 // (BossHelperCar, raceutil.h); otherwise the game's own pick. (The cars the intro cutscene itself builds
 // are traffic and police props - traftaxi, copmidsize_nis ... - never the partner, so they aren't used.)
@@ -1219,11 +1229,16 @@ static void InstallLeaderBoardGuard() {
 // (GRacerInfo +0x10) is row + 1 (the compare at 0x6F1EFC), then sets that row's name, place, progress and
 // flags, and SetPlayerIndex(row) for our racer. The hook only changes the place a row looks for, so with
 // 5+ racers our racer stays in the list (Standings::RowPlace); with 4 or fewer nothing changes.
+// The rows on screen are the game's 4 and lbrows.inl's copies (g_lbRows, last frame's).
 constexpr uintptr_t LbRowPlaceAt = 0x6F1EFC;
+static int g_lbRacers = 0, g_lbLocalPlace = 0, g_lbRows = Standings::kRows;
 static int __cdecl LbRowPlace(void* rs, int place, void* localRi) {
     int racers = 0, local = 0;
-    if (!rs || !localRi || !Mem::Read((uintptr_t)rs + 0x1958, racers) || !Mem::Read((uintptr_t)localRi + 0x10, local)) return place;
-    return Standings::RowPlace(place - 1, racers, local);
+    if (!rs || !Mem::Read((uintptr_t)rs + 0x1958, racers)) return place;
+    g_lbRacers = racers;
+    if (!localRi || !Mem::Read((uintptr_t)localRi + 0x10, local)) { g_lbLocalPlace = 0; return place; }
+    g_lbLocalPlace = local;
+    return Standings::RowPlace(place - 1, racers, local, g_lbRows);
 }
 static __declspec(naked) void hk_LbRowPlace() {
     __asm {
@@ -1426,13 +1441,15 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
         // Their model isn't loaded here (they started the event far away). Do not keep this AI racer's
         // body as "their" car: that put the wrong model at their position while the standings still
         // named them. Build the opponent as the game wanted, and let UpdateGhost spawn their real car.
+        // (1.10.10 left it to its AI: one opponent too many. Now it is still theirs - driven by their states, in
+        // the race's own model this time.)
         uint32_t want = vp->carType;
         vp->carType = g_origRacer[0];
         vp->customization = g_origRacerCustom;
         vp->matched = g_origRacerMatched;
         simable = ((Fn)Addr::PVehicleConstruct)(p);
-        replaced = false;
-        if (simable) LOG("Race: the other player's car model %08X isn't loaded here - this racer stays an AI opponent (%08X); their car will be spawned", want, vp->carType);
+        replaced = simable != nullptr;
+        if (simable) LOG("Race: the other player's car model %08X isn't loaded here - their racer is built as %08X (driven by them, not an AI)", want, vp->carType);
         else { g_racerReplacedThisLoad = false; LOG("Race: racer for the other player could not be built (model %08X)", want); }
     }
     if (replaced && simable && CoopRace::AcceptReplacedRacer(true)) {
@@ -1465,6 +1482,7 @@ bool Game::InstallVehicleFactoryHook() {
     Mem::PatchPointer((void*)0x92C534, (void*)&hk_VehicleConstruct);
     InstallLeaderBoardGuard();
     InstallStandingsRows();
+    InstallLeaderBoardRows();
     {
         uint8_t op = 0; int32_t rel = 0;
         bool names = Mem::Read(ChooseNameCall, op) && Mem::Read(ChooseNameCall + 1, rel) && op == 0xE8 && ChooseNameCall + 5 + rel == ChooseNameFn;
@@ -1504,7 +1522,7 @@ bool Game::InstallVehicleFactoryHook() {
                 }
             }
             bool recent = g_hitContactAt && (GetTickCount() - g_hitContactAt) < 600;
-            ApplyPlayerHit(dv, lp, peerPos, peerVel, ageS, recent, "the other player");
+            ApplyPlayerHit(dv, lp, RB_GetVec(lrb, RB_GetLinearVelocity), peerPos, peerVel, ageS, recent, "the other player");
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     };
     Net::OnHitFrom = [](int k, const float* dv) { if (g_coopLinked) OnExtraHit(k, dv); };
@@ -1529,7 +1547,7 @@ void Game::OnFlow(int flow) {
     }
     static int last = -1;
     if (flow != last) {
-        if (flow == 4) { g_racerReplacedThisLoad = false; g_replacedRacer = nullptr; g_spawnFails = 0; } // new world loading
+        if (flow == 4) { g_racerReplacedThisLoad = false; g_replacedRacer = nullptr; g_spawnFails = 0; ForgetNoPerpLogged(); ForgetDroppedRacer(); } // new world loading
         last = flow;
     }
 }
@@ -1582,6 +1600,7 @@ bool Game::ReadLocalCarInfo(CarInfo& out) {
 #include "autosave.inl"
 #include "dragsteer.inl"
 #include "peerbar.inl"
+#include "lbrows.inl"
 #include "marker.inl"
 #include "stream.inl"
 static char g_dataDir[MAX_PATH] = "";
@@ -1599,6 +1618,102 @@ void Game::SetDataDir(const char* dir) { strncpy_s(g_dataDir, dir, _TRUNCATE); }
 #include "rivalgate.inl"
 #include "roadblock.inl"
 
+// A racer still in the race here (not finished, not out) is knocked out. False: nothing done.
+static bool KnockOutRacingRacer(void* iv) {
+    if (!iv || !ListContains(VL_AIRACERS, iv)) return false;
+    uint8_t restart = 0; Mem::Read(0x91CF28, restart);
+    if (restart) return false;                                         // a restart under way: its grid reset comes after
+    void* sim = VCall<void* (__thiscall*)(void*)>(iv, IV_GetSimable)(iv);
+    void* rs = nullptr; Mem::Read(0x91E000, rs);
+    if (!sim || !rs) return false;
+    void* ri = ((void*(__thiscall*)(void*, void*))0x5E8B20)(rs, sim);   // GRaceStatus::GetRacerInfo(ISimable*)
+    if (!ri) return false;
+    uint8_t fin = 0; uint32_t outs = 0;
+    Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs);
+    if (fin || outs) return false;                                     // finished / already out: nothing to take away
+    KnockoutRacerOrig(sim);
+    return true;
+}
+
+// The other player dropped (the connection timed out) in the middle of a race: their racer here is knocked
+// out, not handed to the AI - it drove on under their name and could win the race for them. A restart puts
+// every racer back on the grid and in the race (its AI driving): DroppedRacerTick knocks it out again
+// until they come back (then UpdateGhost takes it as their car again) or the event ends.
+static void*       g_droppedRacer = nullptr;
+static uint32_t    g_droppedEvent = 0;
+static std::string g_droppedName;
+static uint8_t     g_droppedClocks[3] = {};   // which of its race clocks ran when we knocked it out (RacerInfo +0x154/+0x160/+0x16C)
+static float       g_droppedClockAt = 0.f;    // the race clock then (0x9885D8)
+// GRaceStatus::GetRacerInfo of a racer car (nullptr: not a racer now)
+static void* RacerInfoOfCar(void* iv) {
+    void* sim = VCall<void* (__thiscall*)(void*)>(iv, IV_GetSimable)(iv);
+    void* rs = nullptr; Mem::Read(0x91E000, rs);
+    return (sim && rs) ? ((void*(__thiscall*)(void*, void*))0x5E8B20)(rs, sim) : nullptr;
+}
+// They came back in the same race: our knockout of their racer undone - KnockoutRacer's flag (0x600210 sets
+// +0x1C and stops the running clocks: +0x14C start, +0x150 total, +0x154 running, and the same at +0x158/+0x164)
+// cleared, the clocks that ran go on as if never stopped (from the knockout: they raced on there meanwhile), and
+// the racers re-sorted (SortRacers 0x5FDE80).
+static bool UndoDropKnockout(void* iv) {
+    __try {
+        uint8_t* ri = (uint8_t*)RacerInfoOfCar(iv);
+        void* rs = nullptr; Mem::Read(0x91E000, rs);
+        if (!ri || !rs || ri[0x21] || !ri[0x1C]) return false;                 // finished, or not out
+        for (int c = 0; c < 3; ++c) {                                           // total += clock - start when read (0x600210)
+            if (!g_droppedClocks[c]) continue;
+            *(float*)(ri + 0x14C + c * 12) = g_droppedClockAt; ri[0x154 + c * 12] = 1;
+        }
+        ri[0x1C] = 0;
+        ((void(__thiscall*)(void*))0x5FDE80)(rs);                              // SortRacers
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool KnockOutDroppedRacer(void* iv) {
+    if (Game::GameFlowState() != 6 || !Game::CurrentEventHash() || Net::Stats().connected || !ListContains(g_ghostList, iv)) return false;
+    if (const uint8_t* ri = (const uint8_t*)RacerInfoOfCar(iv)) for (int c = 0; c < 3; ++c) g_droppedClocks[c] = ri[0x154 + c * 12];
+    g_droppedClockAt = *(const float*)0x9885D8;
+    if (!KnockOutRacingRacer(iv)) return false;
+    LOG("Race: the other player dropped out of the race - their racer is knocked out here (not left to the AI)");
+    g_droppedRacer = iv; g_droppedEvent = Game::CurrentEventHash(); g_droppedName = Net::Stats().peerName;
+    return true;
+}
+static void DroppedRacerTick() {
+    if (!g_droppedRacer) return;
+    void* iv = g_droppedRacer;
+    if (Game::GameFlowState() != 6 || Game::CurrentEventHash() != g_droppedEvent || !ListContains(VL_AIRACERS, iv)) {
+        g_droppedRacer = nullptr; return;                              // the event is over: its cars are gone
+    }
+    const NetStats& st = Net::Stats();
+    if (st.connected && st.peerName.empty()) return;                   // back, name not known yet
+    if (st.connected && st.peerName == g_droppedName) {
+        bool undone = UndoDropKnockout(iv);
+        LOG("Race: the other player is back - their racer is theirs again%s", undone ? ", back in the race (knockout undone)" : "");
+        g_droppedRacer = nullptr; return;                              // (g_replacedRacer: UpdateGhost takes it)
+    }
+    if (st.connected && g_replacedRacer == iv) {                       // another player took their place: not their car
+        LOG("Race: %s took the place of the player who dropped - the dropped racer stays out", st.peerName.c_str());
+        g_replacedRacer = nullptr;
+    }
+    static DWORD nextTry = 0;
+    if ((int)(GetTickCount() - nextTry) < 0) return;
+    nextTry = GetTickCount() + 500;
+    if (KnockOutRacingRacer(iv)) LOG("Race: the race restarted while the player who dropped is still gone - their racer is knocked out again");
+}
+static void ForgetDroppedRacer() { g_droppedRacer = nullptr; }
+// An extra player who left mid-race (or took the first client's place): their racer here stands parked in
+// its slot (ExtrasTickImpl) - knocked out, also again after a restart (its grid reset puts it back in).
+static void GoneExtraRacersTick() {
+    if (Game::GameFlowState() != 6 || !Game::CurrentEventHash()) return;
+    static DWORD nextTry = 0;
+    if ((int)(GetTickCount() - nextTry) < 0) return;
+    nextTry = GetTickCount() + 500;
+    for (int k = 1; k < MAX_PLAYERS; ++k) {
+        void* xr = g_xRacerIv[k];
+        if (!xr || Net::ExtraConnected(k)) continue;
+        if (KnockOutRacingRacer(xr)) LOG("Race: player %d is gone - their racer is knocked out here (it stood parked in the race)", k);
+    }
+}
+
 void Game::ReleaseGhost() {
     g_streamPeer = false;
     g_ghostEngine = nullptr; g_ghostNos = false;
@@ -1611,7 +1726,7 @@ void Game::ReleaseGhost() {
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
         __try {
-            if (g_ghostKind == GK_RACER) RestoreAI(g_ghost);          // give the racer its AI back
+            if (g_ghostKind == GK_RACER) { RestoreAI(g_ghost); KnockOutDroppedRacer(g_ghost); }   // its AI back (and out, if they dropped)
             ReleaseRetargets(PursuitOf(LocalVehicle()));               // no cop may keep chasing a dead car
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
         g_ghostKind = GK_NONE;
@@ -1677,7 +1792,10 @@ static void HostGridSlotTick(const Net::Snapshot& latest) {
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     DWORD now = GetTickCount();
     if (ev != forEvent) { forEvent = ev; g_clientSlotEvent = 0; sendUntil = 0; }
-    if (restart && !lastRestart && g_clientSlotEvent && g_clientSlotEvent == ev) { sendUntil = now + 60000; nextSend = 0; }
+    static uint32_t lastGen = 0;   // every restart once, also one from our own winner's photo (no flag)
+    bool again = g_restartGen != lastGen;
+    lastGen = g_restartGen;
+    if (again && g_clientSlotEvent && g_clientSlotEvent == ev) { sendUntil = now + 60000; nextSend = 0; }
     lastRestart = restart;
     if (!ev) return;
     if (!g_clientSlotEvent) {
@@ -1767,7 +1885,10 @@ static void HostExtraSlotsTick() {
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     DWORD now = GetTickCount();
     if (ev != forEvent) { forEvent = ev; evSince = now ? now : 1; standEv = 0; memset(slotEv, 0, sizeof(slotEv)); memset(sendUntil, 0, sizeof(sendUntil)); }
-    if (restart && !lastRestart)
+    static uint32_t lastGen = 0;   // every restart once, also one from our own winner's photo (no flag)
+    bool again = g_restartGen != lastGen;
+    lastGen = g_restartGen;
+    if (again)
         for (int k = 2; k < MAX_PLAYERS; ++k) if (ev && slotEv[k] == ev) { sendUntil[k] = now + 60000; nextSend[k] = 0; }
     lastRestart = restart;
     if (!ev) return;
@@ -1851,9 +1972,12 @@ static void TakePeerSlotTick(const Net::Snapshot& latest, void* ghostRb, bool in
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     DWORD now = GetTickCount();
     // a new event, a new racer for them or a restart (the game puts everyone back on the grid) opens the window
-    if (ev != winEvent || slotOf != g_replacedRacer || (restart && !lastRestart)) {
+    static uint32_t lastGen = 0;   // every restart once, also one from our own winner's photo (no flag)
+    bool again = g_restartGen != lastGen;
+    lastGen = g_restartGen;
+    if (ev != winEvent || slotOf != g_replacedRacer || again) {
         if (ev != winEvent) afterRestart = false;                  // (once restarted: for the rest of this event)
-        if (ev == winEvent && restart && !lastRestart) afterRestart = true;
+        if (ev == winEvent && again) afterRestart = true;
         winEvent = ev; slotOf = g_replacedRacer; windowUntil = ev ? now + 60000 : 0; sharingSince = 0;
     }
     lastRestart = restart;
@@ -1981,6 +2105,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
 
     if (!enabled) { Game::ReleaseGhost(); RET("disabled (F9)"); }
     if (Game::GameFlowState() != 6) { g_ghost = nullptr; Game::ReleaseGhost(); for (auto& o : g_aiOv) o.iv = nullptr; RET("waiting (not in game)"); }
+    __try { DroppedRacerTick(); } __except (EXCEPTION_EXECUTE_HANDLER) { g_droppedRacer = nullptr; }   // before a racer is taken (a takeover)
     // The game may delete our copy of their car (to build a race car) and build another car in its memory:
     // then the pointer is someone else's car (seen: the rival's GTI). Let go of it, never touch it again.
     // Also drop a racer whose address was reused, or whose model is no longer the other player's.
@@ -2026,14 +2151,15 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
     // (only a racer the code below would take: otherwise it lets go of our copy and spawns it again, every frame)
     if (g_ghost && g_ghostKind != GK_RACER && g_replacedRacer && g_replacedRacer != g_ghost &&
         ListContains(VL_AIRACERS, g_replacedRacer) && RigidBodyOf(g_replacedRacer) && StillOurCar(g_replacedRacer) &&
-        CoopRace::MayAcquireGhostRacer(true, ModelKeyOf(g_replacedRacer), Net::PeerCar() ? Net::PeerCar()->carKey : 0, Net::PeerCar() != nullptr)) {
+        CoopRace::MayAcquireGhostRacer(true, ModelKeyOf(g_replacedRacer), Net::PeerCar() ? Net::PeerCar()->carKey : 0, Net::PeerCar() != nullptr,
+                                       Game::CurrentEventHash() != 0)) {
         LOG("Race: switching the ghost to the racer built as the peer's car");
         Game::ReleaseGhost();
     }
 
     // The peer switched cars: respawn ours as their new model / tuning.
     const CarInfo* pc = Net::PeerCar();
-    if (g_ghost && pc && !CoopRace::GhostModelIsPeers(ModelKeyOf(g_ghost), pc->carKey, true)) {
+    if (g_ghost && pc && CoopRace::RespawnForNewModel(g_ghostKind == GK_RACER && Game::CurrentEventHash() != 0, ModelKeyOf(g_ghost), pc->carKey, true)) {
         LOG("Ghost: this car is model %08X, the other player's is %08X - letting go (will spawn their car)",
             ModelKeyOf(g_ghost), pc->carKey);
         Game::ReleaseGhost();
@@ -2075,7 +2201,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         // 1) in a race: only the racer the factory hook built as the peer's own model. Never an
         // ordinary AI racer or traffic car (that showed the wrong model at their position).
         if (g_replacedRacer && ListContains(VL_AIRACERS, g_replacedRacer) && RigidBodyOf(g_replacedRacer) &&
-            CoopRace::MayAcquireGhostRacer(true, ModelKeyOf(g_replacedRacer), pc ? pc->carKey : 0, pc != nullptr) &&
+            CoopRace::MayAcquireGhostRacer(true, ModelKeyOf(g_replacedRacer), pc ? pc->carKey : 0, pc != nullptr, Game::CurrentEventHash() != 0) &&
             StillOurCar(g_replacedRacer))
             iv = g_replacedRacer;
         if (iv) {
@@ -2302,6 +2428,39 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         DWORD& lastHitSent = g_lastHitSent; DWORD& hitT0 = g_hitT0;
         const float* lv = RB_GetVec(lrb, RB_GetLinearVelocity);
         DWORD tnow = GetTickCount();
+        // our own bounce off their copy (a wall to our physics): side by side and the same way, a sudden
+        // sideways change (> 3 m/s in a frame: no steering does that) is cut to HitUtil::SIDE_SHOVE_CAP_MPS
+        if (DEV_ON(g_sideFollowUntil) && Tick::Before(tnow, g_sideFollowUntil)) {   // test: held behind them (no jump: a few m a frame)
+            const float* hp = newPos; const float* hv = RB_GetVec(rb, RB_GetLinearVelocity);
+            float sp = sqrtf(hv[0] * hv[0] + hv[2] * hv[2]);
+            if (sp > 1.f) {
+                float p[3] = { hp[0] - hv[0] / sp * 15.f, hp[1] + 0.2f, hp[2] - hv[2] / sp * 15.f };
+                float zero[3] = { 0, 0, 0 };
+                RB_SetVec(lrb, RB_SetPosition, p); RB_SetVec(lrb, RB_SetLinearVelocity, hv); RB_SetVec(lrb, RB_SetAngularVelocity, zero);
+                VCall<void(__thiscall*)(void*, const float*)>(lrb, RB_SetOrientationQuat)(lrb, RB_GetVec(rb, RB_GetOrientation));
+            }
+        } else g_sideFollowUntil = 0;
+        static float sideMaxDv = 0; static DWORD sideFor = 0;   // test: our biggest velocity change in a frame after 'ram side'
+        if (g_sideTestAt != sideFor) { sideFor = g_sideTestAt; sideMaxDv = 0; }
+        if (DEV_ON(g_sideTestAt) && tnow - g_sideTestAt >= 1000) {
+            g_sideTestAt = 0;
+            LOG("Collision: side test - 1 s after, %.1f m from the other player, our biggest jolt %.1f m/s in a frame (limit %s)", sep, sideMaxDv, g_sideShoveOff ? "OFF" : "on");
+        }
+        if (!g_sideShoveOff && g_ghostCollide && tooClose && !g_pushFrom && prevT && tnow - prevT < 100 && sep >= 0.f && sep < 6.f) {
+            float d[3] = { lv[0] - prevV[0], 0, lv[2] - prevV[2] };
+            if (sqrtf(d[0] * d[0] + d[2] * d[2]) > 3.f &&
+                HitUtil::LimitSideShove(d, prevV, RB_GetVec(rb, RB_GetLinearVelocity), RB_GetVec(lrb, RB_GetPosition), newPos)) {
+                float nv[3] = { prevV[0] + d[0], lv[1], prevV[2] + d[2] };
+                RB_SetVec(lrb, RB_SetLinearVelocity, nv);
+                static DWORD lastLog = 0;
+                if (tnow - lastLog > 1000) { lastLog = tnow; LOG("Collision: side by side with the other player, our sideways bounce cut"); }
+                lv = RB_GetVec(lrb, RB_GetLinearVelocity);
+            }
+        }
+        if (DEV_ON(g_sideTestAt) && prevT && tnow - prevT < 100) {
+            float jx = lv[0] - prevV[0], jz = lv[2] - prevV[2], j = sqrtf(jx * jx + jz * jz);
+            if (j > sideMaxDv) sideMaxDv = j;
+        }
         // an impact takes several frames: note the velocity when it begins, send the total loss 250 ms later
         if (Tick::Before(tnow, g_noHitUntil)) hitT0 = 0;
         if (!hitT0 && !Tick::Before(tnow, g_noHitUntil) && !g_pushFrom && g_ghostCollide && prevT && tnow - prevT < 100 && sep < 6.f && tnow - lastHitSent > 600) {
@@ -2480,4 +2639,24 @@ std::string Game::DebugInfo() {
     sprintf_s(buf, "Cars: players %d  racers %d  cops %d  traffic %d\n",
               ListSize(VL_PLAYERS, &b), ListSize(VL_AIRACERS, &b), ListSize(VL_AICOPS, &b), ListSize(VL_AITRAFFIC, &b));
     return buf;
+}
+
+// test: 'racers' - every racer of the race here: name, rank, %, finished, out
+std::string Game::DebugRacers() {
+    char* rs = nullptr;
+    if (!Mem::Read(0x91E000, rs) || !rs) return "racers: no race";
+    std::string r = "racers:";
+    for (int i = 0; i < 8; ++i) {
+        uintptr_t ri = (uintptr_t)rs + 0x18 + i * 0x194;
+        const char* nm = nullptr; int rank = 0; float pct = 0; uint8_t fin = 0; uint32_t outs = 0;
+        if (!Mem::Read(ri + 8, nm) || !nm || !Mem::IsReadable(nm, 1)) break;
+        Mem::Read(ri + 0x10, rank); Mem::Read(ri + 0x18, pct); Mem::Read(ri + 0x21, fin); Mem::Read(ri + 0x1C, outs);
+        float t0 = 0, tot = 0; uint8_t run = 0;   // its race time: total + (running ? clock - start : 0), as 0x600210 adds it
+        Mem::Read(ri + 0x14C, t0); Mem::Read(ri + 0x150, tot); Mem::Read(ri + 0x154, run);
+        if (run) tot += *(const float*)0x9885D8 - t0;
+        char b[112]; sprintf_s(b, " [%d %.15s rank %d %.0f%% %.1fs%s%s]", i, nm, rank, pct, tot, fin ? " FINISHED" : "", outs ? " OUT" : "");
+        r += b;
+    }
+    LOG("%s", r.c_str());
+    return r;
 }

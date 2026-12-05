@@ -39,17 +39,9 @@ namespace PB {
                        sFadeIn = 0x5079C8F8, sFadeOut = 0x33113AC, sFlipIn = 0x13F51124;
     // Stacked under ours: only the moving strip (and its ticks), the label panel stays ours alone. With no chase
     // meter of our own up, the first copy shows whole, in our meter's place, and the others under it.
-    // Every count, the same even gaps (the strip is kFull high, a thin one kThinH).
-    constexpr float kFull = 5.f, kThinH = 2.5f, kGap = 3.f;
-    // the k-th strip under our meter's place (0: in it)
-    float StripDown(int k, float gap) { return k ? kFull + gap + (k - 1) * (kThinH + gap) : 0.f; }
-    // With our meter up, its backup timer panel (top kPanelAt under our strip's top, 12 high) stays under the stack:
-    // it moves down at most kRoomBackup (bottom of the screen), and the gaps shrink to fit (7 strips: 1.3).
-    constexpr float kPanelAt = 15.f, kRoomBackup = 18.f;
-    float OwnGap(int m) {   // m strips under ours, then the panel: m + 1 gaps
-        float g = (kPanelAt + kRoomBackup - kFull - m * kThinH) / (m + 1);
-        return g < kGap ? g : kGap;
-    }
+    // Every count, the same even gaps; our backup timer moves down with them (pursuitutil.h)
+    constexpr float kFull = SharedPursuit::kBarFull, kThinH = SharedPursuit::kBarThinH, kGap = SharedPursuit::kBarGap;
+    using SharedPursuit::StripDown; using SharedPursuit::OwnGap; using SharedPursuit::BackupDown;
     constexpr int kBars = MAX_PLAYERS - 1;  // every other player
     // [UI] NameTags: the strip's top (our meter's place) and the tags' room beside it (the track: x -108..108)
     // (measured on a 1080p shot: the track runs x -106.7..110.7, so the two sides differ)
@@ -93,6 +85,8 @@ namespace PB {
         DWORD deadAt = 0; int deadTries = 0;                    // failures in a row for this package
         void* recopiedPkg = nullptr; void* recopiedChase = nullptr;   // copied a second time here once already
         bool forced = false; int forceValue = 0, forceCount = 1; // test: DebugPeerBar
+        bool forceBackup = false;                               // test: our backup timer shown
+        float loggedBackup = 0.f;                               // the backup timer's offset last logged
     } g;
 
     // the shared helpers (fecopy.h): object fields, lists, the copy's shape
@@ -197,7 +191,7 @@ namespace PB {
 
     void Forget() {             // the package is gone: nothing of ours is left to touch
         State keep = g;
-        g = State{}; g.forced = keep.forced; g.forceValue = keep.forceValue; g.forceCount = keep.forceCount;
+        g = State{}; g.forced = keep.forced; g.forceValue = keep.forceValue; g.forceCount = keep.forceCount; g.forceBackup = keep.forceBackup;
         g.deadPkg = keep.deadPkg; g.deadChase = keep.deadChase; g.deadAt = keep.deadAt; g.deadTries = keep.deadTries;
         g.recopiedPkg = keep.recopiedPkg; g.recopiedChase = keep.recopiedChase;
     }
@@ -388,10 +382,11 @@ namespace PB {
         int shown = (own != 2 && !gameHides) ? (n < g.nb ? n : g.nb) : 0;
         int first = ownUp ? 1 : 0;                  // the first copy's place in the stack
         float gap = ownUp ? OwnGap(shown) : kGap;
-        float backup = 0.f;
-        if (shown && ownUp) {
-            backup = StripDown(shown, gap) + kThinH + gap - kPanelAt;     // the panel right under the stack
-            if (backup < 0.f) backup = 0.f;
+        float backup = ownUp ? BackupDown(shown, gap) : 0.f;             // the panel under the stack, as far as under ours
+        if (DEV_ON(g.forceBackup)) for (int i = 0; i < g.backupN; ++i) Want(g.backup[i], sFadeIn);   // test: shown
+        if (DEV_ON(g.backupN && backup != g.loggedBackup)) {   // (dev builds only: the backup timer test reads it)
+            g.loggedBackup = backup;
+            LOG("Pursuit: player bars - %d under ours, backup timer moved down %.1f", ownUp ? shown : 0, backup);
         }
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.downBackup[i], backup);
         DWORD now = GetTickCount();
@@ -529,9 +524,10 @@ namespace Game {
             PB::g.forceValue = (int)SharedPursuit::Clamp((float)v, -100.f, 100.f);
             PB::g.forceCount = got == 2 ? (c < 1 ? 1 : c > PB::kBars ? PB::kBars : c) : 1;
         }
-        else if (a == "off") { PB::g.forced = false; return "peerbar: back to the other players' own bars"; }
+        else if (a == "off") { PB::g.forced = false; PB::g.forceBackup = false; return "peerbar: back to the other players' own bars"; }
+        else if (a == "backup") { PB::g.forceBackup = true; return "peerbar: our backup timer shown"; }
         else if (a == "dump") { PB::DumpGuarded(); return "peerbar: dumped to the log"; }
-        else return "peerbar chase <-100..100> [players 1..7] | peerbar off | peerbar dump";
+        else return "peerbar chase <-100..100> [players 1..7] | peerbar backup | peerbar off | peerbar dump";
         char buf[96];
         sprintf_s(buf, "peerbar: forced chase %d, %d players", PB::g.forceValue, PB::g.forceCount);
         return buf;

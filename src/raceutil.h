@@ -180,9 +180,16 @@ namespace CoopRace {
         if (!peerModelKnown || peerModel == 0 || vehicleModel == 0) return true;
         return vehicleModel == peerModel;
     }
+    // In an event the factory-built racer is theirs whatever its model (their car wasn't loaded here, or they
+    // changed cars after the start): left to its AI it raced as one opponent too many under no name of ours.
     inline bool MayAcquireGhostRacer(bool isFactoryPeerRacer, uint32_t vehicleModel, uint32_t peerModel,
-                                     bool peerModelKnown) {
-        return isFactoryPeerRacer && GhostModelIsPeers(vehicleModel, peerModel, peerModelKnown);
+                                     bool peerModelKnown, bool inEvent = false) {
+        return isFactoryPeerRacer && (inEvent || GhostModelIsPeers(vehicleModel, peerModel, peerModelKnown));
+    }
+    // Their car changed (another model than our copy): our copy is built again - but not their racer in an event
+    // (a new car there is built outside the race: their racer would go back to its AI)
+    inline bool RespawnForNewModel(bool racerInEvent, uint32_t vehicleModel, uint32_t peerModel, bool peerModelKnown) {
+        return !racerInEvent && !GhostModelIsPeers(vehicleModel, peerModel, peerModelKnown);
     }
     // If constructing their model as a racer failed, do not keep the original AI body as "their" racer.
     inline bool AcceptReplacedRacer(bool builtAsPeerModel) { return builtAsPeerModel; }

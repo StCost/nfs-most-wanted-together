@@ -5,6 +5,8 @@
 #include "../src/autosaveutil.h"
 #include "../src/quickraceutil.h"
 #include "../src/dragsteerutil.h"
+#include "../src/modeutil.h"
+#include "../src/qrcarutil.h"
 #include <limits>
 
 using namespace NetUtil;
@@ -127,6 +129,15 @@ TEST(util_drag_steer_patch_state) {
     CHECK_EQ(After(Lanes, true, true), (int)Free);
     CHECK_EQ(After(Free, false, true), (int)Lanes);
     CHECK_EQ(After(Lanes, true, false), (int)Failed);
+}
+
+TEST(util_drag_handling_style) {
+    using namespace DragSteerUtil;
+    CHECK_EQ(PhysicsStyle(kDriverStyleDrag, true, true), kDriverStyleRacing);   // our car, free steering: normal handling
+    CHECK_EQ(PhysicsStyle(kDriverStyleDrag, true, false), kDriverStyleDrag);    // the AI's lane racers keep drag handling
+    CHECK_EQ(PhysicsStyle(kDriverStyleDrag, false, true), kDriverStyleDrag);    // the game's lanes: the game's handling
+    CHECK_EQ(PhysicsStyle(kDriverStyleRacing, true, true), kDriverStyleRacing);
+    CHECK_EQ(PhysicsStyle(2, true, true), 2);                                   // any other style untouched
 }
 
 TEST(util_mirror_reused_for_a_new_car) {
@@ -853,6 +864,44 @@ TEST(util_hit_push_scale_and_sustain) {
     CHECK_NEAR(out[2], 1.f, 1e-4);                                       // Y/Z other axis kept (Y is unused, Z kept)
 }
 
+TEST(util_hit_side_shove_limited) {
+    const float east[3] = { 30, 0, 0 }, eastB[3] = { 28, 0, 3 };          // side by side, ~6 degrees apart
+    const float me[3] = { 100, 0, 50 }, beside[3] = { 101, 0, 52.4f };   // 1 m ahead, 2.4 m to the side
+    float push[3] = { 1, 0, 12 };                                         // 12 m/s sideways, 1 along
+    CHECK(HitUtil::LimitSideShove(push, east, eastB, me, beside));
+    CHECK_NEAR(push[0], 1.f, 1e-4);                                       // along the way: kept
+    CHECK_NEAR(push[2], HitUtil::SIDE_SHOVE_CAP_MPS, 1e-4);              // sideways: cut to the cap
+    float left[3] = { 0, 0, -9 };
+    CHECK(HitUtil::LimitSideShove(left, east, eastB, me, beside));
+    CHECK_NEAR(left[2], -HitUtil::SIDE_SHOVE_CAP_MPS, 1e-4);             // the other side too
+    float small[3] = { 0, 0, 1.5f };
+    CHECK(!HitUtil::LimitSideShove(small, east, eastB, me, beside));                  // under the cap: untouched
+    CHECK_NEAR(small[2], 1.5f, 1e-6);
+    const float north[3] = { 0, 0, 30 };                                  // a T-bone: crossing ways
+    float t[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(t, east, north, me, beside));
+    CHECK_NEAR(t[2], 12.f, 1e-6);
+    const float west[3] = { -30, 0, 0 };                                  // head-on
+    float h[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(h, east, west, me, beside));
+    const float slow[3] = { 3, 0, 0 };                                    // standing / crawling: a normal push
+    float s[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(s, east, slow, me, beside));
+    CHECK(!HitUtil::LimitSideShove(s, slow, east, me, beside));
+    float rear[3] = { 15, 0, 0 };                                         // a hit from behind: all along the way
+    CHECK(!HitUtil::LimitSideShove(rear, east, eastB, me, beside));
+    CHECK_NEAR(rear[0], 15.f, 1e-6);
+    const float bad[3] = { std::numeric_limits<float>::quiet_NaN(), 0, 0 };
+    float b[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(b, bad, east, me, beside));
+    const float behind[3] = { 104.5f, 0, 51 };                            // their rear quarter, 4.5 m ahead: a real shove
+    float pit[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(pit, east, eastB, me, behind));
+    CHECK_NEAR(pit[2], 12.f, 1e-6);
+    float nopos[3] = { 0, 0, 12 };
+    CHECK(!HitUtil::LimitSideShove(nopos, east, eastB, nullptr, beside));
+    CHECK(!HitUtil::LimitSideShove(nullptr, east, eastB, me, beside));
+}
 
 TEST(util_obb_overlap_aabb_and_clearance_scale) {
     CHECK_NEAR(HitUtil::COLLIDE_EXTENT_SCALE, 1.25f, 1e-6);
@@ -1080,4 +1129,67 @@ TEST(util_marker_box_and_scale) {
     CHECK_NEAR(MarkerScale(10.f), 1.f, 1e-6f);
     CHECK_NEAR(MarkerScale(400.f), 0.7f, 1e-6f);
     CHECK_NEAR(MarkerScale(230.f), 0.85f, 1e-5f);
+}
+
+TEST(util_mode_from_fe_bits) {
+    using namespace ModeUtil;
+    CHECK_EQ((int)FromFeBits(0), (int)ModeNone);                       // main menu
+    CHECK_EQ((int)FromFeBits(1), (int)ModeCareer);
+    CHECK_EQ((int)FromFeBits(1 | 0x10000), (int)ModeCareer);           // career, in the safehouse
+    CHECK_EQ((int)FromFeBits(2), (int)ModeChallenge);
+    CHECK_EQ((int)FromFeBits(4), (int)ModeQuickRace);
+    CHECK_EQ((int)FromFeBits(0x20), (int)ModeNone);                    // customize only
+    CHECK(std::string(Name(ModeQuickRace)) == "Quick Race");
+    CHECK(std::string(Name(ModeNone)).empty());
+}
+
+TEST(util_mode_notice_tracker) {
+    using namespace ModeUtil;
+    Tracker t;
+    CHECK_EQ((int)t.Update(ModeCareer), (int)ModeNone);                    // first seen in career: no news
+    CHECK_EQ((int)t.Update(ModeCareer), (int)ModeNone);
+    CHECK_EQ((int)t.Update(ModeNone), (int)ModeNone);                      // main menu: nothing
+    CHECK_EQ((int)t.Update(ModeCareer), (int)ModeNone);                    // back to career: no change
+    CHECK_EQ((int)t.Update(ModeQuickRace), (int)ModeQuickRace);            // entered Quick Race
+    CHECK_EQ((int)t.Update(ModeQuickRace), (int)ModeNone);                 // once
+    CHECK_EQ((int)t.Update(ModeChallenge), (int)ModeChallenge);
+    CHECK_EQ((int)t.Update(ModeCareer), (int)ModeCareer);
+    CHECK_EQ((int)t.Update(7), (int)ModeNone);                         // unknown value ignored
+    t.Reset();
+    CHECK_EQ((int)t.Update(ModeQuickRace), (int)ModeQuickRace);            // first seen already in Quick Race: news
+}
+
+TEST(util_qr_car_pick) {
+    using namespace QrCars;
+    const uint32_t pool[3] = { 0x11, 0x22, 0x33 };
+    CHECK_EQ(PickFor(true, pool, 3, 5), 0u);              // on their car screen: their own pick
+    CHECK_EQ(PickFor(false, pool, 3, 0), 0x11u);          // elsewhere: a random stock car of ours
+    CHECK_EQ(PickFor(false, pool, 3, 5), 0x33u);
+    CHECK_EQ(PickFor(false, pool, 0, 5), 0u);             // no list: their own car
+    CHECK_EQ(PickFor(false, nullptr, 3, 5), 0u);
+}
+
+TEST(util_qr_car_store) {
+    using namespace QrCars;
+    Store st;
+    uint32_t a[kSlots] = { 0, 0x997, 0, 0, 0, 0, 0, 0 }, none[kSlots] = {}, out[kSlots] = {};
+    CHECK(!st.ForSend(7, out));
+    st.SetOwn(7, a);
+    CHECK(st.ForSend(7, out) && out[1] == 0x997u);        // our quick race: sent with the invitation
+    CHECK_EQ(st.ForJoin(7, 1), 0u);                       // our own older start is never what we join with
+    st.Received(9, none);                                 // an invitation without picks: nothing kept
+    CHECK(!st.ForSend(9, out));
+    uint32_t b[kSlots] = { 0, 0, 0x55, 0, 0, 0, 0, 0 };
+    st.Received(9, b);
+    CHECK_EQ(st.ForJoin(9, 2), 0x55u);                    // joined: the starter's picks (passed on too)
+    CHECK_EQ(st.ForJoin(9, 9), 0u);
+    CHECK_EQ(st.ForJoin(8, 2), 0u);                       // another event: nothing
+    st.Received(9, none);                                 // a later start of that event with everyone's own pick
+    CHECK_EQ(st.ForJoin(9, 2), 0u);
+    CHECK(OverrideEnds(0x55, 0x55, 0x41555BEB));          // they drive the picked car now: their report counts
+    CHECK(!OverrideEnds(0x55, 0x41555BEB, 0x41555BEB));   // their free-roam car still reported: the pick stays
+    CHECK(OverrideEnds(0x55, 0x77, 0x41555BEB));          // they reported another car since: their own pick (no such car there)
+    CHECK(OverrideEnds(0x55, 0x41555BEB, 0x41555BEB, true));   // in the race: what they report is their race car
+    CHECK(!OverrideEnds(0x55, 0, 0, true));               // nothing reported: the pick stays
+    CHECK(!OverrideEnds(0, 0));
 }

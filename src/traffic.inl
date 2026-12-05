@@ -151,6 +151,8 @@ namespace {
         MirrorSample s[4];
         int      n = 0;        // valid samples (newest at index n-1)
         double   lastSeen = 0; // local ms
+        bool     outHere = false;    // a host opponent knocked out here as it was there (coopwin.inl): no car, not bound again
+        bool     coasting = false;   // the owner left it out of its packets: our physics drives it on (DriveMirror)
         int      fails = 0;
         double   noSpawnUntil = 0; // local ms: the game just deleted our copy to make room - don't build it again at once
         double   swapNotBefore = 0; // local ms: we just swapped a car of another model here - not again at once
@@ -185,6 +187,7 @@ namespace {
         DWORD    trailerFixAt = 0;    // last re-hitch / put-back (at most every 2 s)
         DWORD    hitByUsAt = 0;       // we last hit it (a cop of theirs wrecked here right after: CheckPeerCopWrecks)
         bool     wreckSent = false;   // "wrecked here" sent to the owner
+        bool     ramCounted = false;  // our ram on this cop of theirs counted as a damaged cop (once per cop, as the game does)
         bool     wasWreck = false;    // the owner said it is a wreck: never wrecked (and paid) again by our hit
         float    wreckPos[3] = {};    //  until it shows up elsewhere (their game re-used the car)
         double   repairedFor = 0;     // the packet (sendMs) a re-used car's copy was made new for
@@ -523,10 +526,24 @@ namespace {
             float ex = (float)((renderSendMs - n.sendMs) / 1000.0);
             if (ex < 0) ex = 0;
             bool stale = ex > 0.25f;   // no fresh data (the owner's game paused): hold still
+            // the owner still sends, just not this car (it culled it, or it fell out of the nearest 20): hold
+            // still was a freeze of up to 1.5 s and then a pop. Our physics drives it on at its last speed until
+            // it is let go (TickMirrors) or comes back (then it glides into place).
+            // (two packets missed at 20 Hz: decided here, before the hold below zeroes its speed - with a ping
+            // over ~75 ms a longer wait let the hold stop it first)
+            if (stale && g_lastTrafficPkt - m.lastSeen > 100) {
+                if (!m.coasting) {
+                    m.coasting = true;
+                    static int logged = 0;
+                    if (logged < 5) { ++logged; LOG("Traffic: the other player's car %u left their list - it drives on here until it goes", (unsigned)m.id); }
+                }
+                return;
+            }
             if (ex > 0.25f) ex = 0.25f;
             for (int i = 0; i < 3; ++i) { pos[i] = n.e.pos[i] + n.e.linVel[i] * ex; vel[i] = stale ? 0.f : n.e.linVel[i]; av[i] = stale ? 0.f : n.e.angVel[i]; }
             q = *(const Quat*)n.e.rot;
         }
+        if (m.coasting) { m.coasting = false; m.blendPending = true; m.groundFix = 0; }   // back in their list: glide from here
         float ownBefore[3]; bool haveOwnBefore = false;
         if (m.blendPending) {   // start the glide from where the car is right now
             m.blendPending = false;
@@ -554,6 +571,39 @@ namespace {
         RB_SetVec(rb, RB_SetLinearVelocity, vel);
         RB_SetVec(rb, RB_SetAngularVelocity, av);
         GroundMirror(m, rb, pos, vel, haveOwnBefore ? ownBefore : nullptr);
+    }
+
+    // ---- test: 'trafgap <ms>' (host) leaves one moving traffic car out of its packets; 'trafwatch on' (client)
+    // logs what our copy of a car did while the owner didn't send it: its speed then, the lowest speed while
+    // gone, and how far it jumped in the first frame back
+    uint32_t g_gapId = 0; double g_gapUntil = 0; int g_gapArmMs = 0;   // host
+    bool g_trafWatch = false;                                         // client
+    struct TrafWatch { uint32_t id; bool missing; double since; float v0, vmin; };
+    TrafWatch g_tw[16] = {}; int g_twNext = 0;
+    void DriveMirrorWatched(Mirror& m, double renderSendMs) {
+        void* rb = DEV_ON(g_trafWatch) && m.iv ? RigidBodyOf(m.iv) : nullptr;
+        if (!rb) { DriveMirror(m, renderSendMs); return; }
+        float p0[3]; memcpy(p0, RB_GetVec(rb, RB_GetPosition), 12);
+        const float* vv = RB_GetVec(rb, RB_GetLinearVelocity);
+        float v0 = sqrtf(vv[0] * vv[0] + vv[2] * vv[2]);
+        bool missing = g_lastTrafficPkt - m.lastSeen > 100;
+        DriveMirror(m, renderSendMs);
+        const float* p1 = RB_GetVec(rb, RB_GetPosition); vv = RB_GetVec(rb, RB_GetLinearVelocity);
+        float v1 = sqrtf(vv[0] * vv[0] + vv[2] * vv[2]);
+        TrafWatch* w = nullptr;
+        for (auto& x : g_tw) if (x.id == m.id) { w = &x; break; }
+        if (!w) { if (!missing) return; w = &g_tw[g_twNext]; g_twNext = (g_twNext + 1) % 16; *w = TrafWatch{ m.id }; }
+        double now = Net::LocalClockMs();
+        if (missing && !w->missing) {
+            w->missing = true; w->since = now; w->v0 = v0; w->vmin = v1;
+            LOG("Traffic watch: car %u left the owner's packets at %.1f m/s", (unsigned)m.id, v0);
+        } else if (missing) { if (v1 < w->vmin) w->vmin = v1; }
+        else if (w->missing) {
+            w->missing = false;
+            float d[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+            LOG("Traffic watch: car %u back after %.2f s - %.1f m/s when it went, lowest %.1f m/s while gone, %.1f m/s now, moved %.1f m in its first frame back",
+                (unsigned)m.id, (now - w->since) / 1000.0, w->v0, w->vmin, v1, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+        }
     }
 
     // ---- semi truck trailers (all verified in speed.exe v1.3) -------------------------------------
@@ -602,7 +652,7 @@ namespace {
     // to correct; without them (an older host) the truck's own hitch pulls it, and a trailer that came
     // off or was left behind is hitched / put back at the hitch.
     void DriveTrailer(Mirror& m, double renderSendMs) {
-        if (m.localSince) return;   // our physics moves the truck (a hit): the hitch pulls its trailer along
+        if (m.localSince || m.coasting) return;   // our physics moves the truck (a hit, or it coasts): the hitch pulls its trailer along
         void* art = ArticulatedOf(m.iv);
         if (!art) return;
         void* tr = TrailerOfArt(art);
@@ -1081,10 +1131,10 @@ static void NoteMirrorWreck(Mirror& m) {
         in.jumpM = Dist(e.pos, prev.e.pos); in.dtMs = m.s[m.n - 1].sendMs - prev.sendMs;
     }
     if (ownerWreck) { if (!m.wasWreck) { m.wasWreck = true; memcpy(m.wreckPos, e.pos, 12); } }
-    else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) { m.wasWreck = false; m.wreckSent = false; m.hitByUsAt = 0; }
+    else if (m.wasWreck && Dist(e.pos, m.wreckPos) > 50.f) { m.wasWreck = false; m.wreckSent = false; m.hitByUsAt = 0; m.ramCounted = false; }
     if (m.iv && NetUtil::MirrorReused(in)) {
         m.repairedFor = in.packetMs;
-        m.wreckSent = false; m.hitByUsAt = 0;
+        m.wreckSent = false; m.hitByUsAt = 0; m.ramCounted = false;   // a new cop of theirs: a ram counts again
         RepairCar(m.iv, "copy of the other player's car, now a new car of theirs");
     }
 }
@@ -1359,13 +1409,14 @@ static int MaintainMirrors(double now) {
         if (IsRaceTrafficMirror(m) && (m.iv || m.bound)) {
             // one of our own traffic cars follows the host's car (bound above), or our copy of it
             if (m.iv && !NisActive()) {
-                DriveMirror(m, renderSend);
+                DriveMirrorWatched(m, renderSend);
                 DriveTrailer(m, renderSend);
                 GlareBits(m.iv) = m.s[m.n - 1].e.glare;
             }
             if (m.iv) ++alive;
             continue;
         }
+        if (m.racer && m.outHere) continue;   // knocked out (HostOpponentOutTick): its car left the race
         if (m.racer) {
             // the next race (a rival's second race: no world load) built a new racer at the same address
             if (m.iv && m.wid && WorldIdOf(m.iv) != m.wid) {
@@ -1435,7 +1486,7 @@ static int MaintainMirrors(double now) {
                     LOG("Race: no racer of model %08X for host opponent %u; ours:%s", m.model, m.id, ours);
                 }
             }
-            if (m.iv && !NisActive()) DriveMirror(m, renderSend);
+            if (m.iv && !NisActive()) DriveMirrorWatched(m, renderSend);
             if (m.iv && m.name[0]) if (void* ri = RacerInfoOf(m.iv)) {
                 // the game keeps this pointer after the mirror is gone: point it at a buffer per racer slot
                 static char names[16][32];
@@ -1498,7 +1549,7 @@ static int MaintainMirrors(double now) {
                                  (e.flags & 4) ? ", chasing" : "", (e.flags & TE_ROADBLOCK) ? ", in their roadblock" : "");
         }
         if (m.iv) {
-            DriveMirror(m, renderSend);
+            DriveMirrorWatched(m, renderSend);
             DriveTrailer(m, renderSend);
             GlareBits(m.iv) = m.s[m.n - 1].e.glare;   // lights: brake/head/signals/cop light bar
             NoteMirrorWreck(m);
@@ -1838,6 +1889,21 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
             g_sentCount = feeds
                 ? CollectOwned({ VL_AIRACERS, VL_AICOPS, VL_AITRAFFIC }, peer.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &g_sendTurn)
                 : CollectOwned({ VL_AIRACERS }, peer.s.pos, out, MAX_TRAFFIC_PER_PACKET, outIv, &g_sendTurn);
+            if (DEV_ON(g_gapArmMs)) {   // test: 'trafgap' - the nearest moving traffic car (no cop, no racer) left out
+                for (int i = 0; i < g_sentCount; ++i) {
+                    float sp = sqrtf(out[i].linVel[0] * out[i].linVel[0] + out[i].linVel[2] * out[i].linVel[2]);
+                    if ((out[i].flags & 3) || sp < 5.f) continue;
+                    g_gapId = out[i].id; g_gapUntil = now + g_gapArmMs;
+                    LOG("Traffic test: not sending car %u for %d ms (%.1f m/s, %.0f m from the other player)", (unsigned)g_gapId, g_gapArmMs, sp, Dist(out[i].pos, peer.s.pos));
+                    break;
+                }
+                g_gapArmMs = 0;
+            }
+            if (g_gapId && now < g_gapUntil) {
+                int k = 0;
+                for (int i = 0; i < g_sentCount; ++i) if (out[i].id != g_gapId) { out[k] = out[i]; outIv[k] = outIv[i]; ++k; }
+                g_sentCount = k;
+            } else if (g_gapId) { LOG("Traffic test: car %u sent again", (unsigned)g_gapId); g_gapId = 0; }
             float simT = Game::SimTimeSec();
             Net::SendTraffic(out, g_sentCount, simT);
             // the trailers of the trucks in it (sent every time, also empty: tells the client we send them)
@@ -2047,7 +2113,9 @@ static void TakeLocalHits(void* lrb, DWORD now) {
         const float* cp = RB_GetVec(rb, RB_GetPosition);
         if (m.localSince) {   // ours already: a little longer while we still touch it
             bool touching = HitUtil::StillTouching(lp, cp);
-            if (touching && HitUtil::CopyWasHit(m.localV0, RB_GetVec(rb, RB_GetLinearVelocity))) m.localTouched = true;
+            // our physics moved it on contact: a wreck of a cop of theirs in the next seconds is ours too (CheckPeerCopWrecks)
+            // - also a slow shove into a wall, which never lost us the 14 km/h a sent hit needs
+            if (touching && HitUtil::CopyWasHit(m.localV0, RB_GetVec(rb, RB_GetLinearVelocity))) { m.localTouched = true; m.hitByUsAt = now ? now : 1; }
             // (signed: localSince is now|1, one ms past an even `now` - unsigned that wrapped to "too long")
             if (touching && (int)(now - m.localSince) < (int)HitUtil::LOCAL_HIT_MAX_MS && (int)(m.localUntil - (now + 600)) < 0)
                 m.localUntil = now + 600;
@@ -2437,3 +2505,11 @@ std::string Game::DebugBodies() {
     if (n < 0) return "exception";
     return std::to_string(n) + " car(s) (details in the log)";
 }
+
+std::string Game::DebugTrafGap(const char* args) {
+    int ms = 0;
+    if (!args || sscanf_s(args, "%d", &ms) != 1 || ms < 100 || ms > 10000) ms = 2000;
+    if (!g_cfg.isHost) return "trafgap: host only";
+    g_gapArmMs = ms; return "trafgap: the nearest moving traffic car is left out for " + std::to_string(ms) + " ms";
+}
+std::string Game::DebugTrafWatch(bool on) { g_trafWatch = on; return on ? "trafwatch: on" : "trafwatch: off"; }

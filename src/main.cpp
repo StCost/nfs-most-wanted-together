@@ -12,6 +12,7 @@
 #include "net.h"
 #include "prologueutil.h"
 #include "rivalgateutil.h"
+#include "modeutil.h"
 #include "noticeutil.h"
 #include "exitutil.h"
 #include "overlay.h"
@@ -172,8 +173,10 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             lastCarRead = GetTickCount();
             CarInfo ci;
             if (Game::ReadLocalCarInfo(ci)) Net::SetLocalCar(ci);
+            else if (Game::QrOnCarScreen() && Game::ReadQrCarInfo(ci)) Net::SetLocalCar(ci);   // the car we look at there
         }
         if (g_gameOk) Game::RefreshBlipColors();
+        if (g_gameOk && g_netOk) Game::ModeNoticeTick();
         if (flowNow != lastFlow) {
             LOG("Game flow state %d -> %d (%s)", lastFlow, flowNow, FlowName(flowNow));
             lastFlow = flowNow;
@@ -260,6 +263,17 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "uncop") r = Game::DebugKillCops();
                     else if (c == "ram") r = Game::DebugRam();
                     else if (c == "ram cop") r = Game::DebugRam(true);
+                    else if (c == "ram side") r = Game::DebugRamSide();
+                    else if (c == "nobust on" || c == "nobust off") r = Game::DebugNoBust(c == "nobust on");
+                    else if (c.rfind("carbase", 0) == 0) r = Game::DebugCarBase(c.size() > 8 ? c.c_str() + 8 : nullptr);
+                    else if (c.rfind("trafgap", 0) == 0) r = Game::DebugTrafGap(c.size() > 8 ? c.c_str() + 8 : nullptr);
+                    else if (c == "trafwatch on" || c == "trafwatch off") r = Game::DebugTrafWatch(c == "trafwatch on");
+                    else if (c == "racers") r = Game::DebugRacers();
+                    else if (c.rfind("ramspeed", 0) == 0) r = Game::DebugRamSpeed(c.size() > 9 ? c.c_str() + 9 : nullptr);
+                    else if (c == "copwreck") r = Game::DebugCopWreck();
+                    else if (c == "sideshove on" || c == "sideshove off") r = Game::DebugSideShove(c == "sideshove on");
+                    else if (c.rfind("draghandling ", 0) == 0) r = Game::DebugDragHandling(c.c_str() + 13);
+                    else if (c == "neterr") { r = "neterr: error '"; r += Net::LastError(); r += "' | mismatch '"; r += Net::VersionMismatch(); r += "'"; }
                     else if (c == "pos") r = Game::DebugPos();
                     else if (c == "icons") r = Game::DebugIcons();
                     else if (c == "key enter") { Input::TapBackground(0x1C); r = "enter pressed (background)"; }
@@ -272,6 +286,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("key 0x", 0) == 0) { Input::TapBackground((unsigned char)strtoul(c.c_str() + 4, nullptr, 16)); r = "key pressed (background)"; }
                     else if (c.rfind("together ", 0) == 0) r = Together::DebugCommand(c.substr(9));
                     else if (c.rfind("native ", 0) == 0) r = NativeUI::DebugCommand(c.substr(7));
+                    else if (c.rfind("lbrows", 0) == 0) r = Game::DebugLbRows(c.size() > 7 ? c.substr(7).c_str() : "");
                     else if (c.rfind("peerbar", 0) == 0) r = Game::DebugPeerBar(c.size() > 8 ? c.substr(8).c_str() : "");
                     else if (c.rfind("tp ", 0) == 0) r = Game::DebugTeleport(c.substr(3).c_str());
                     else if (c == "skipnis") r = Game::DebugNisSkip();
@@ -298,6 +313,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("active ", 0) == 0) { g_forceActive = c.substr(7) == "1"; r = g_forceActive ? "application flag held active" : "application flag left to the game"; }
                     else if (c.rfind("watchload ", 0) == 0) r = Game::DebugWatchLoad(c.substr(10).c_str());
                     else if (c == "fixedlists") r = Game::DebugFixedLists();
+                    else if (c == "drawwatch on" || c == "drawwatch off") r = Game::DebugDrawWatch(c == "drawwatch on");
                     else if (c == "stack") { Overlay::RequestStack(); r = "stack at the next frame"; }
                     else if (c == "screens") r = FEScreens::ListAll();
                     else if (c == "resultsrestart") r = Game::DebugResultsRestart();
@@ -342,6 +358,8 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                                     : RivalGate::Encode(g_coopHere && Prologue::AllowedHere(pro.careerStarted, pro.inPrologue, g_cfg.coopPrologue, peerPro), false, false, 0);
             local.prologue = Prologue::Encode(pro.inPrologue, pro.step, pro.careerStarted, pro.noProfile);
             local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
+            local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
+            local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
             if (g_gameOk) Game::FillSharedPursuit(local);          // [Coop] SharedPursuits: heat, pursuit state, busts
 
             static double nextSend = 0;

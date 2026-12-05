@@ -74,6 +74,35 @@ namespace HitUtil {
         return Finite3(outVel);
     }
 
+    // Side by side: two players driving the same way touch doors. Their copy here is moved by the network, so
+    // to our physics it is a wall - we bounce off it sideways, and what we lost is also sent to them as a push
+    // (0.6 of it, held 0.4 s): both cars were flung apart by a light touch. While both drive the same way
+    // (both faster than SIDE_SHOVE_MIN_MPS, directions within ~25 degrees) the sideways part of a push (across
+    // our direction of travel) is cut to SIDE_SHOVE_CAP_MPS; the part along it stays (a hit from behind still
+    // shoves). Only alongside: their centre at most SIDE_SHOVE_ALONG_M ahead of or behind ours (a nudge on their
+    // rear quarter from behind is a real shove and stays). True when it was cut.
+    constexpr float SIDE_SHOVE_COS = 0.9f, SIDE_SHOVE_MIN_MPS = 5.f, SIDE_SHOVE_CAP_MPS = 2.f, SIDE_SHOVE_ALONG_M = 3.f;
+    inline bool SameWay(const float* myVel, const float* peerVel) {
+        if (!Finite3(myVel) || !Finite3(peerVel)) return false;
+        float a = std::sqrt(myVel[0] * myVel[0] + myVel[2] * myVel[2]);
+        float b = std::sqrt(peerVel[0] * peerVel[0] + peerVel[2] * peerVel[2]);
+        if (!(a >= SIDE_SHOVE_MIN_MPS) || !(b >= SIDE_SHOVE_MIN_MPS)) return false;
+        return (myVel[0] * peerVel[0] + myVel[2] * peerVel[2]) / (a * b) >= SIDE_SHOVE_COS;
+    }
+    inline bool LimitSideShove(float* push, const float* myVel, const float* peerVel, const float* myPos, const float* peerPos,
+                               float cap = SIDE_SHOVE_CAP_MPS) {
+        if (!push || !Finite3(push) || !Finite3(myPos) || !Finite3(peerPos) || !SameWay(myVel, peerVel)) return false;
+        float a = std::sqrt(myVel[0] * myVel[0] + myVel[2] * myVel[2]);
+        float along = ((peerPos[0] - myPos[0]) * myVel[0] + (peerPos[2] - myPos[2]) * myVel[2]) / a;
+        if (std::fabs(along) > SIDE_SHOVE_ALONG_M) return false;
+        float sx = -myVel[2] / a, sz = myVel[0] / a;            // across our direction of travel
+        float side = push[0] * sx + push[2] * sz;
+        if (std::fabs(side) <= cap) return false;
+        float cut = side - (side > 0.f ? cap : -cap);
+        push[0] -= sx * cut; push[2] -= sz * cut;
+        return true;
+    }
+
     // Player-vs-partner collisions stay off at a race start, after a teleport, and during a
     // network hitch, and come back on only once the two collision boxes no longer overlap.
     // Each box is scaled by this factor on every axis (25% of its half-extents on each side).

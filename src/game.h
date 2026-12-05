@@ -2,6 +2,13 @@
 #include "net.h"
 #include <string>
 
+// a test hook's switch in a per-frame path: the switch in dev builds, a constant false in release (compiled out)
+#ifdef MWT_DEVTOOLS
+#define DEV_ON(x) (x)
+#else
+#define DEV_ON(x) false
+#endif
+
 // Everything that touches speed.exe internals lives behind this interface.
 namespace Game {
     bool Init();                 // verify exe version / addresses
@@ -59,8 +66,18 @@ namespace Game {
     const char* StartStatus();          // "waiting for <name> to load..." while we hold the start
     uint32_t CurrentEventHash();        // event we are in, 0 = none
     std::string DebugRestart();
+    std::string DebugRamSide();                 // test: beside the other player's moving car, drifting into it
+    std::string DebugNoBust(bool on);           // test: "nobust on|off" - the bust meter stays empty
+    std::string DebugCarBase(const char* args);   // test: 'carbase <2..20>|off' - the game's own car limit
+    std::string DebugTrafGap(const char* args);   // test: 'trafgap <ms>' (host) - one traffic car not sent
+    std::string DebugTrafWatch(bool on);          // test: 'trafwatch on|off' (client) - log copies the owner stopped sending
+    std::string DebugRacers();                  // test: 'racers' - the race's racers here
+    std::string DebugRamSpeed(const char* args);  // test: 'ramspeed <km/h>' - the speed of 'ram' / 'ram cop'
+    std::string DebugCopWreck();                  // test: 'copwreck' - wreck the nearest of their cops here
+    std::string DebugSideShove(bool on);        // test: "sideshove on|off" - the side-by-side push limit
     std::string DebugRam(bool cop = false);   // test: hit the other player's car (cop: their nearest police car)
     std::string DebugPos();             // test: our position and speed
+    std::string DebugLbRows(const char* args);     // test: 'lbrows <n>' - the race standings as if n racers | 'lbrows off'
     std::string DebugPeerBar(const char* args);    // test: 'peerbar chase <-100..100> [players 1..7] | off | dump' - fixed strips
     std::string DebugTeleport(const char* args);   // test: 'tp x y z' puts our car there (2 m up, stopped)
     bool CloseInGameOverlays();         // PAD_BACK the top in-game FE overlay (pause, map, SMS, ...); true if one was / is still open
@@ -74,7 +91,12 @@ namespace Game {
     std::string ToggleHud();             // F1 ([UI] HideHudKey) / test command "hud": hide the minimap and the speedometer
     void HudTick();
     std::string DebugHudScan();          // test: "hudscan" - every HUD object with its data, to find screen positions
+    std::string DebugDrawWatch(bool on);   // test: "drawwatch on|off" - log cars that stop being drawn and come back
     std::string DebugFixedLists();       // test: "fixedlists" - every fixed-capacity table in the exe's data, capacity and fill                   // car budget summary (evicted / refused cars) every 30 s           // the final pursuit's 2-minute loading wait: clear the cop manager's timer
+    uint32_t FeGameModeBits();                    // cFrontendDatabase +0x12C: 1 career, 2 challenge, 4 quick race
+    bool QrOnCarScreen();                         // on the Quick Race car screen: the car there is our pick (qrcarutil.h)
+    bool ReadQrCarInfo(CarInfo& out);             // the car our quick race is built with (model + parts)
+    void ModeNoticeTick();                        // "<name> entered Quick Race" when another player's mode changes
     std::string DebugResultsRestart();            // test: "resultsrestart" - press Restart on the results / winner's screen
     std::string DebugFreeRoam();                  // test: "freeroam" - leave the front end (safe house) into career free roam
     std::string FEPad(const char* args);          // test: "fe left Dialog.fng" - a pad message to a front-end screen
@@ -106,6 +128,7 @@ namespace Game {
     bool TakeRestartIgnoredNotice(std::string* who = nullptr);    // true once after the partner restarted while our race was over (who: another player's name, "" = the partner)
     bool InstallSharedMilestones();     // [Career] SharedMilestones (milestone.inl)
     void DragSteerTick();
+    std::string DebugDragHandling(const char* a);   // test: "draghandling on|off|kick" - our car's drag handling, a spin test
     std::string DebugAutoSaveOption(int on);   // test command: the profile's own autosave option (-1 = read)               // [Race] FreeDragSteering: no lanes in drag races (dragsteer.inl)
     void AutoSaveTick();                // [Career] AutoSave: save after events, pursuits, milestones (autosave.inl)
     void MilestoneTick(bool linked);    // find our completions, send them, apply the other player's

@@ -88,7 +88,7 @@ namespace {
     // the copy, we get no pursuit (no heat mode, no pursuit HUD), and ours only starts when the copy is
     // removed - at the end of an event. Their own game runs their pursuit; here the copy is never a perp.
     constexpr uintptr_t NewPursuitCall1 = 0x42F5A5, NewPursuitCall2 = 0x42F605, NewPursuitFn = 0x429EF0;
-    void* g_noPerpLogged = nullptr;
+    void* g_noPerpLogged[8] = {}; int g_noPerpNext = 0;   // cleared on a world load (a freed car's address comes back)
     bool  g_pursuitFrozen = false;   // results / race-over screen of an event (SharedPursuitTickImpl): no new pursuit on us
     DWORD g_pursuitEndedAt = 0;      // our free-roam pursuit ended then, in co-op (SharedPursuit::InNewPursuitGrace)
     bool FreeRoamHere();
@@ -100,8 +100,11 @@ namespace {
             return false;
         }
         if (iv && (iv == g_ghost || (IsVehicle(iv) && DriverClass(iv) == DRV_REMOTE))) {
-            if (iv != g_noPerpLogged) {
-                g_noPerpLogged = iv;
+            // 3+ players: the copies alternate here every tick, so each car is logged once (the last 8 remembered)
+            bool seen = false;
+            for (void* p : g_noPerpLogged) if (p == iv) { seen = true; break; }
+            if (!seen) {
+                g_noPerpLogged[g_noPerpNext] = iv; g_noPerpNext = (g_noPerpNext + 1) % 8;
                 LOG("Pursuit: the other player's car here (%p) is never a pursuit target here - their own game chases them", iv);
             }
             return false;
@@ -155,6 +158,7 @@ static int PeerBarNativeSet(const PeerBarWant* w, int n, int own);   // peerbar.
 static bool GameHudOff();                                         // peerbar.inl: the game switched its whole HUD off (look-back)
 static bool PeerBarForced(PeerBarWant* w, int* n);      // test: DebugPeerBar
 static void HidePeerBar() { PeerBarNativeSet(nullptr, 0, 0); }
+static bool g_noBust = false;   // test: 'nobust on' - the bust meter stays empty (a parked test car isn't busted)
 static void ApplyPeerBreakers();   // pursuit breakers: the partner's, on our map
 
 void Game::PursuitTick(bool connected, const Net::Snapshot& peer) {
@@ -831,6 +835,11 @@ static void SharedTallyTick(void* pursuit, void* perp, bool live, bool joint, co
     }
 }
 
+static void ForgetNoPerpLogged() {
+    for (void*& p : g_noPerpLogged) p = nullptr;
+    g_noPerpNext = 0;
+}
+
 static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     using namespace SharedPursuit;
     DWORD now = GetTickCount();
@@ -846,7 +855,6 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     SharedPursuit::Place place = on ? SharedPlaceNow(peer) : SharedPursuit::Place::None;
     bool freeRoam = on && FreeRoamHere();
     bool sameEvent = place == SharedPursuit::Place::SameEvent;
-    bool here = freeRoam || sameEvent;
     // The other players: the primary partner first, then the extras (all share the pursuit).
     struct Other { int slot; const Net::Snapshot* s; SharedPursuit::Place place; bool here; };
     Other others[MAX_PLAYERS]; int nOthers = 0;
@@ -871,6 +879,8 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     bool pcShared = false;
     bool anySameEvent = sameEvent;
     for (int i = 1; i < nOthers; ++i) anySameEvent = anySameEvent || others[i].place == SharedPursuit::Place::SameEvent;
+    // 3+ players: in an event with any of them (not only the first partner) our pursuit is shared there too
+    bool here = freeRoam || anySameEvent;
     if (anySameEvent) {
         void* rs = nullptr; void* parms = nullptr;
         if (Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1968, parms) && parms)
@@ -974,8 +984,9 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         lastBusted = pursuitAll && PRead<uint8_t>(pursuitAll, P_PerpBusted) != 0;
     }
     bool newGrace = freeRoam && SharedPursuit::InNewPursuitGrace(g_pursuitEndedAt, now);
-    if (resultsFreeze && pursuitAll && PRead<float>(pursuitAll, P_BustTimer) > 0.f)
-        PWrite<float>(pursuitAll, P_BustTimer, 0.f);       // results screen: no bust meter (slot 79's own reset)
+    if ((resultsFreeze || DEV_ON(g_noBust)) && pursuitAll && PRead<float>(pursuitAll, P_BustTimer) > 0.f)
+        PWrite<float>(pursuitAll, P_BustTimer, 0.f);       // results screen (or the test's 'nobust'): no bust meter (slot 79's own reset)
+    if (DEV_ON(g_noBust)) if (void* me = LocalVehicle()) RepairCar(me, "test: nobust - our car kept whole (a totaled car is busted)");
     g_sp.localBusted = pursuitAll && (PRead<uint8_t>(pursuitAll, P_PerpBusted) || PRead<int>(pursuitAll, P_Status) == PS_BUSTED);
     if (g_sp.localBusted)
         if (uint32_t ev = Game::CurrentEventHash()) g_bustedEvent = ev;   // a pursuit challenge run is lost
@@ -1197,6 +1208,7 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
                 g_sp.peerBustPursuit = pursuit;   // not ticked for a while: a new pursuit (or a pause), start empty
                 bool was = g_sp.peerBust > 0.f;
                 g_sp.peerBust = SharedPursuit::PeerCopBustStep(g_sp.peerBust, pinned, dt);
+                if (DEV_ON(g_noBust)) g_sp.peerBust = 0.f;   // test: 'nobust' also keeps the partner's cops from busting us
                 if (g_sp.peerBust > 0.f && PRead<float>(pursuit, P_BustTimer) < g_sp.peerBust)
                     PWrite<float>(pursuit, P_BustTimer, g_sp.peerBust);   // past BUSTED_AT_S the game busts us itself
                 if (pinned && (!was || now - g_sp.peerBustLog > 3000)) {
@@ -1755,13 +1767,41 @@ static void MarkCopRammed(void* iv, bool on) {
     if (pai) VCall<void(__thiscall*)(void*, bool)>(pai, 26)(pai, on);
 }
 void* g_ramPendingIv = nullptr; static DWORD g_ramPendingUntil = 0;
+// The copies of their cops have no pursuit AI here (no IPursuitAI: 1.10.10 logs showed every ram on them
+// "hit" but never counted), so "counted" is kept on our copy (Mirror::ramCounted, cleared when their game
+// re-uses the car for a new cop), or the owner's TE_RAMMED (a cop either player already rammed).
+static Mirror* MirrorOfIv(void* iv) {
+    for (auto& m : g_mirrors) if (m.used && m.iv == iv) return &m;
+    return nullptr;
+}
+static bool PeerCopCounted(Mirror* m, void* iv) {
+    if (m && (m->ramCounted || (m->n && (m->s[m->n - 1].e.flags & TE_RAMMED)))) return true;
+    return Find(iv, 0x4038E0) && CopRammed(iv);
+}
 static bool CreditPeerCopRam(void* mirrorIv) {
     void* p = PursuitOf(LocalVehicle());
-    if (!p || !mirrorIv || !IsVehicle(mirrorIv) || !Find(mirrorIv, 0x4038E0)) return false;
-    if (!PRead<uint8_t>(p, 0xA8)) return false;                                  // (NotifyCopDamaged's own check)
-    if (CopRammed(mirrorIv)) { LOG("Pursuit: rammed the other player's cop - already counted as damaged"); return true; }
+    if (!p || !mirrorIv || !IsVehicle(mirrorIv)) return false;
+    Mirror* m = MirrorOfIv(mirrorIv);
+    // only a live copy of one of their cops (its owner's cop flag) - or a cop of ours with pursuit AI. The
+    // copies have no IPursuitAI (the 1.10.10 guard, which never let a ram on them count); NotifyCopDamaged
+    // (0x40AF40) needs none: it calls only the car's IVehicle (+4, then +0x34 on that) and its pursuit's list.
+    bool theirCop = m && m->n && (m->s[m->n - 1].e.flags & 1);
+    if (!theirCop && !Find(mirrorIv, 0x4038E0)) return false;
+    if (!PRead<uint8_t>(p, 0xA8)) {                                              // (NotifyCopDamaged's own check)
+        static DWORD said = 0;
+        if (GetTickCount() - said > 5000) { said = GetTickCount(); LOG("Pursuit: rammed the other player's cop - our pursuit doesn't count damaged cops yet (+0xA8 off)"); }
+        return false;
+    }
+    if (PeerCopCounted(m, mirrorIv)) { LOG("Pursuit: rammed the other player's cop - already counted as damaged"); return true; }
     MarkCopRammed(mirrorIv, true);
-    VCall<void(__thiscall*)(void*, void*)>(p, 60)(p, mirrorIv);                  // NotifyCopDamaged: +1 cops damaged
+    __try {
+        VCall<void(__thiscall*)(void*, void*)>(p, 60)(p, mirrorIv);              // NotifyCopDamaged: +1 cops damaged
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        MarkCopRammed(mirrorIv, false);                                          // not counted: the next ram tries again
+        LOG("Pursuit: rammed the other player's cop - counting it failed (exception)");
+        return false;
+    }
+    if (m) m->ramCounted = true;
     LOG("Pursuit: rammed the other player's cop - counted as a damaged cop (now %d)", PRead<int>(p, 0x15C));
     return true;
 }
@@ -1777,7 +1817,7 @@ static void PeerCopRamTick() {   // a ram that started our pursuit: counted once
 static void SharedPursuitCopHit(uint16_t mirrorId, void* mirrorIv, int owner) {
     if (!g_cfg.sharedPursuits || !g_coopLinked || !OwnerCopsEngage(owner)) return;   // free roam, or the same event
     __try {
-        if (!CreditPeerCopRam(mirrorIv) && mirrorIv && !CopRammed(mirrorIv)) { g_ramPendingIv = mirrorIv; g_ramPendingUntil = GetTickCount() + 4000; }
+        if (!CreditPeerCopRam(mirrorIv) && mirrorIv && !PeerCopCounted(MirrorOfIv(mirrorIv), mirrorIv)) { g_ramPendingIv = mirrorIv; g_ramPendingUntil = GetTickCount() + 4000; }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     DWORD now = GetTickCount();
     if (now - g_sp.lastCopHit < 3000) return;

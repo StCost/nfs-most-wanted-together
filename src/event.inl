@@ -1,4 +1,8 @@
 #include "quickraceutil.h"
+#include "modeutil.h"
+#include "qrcarutil.h"
+static void QrTakeCars(uint32_t hash);   // (quick race cars, below)
+static void QrRestoreSafe();
 // Included from game.cpp (uses its vehicle helpers).
 // ---------------------------------------------------------------------------
 // Shared event start
@@ -261,6 +265,7 @@ namespace {
                 if (QuickRace::Valid(qr) && Mem::Read(0x91CF90, fdb) && fdb) {
                     ((void(__thiscall*)(void*, void*, const uint8_t*))0x56DD20)(fdb, c, qr);   // cFrontendDatabase::FillCustomRace
                     LOG("Event: quick race settings from the other player: %s", d);
+                    QrTakeCars(eventHash);
                 } else LOG("Event: the other player's quick race settings not used (%s)", d);
             }
             ((void(__thiscall*)(void*, void*, int))0x600AB0)(db, c, fromPeer ? JoinUtil::LoadContext(sentContext, IsChallengeEvent(parms)) : (IsChallengeEvent(parms) ? 0 : 2));
@@ -449,6 +454,152 @@ static void EventTickImpl(bool connected) {
     }
 }
 
+// ---- quick race cars (qrcarutil.h) ----
+// The front end's car list: db = *0x91CF90, profile = *(db +0x10), its stable (FEPlayerCarDB) at profile
+// +0x414: FECarRecord (0x14 bytes: +0 handle, +8 vehicle key = model key, +0x10 customization, 0xFF = stock)
+// by index (GetCarByIndex 0x56ECF0, 200 of them) or handle (GetCarRecordByHandle 0x56ECC0), their parts
+// (GetCustomizationRecordByHandle 0x56F100). Quick race settings db +0x1C, 11 of 0x18 bytes, SelectedCar[0]
+// at +0x10 of each (the car the race is built with, QuickGame::CreateCars 0x6F47A0); db +0x18 the race type.
+namespace QrCar {
+    constexpr int kRaceTypes = 11;
+    uintptr_t Db() { uintptr_t d = 0; return (Mem::Read(0x91CF90, d) && d) ? d : 0; }
+    uintptr_t Stable() {
+        uintptr_t d = Db(), prof = 0;
+        return (d && Mem::Read(d + 0x10, prof) && prof) ? prof + 0x414 : 0;
+    }
+    uintptr_t SelectedCarAt(int type) { uintptr_t d = Db(); return (d && type >= 0 && type < kRaceTypes) ? d + 0x2C + type * 0x18 : 0; }
+    int RaceType() { uintptr_t d = Db(); int t = -1; return (d && Mem::Read(d + 0x18, t) && t >= 0 && t < kRaceTypes) ? t : -1; }
+    uintptr_t RecordByHandle(uintptr_t stable, uint32_t h) {
+        return stable ? (uintptr_t)((void*(__thiscall*)(uintptr_t, uint32_t))0x56ECC0)(stable, h) : 0;
+    }
+    // the car our quick race is built with now: its model and parts
+    bool Read(CarInfo& out) {
+        uintptr_t st = Stable(), at = SelectedCarAt(RaceType());
+        uint32_t h = 0;
+        if (!st || !at || !Mem::Read(at, h)) return false;
+        uintptr_t rec = RecordByHandle(st, h);
+        uint32_t key = 0; uint8_t cust = 0xFF;
+        if (!rec || !Mem::Read(rec + 8, key) || !key) return false;
+        Mem::Read(rec + 0x10, cust);
+        memset(&out, 0, sizeof(out));
+        out.carKey = key;
+        if (cust != 0xFF) {
+            const void* c = ((const void*(__thiscall*)(uintptr_t, uint8_t))0x56F100)(st, cust);
+            if (c && Mem::IsReadable(c, CUSTOM_RECORD_SIZE)) { memcpy(out.custom, c, CUSTOM_RECORD_SIZE); out.hasCustom = 1; }
+        }
+        uint32_t fh = 2166136261u;
+        for (int i = 0; i < CUSTOM_RECORD_SIZE; ++i) { fh ^= out.custom[i]; fh *= 16777619u; }
+        out.customHash = fh;
+        return true;
+    }
+    // our unlocked stock cars (the Quick Race car screen's stock list: filter 0xF0001, unlock filter 1)
+    int StockPool(uint32_t* keys, int cap) {
+        uintptr_t st = Stable(); int n = 0;
+        if (!st) return 0;
+        for (int i = 0; i < 200 && n < cap; ++i) {
+            uintptr_t rec = (uintptr_t)((void*(__thiscall*)(uintptr_t, int))0x56ECF0)(st, i);
+            uint32_t h = 0, key = 0;
+            if (!rec || !Mem::Read(rec, h) || h == 0xFFFFFFFFu || !Mem::Read(rec + 8, key) || !key) continue;
+            if (!((bool(__thiscall*)(uintptr_t, uint32_t))0x56F180)(rec, 0xF0001)) continue;
+            if (!((bool(__cdecl*)(int, uint32_t, int))0x58A9F0)(1, h, 0)) continue;
+            keys[n++] = key;
+        }
+        return n;
+    }
+    uint32_t g_lastKey = 0;                 // the car we last told the others (our car screen / our start)
+    uint32_t g_saved[kRaceTypes] = {};      // our own picks before a joined race set its car (back afterwards)
+    bool     g_savedValid = false;
+    // our quick race is built with this model in every race type: its stock list record, else any of ours
+    bool Use(uint32_t key) {
+        uintptr_t st = Stable();
+        if (!st || !key) return false;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i < 200; ++i) {
+                uintptr_t rec = (uintptr_t)((void*(__thiscall*)(uintptr_t, int))0x56ECF0)(st, i);
+                uint32_t h = 0, k = 0;
+                if (!rec || !Mem::Read(rec, h) || h == 0xFFFFFFFFu || !Mem::Read(rec + 8, k) || k != key) continue;
+                if (pass == 0 && !((bool(__thiscall*)(uintptr_t, uint32_t))0x56F180)(rec, 0xF0001)) continue;
+                if (!g_savedValid) {
+                    for (int t = 0; t < kRaceTypes; ++t) if (uintptr_t at = SelectedCarAt(t)) Mem::Read(at, g_saved[t]);
+                    g_savedValid = true;
+                }
+                for (int t = 0; t < kRaceTypes; ++t) if (uintptr_t at = SelectedCarAt(t)) Mem::Write(at, h);
+                return true;
+            }
+        return false;
+    }
+    // after the joined race: our own picks back
+    void Restore() {
+        if (!g_savedValid) return;
+        g_savedValid = false;
+        for (int t = 0; t < kRaceTypes; ++t) if (uintptr_t at = SelectedCarAt(t)) Mem::Write(at, g_saved[t]);
+        LOG("Event: quick race cars - our own picks back");
+    }
+    // we are on the Quick Race car screen (Car_Select.fng in quick race mode): the car there is our pick
+    bool OnCarScreen() {
+        void* fe = nullptr;
+        if (Game::GameFlowState() != 3 || !(Game::FeGameModeBits() & 4) || !Mem::Read(0x91CADC, fe) || !fe) return false;
+        return ((bool(__thiscall*)(void*, const char*))0x516B50)(fe, "Car_Select.fng");
+    }
+    // the slots that race with us, and whether each is on its own car screen now
+    template <class F> void ForOthers(F f) {
+        int ps = Net::PrimarySlot();
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (k == Net::SelfSlot()) continue;
+            if (k == ps) { if (Net::Stats().connected && Net::Latest().valid) f(k, Net::Latest()); }
+            else if (Net::ExtraConnected(k)) f(k, Net::ExtraLatest(k));
+        }
+    }
+}
+static void QrRestoreSafe() { __try { QrCar::Restore(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+// the picks are set at the race brief or on an invitation, in the menus - well before the race builds the
+// cars: they may end only once a race used them (or, never raced, after a minute back in free roam)
+static DWORD g_qrPicksAt = 0;      // 0: no picks of ours standing
+static bool  g_qrPicksRaced = false;
+static void QrPicksSet() { g_qrPicksAt = GetTickCount() | 1; g_qrPicksRaced = false; }
+bool Game::QrOnCarScreen() { __try { return QrCar::OnCarScreen(); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+bool Game::ReadQrCarInfo(CarInfo& out) {
+    __try { if (!QrCar::Read(out)) return false; QrCar::g_lastKey = out.carKey; return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// we start a quick race: every other player's car is decided now, before our race builds their racers
+static void QrPickCars(uint32_t hash) {
+    CarInfo mine;
+    if (QrCar::Read(mine)) { QrCar::g_lastKey = mine.carKey; Net::SetLocalCar(mine); }   // ours: what we picked (sent now)
+    uint32_t pool[200]; int n = QrCar::StockPool(pool, 200);
+    uint32_t keys[MAX_PLAYERS] = {};
+    QrCar::ForOthers([&](int k, const Net::Snapshot& s) {
+        bool own = (s.s.pad2[0] & 1) != 0;
+        keys[k] = QrCars::PickFor(own, pool, n, (uint32_t)rand() ^ (GetTickCount() * 2654435761u) ^ (uint32_t)k);
+        Net::SetCarOverride(k, keys[k]);
+        if (keys[k]) LOG("Event: quick race car for player %d: random stock car %08X (of %d)", k, keys[k], n);
+        else LOG("Event: quick race car for player %d: their own pick (on their car screen)", k);
+    });
+    Net::SetOwnQrCars(hash, keys);
+    QrPicksSet();
+}
+// we join one: our car is the one its starter picked for us (none: our own pick), the others' picks stand in
+// for their cars until they drive them
+static void QrTakeCars(uint32_t hash) {
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        uint32_t key = Net::QrCarFor(hash, k);
+        if (k == Net::SelfSlot()) {
+            if (!key) {
+                // our own pick: the car we last told them (it may be another race type's, or not confirmed yet)
+                bool ok = QrCar::g_lastKey && QrCar::Use(QrCar::g_lastKey);
+                LOG("Event: quick race car - our own pick %08X%s", QrCar::g_lastKey, ok ? "" : " (as the game has it)");
+                continue;
+            }
+            bool ok = QrCar::Use(key);
+            LOG("Event: quick race car %08X picked for us by the starter%s", key, ok ? "" : " - NOT in our car list, our own pick instead");
+            CarInfo mine;   // tell them now: their stand-in for our car ends on it (QrCars::OverrideEnds)
+            if (!ok && QrCar::Read(mine)) { QrCar::g_lastKey = mine.carKey; Net::SetLocalCar(mine); }
+        } else Net::SetCarOverride(k, key);   // (0: none - their own car report counts)
+    }
+    QrPicksSet();
+}
+
 // Quick race starts fill the race from the settings (FillCustomRace 0x56DD20, called from the brief
 // 0x7B4779 and from 0x7AB4E8): we keep a copy for that event, sent with our invitation (quickraceutil.h).
 static uintptr_t g_qrFillOrig = 0;
@@ -458,6 +609,8 @@ static void __fastcall hk_QrFill(void* db, void*, void* race, const uint8_t* set
         uint32_t h = EventHashOf(race);
         if (h && settings && QuickRace::Valid(settings)) {
             Net::SetOwnQuickRace(h, settings);
+            if (Net::Stats().connected && g_coopLinked) QrPickCars(h);
+            else { uint32_t none[MAX_PLAYERS] = {}; Net::SetOwnQrCars(h, none); }
             char d[128]; QuickRace::Describe(settings, d, sizeof(d));
             LOG("Event: our quick race %08X: %s", h, d);
         }
@@ -507,6 +660,23 @@ static void JoinPeerEvent(uint32_t hash, const char* id, int ctx, int from) {
             static DWORD lastLog = 0;
             if (GetTickCount() - lastLog > 10000) { lastLog = GetTickCount(); LOG("Event: %s passed back by the host - we started it, not joined again", id); }
             return;
+        }
+        // the partner's car named in the invitation not here yet: wait for it (the invitation comes again every 1.5 s),
+        // at most kCarWaitMs - their racer is built from the car we have when the race loads
+        if (g_pending.hash != hash) {   // (one wait per event; a wait older than 30 s is a new invitation)
+            constexpr DWORD kCarWaitMs = 4000, kForgetMs = 30000;
+            struct Wait { uint32_t hash; DWORD since; bool done; };
+            static Wait waits[4] = {}; static int next = 0;
+            DWORD now = GetTickCount();
+            Wait* w = nullptr;
+            for (Wait& x : waits) if (x.hash == hash && now - x.since < kForgetMs) w = &x;
+            if (w && w->done) {}                                         // decided for this invitation already
+            else if (!Net::EventCarArrived(hash)) {
+                if (!w) { w = &waits[next]; next = (next + 1) % 4; *w = Wait{ hash, now, false }; LOG("Event: %s - waiting for the other player's car first", id); }
+                if (now - w->since < kCarWaitMs) return;
+                LOG("Event: %s - the other player's car didn't come in %u s, joining with the last one seen", id, kCarWaitMs / 1000);
+            } else if (w) LOG("Event: %s - their car is here (%u ms)", id, now - w->since);
+            if (w) w->done = true;   // joining now: no new wait for this invitation (its next copies)
         }
         bool keep = false;
         g_eventFromOverride = from;
@@ -644,6 +814,7 @@ namespace {
     uint8_t g_lastRestartFlag = 0;
     DWORD g_restartHereAt = 0;       // the last restart here (flag edge or unflagged), for CoopRace::NewRestartHere
     uint32_t g_ownRunRestarts = 0;   // restarts here with no flag (Restart on our own winner's photo): a new run
+    uint32_t g_restartGen = 0;       // every restart here, flagged or not, once (CoopRace::NewRestartHere): the start hold, grid slots
 
     void SetNoPause(bool on) {
         if (on == g_noPausePatched) return;
@@ -777,7 +948,10 @@ static void StartSyncTickImpl(bool connected) {
     // a restart puts the cars back on the grid, again a little above the road (seen 2-2.4 m): set down too
     static uint8_t lastRestart = 0;
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
-    if (restart && !lastRestart) {   // back on the grid: ready again only once the cars are there
+    static uint32_t lastGen = 0;   // (a restart from our own winner's photo raises no flag: g_restartGen counts both, once)
+    bool again = g_restartGen != lastGen;
+    lastGen = g_restartGen;
+    if (again) {   // back on the grid: ready again only once the cars are there
         g_settleUntil = now + 6000; g_guessSnapped = false;
         if (g_stage >= 2) { g_stage = 1; g_readyAt = 0; g_modeSince = 0; }
     }
@@ -1067,7 +1241,7 @@ static void RestartTickImpl(bool connected) {
     bool newRestart = CoopRace::NewRestartHere(edge, unflagged, g_restartHereAt != 0, lastWasDrop, now - g_restartHereAt);
     if (edge && !newRestart && g_restartFromPeer && g_restartFromPeerAt == 0) g_restartFromPeer = false;   // (a skipped edge: never left set)
     if (newRestart) {
-        g_restartHereAt = now; lastWasDrop = !edge;
+        g_restartHereAt = now; lastWasDrop = !edge; ++g_restartGen;
         if (!edge) { ++g_ownRunRestarts; LOG("Race: the race restarted here with no restart flag (Restart on the winner's photo)"); }
         Game::OnRaceRestart();
         // we did it because the peer did (a Restart pressed on our results screen fires only when its winner's
@@ -1128,6 +1302,45 @@ static bool PressRestartOnResults() {
     }
     return false;
 }
+// ---- the part of the game each player is in (modeutil.h) ----
+uint32_t Game::FeGameModeBits() {
+    uintptr_t db = 0; uint32_t bits = 0;
+    return (Mem::Read(0x91CF90, db) && db && Mem::Read(db + 0x12C, bits)) ? bits : 0;
+}
+void Game::ModeNoticeTick() {
+    // quick race picks stand in for the players' cars only for that race: they end once we are out of any event
+    // (free roam or the menus) for 5 s after a race used them - not in the menus between the brief (or the
+    // invitation) and the race, nor on the first frames of the race, before the event is known. Picks no race
+    // used end after a minute in free roam.
+    {
+        static DWORD idleSince = 0;
+        int flow = Game::GameFlowState();
+        DWORD now = GetTickCount();
+        bool inEvent = CurrentEventHash() != 0;
+        if (g_qrPicksAt && flow == 6 && inEvent) g_qrPicksRaced = true;
+        bool mayEnd = g_qrPicksAt && (g_qrPicksRaced || (flow == 6 && now - g_qrPicksAt > 60000));
+        if (mayEnd && (flow == 3 || flow == 6) && !inEvent) {
+            if (!idleSince) idleSince = now | 1;
+            else if (now - idleSince > 5000) { Net::ClearCarOverrides(); QrRestoreSafe(); g_qrPicksAt = 0; idleSince = 0; LOG("Event: quick race car picks ended"); }
+        } else idleSince = 0;
+    }
+    static ModeUtil::Tracker t[MAX_PLAYERS];
+    auto look = [](ModeUtil::Tracker& tr, bool on, const Net::Snapshot& s, const std::string& name) {
+        if (!on || !s.valid) { tr.Reset(); return; }
+        uint8_t m = tr.Update(s.s.feMode);
+        if (m == ModeUtil::ModeNone) return;
+        std::string who = name.empty() ? std::string("Your partner") : name;
+        LOG("Mode: %s entered %s", who.c_str(), ModeUtil::Name(m));
+        QueueNotice(who + " entered " + ModeUtil::Name(m), false);
+    };
+    int ps = Net::PrimarySlot();
+    for (int k = 0; k < MAX_PLAYERS; ++k) {
+        if (k == Net::SelfSlot()) continue;
+        if (k == ps) look(t[k], Net::Stats().connected, Net::Latest(), Net::Stats().peerName);
+        else look(t[k], Net::ExtraConnected(k), Net::ExtraLatest(k), Net::ExtraName(k));
+    }
+}
+
 std::string Game::DebugResultsRestart() { return PressRestartOnResults() ? "Restart pressed on the results screen" : "no results screen up"; }
 
 bool Game::InstallRestartSync() {

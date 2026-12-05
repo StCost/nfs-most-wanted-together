@@ -126,13 +126,17 @@ namespace {
 
     // which cars an eviction took (names, ours / a copy / a cop), for the log - noted before the check, as
     // an evicted car is freed by then
-    struct CarNote { void* iv; char name[16]; bool copy, cop; };
+    struct CarNote { void* iv; char name[16]; bool copy, cop, chase; };
     void SnapCars(CarNote* out, int& n) {
         n = 0; void** b = nullptr; int cnt = ListSize(VL_ALL, &b);
         for (int i = 0; i < cnt && n < 128; ++i) if (void* t = ListGet(VL_ALL, i)) {
             CarNote& c = out[n++]; c.iv = t;
             strncpy_s(c.name, VehName(t), _TRUNCATE);
-            c.copy = IsMirrorCar(t); c.cop = ListContainsOne(VL_AICOPS, t);
+            c.copy = IsMirrorCar(t); c.cop = ListContainsOne(VL_AICOPS, t); c.chase = false;
+            if (c.cop) {   // in a pursuit now (its AI's pursuit, as pursuit.inl's PursuitOf)
+                void* ai = VCall<void* (__thiscall*)(void*)>(t, 0xAC / 4)(t);
+                c.chase = ai && VCall<void* (__thiscall*)(void*)>(ai, 0xA0 / 4)(ai) != nullptr;
+            }
         }
     }
     void SnapCarsSafe(CarNote* out, int& n) { __try { SnapCars(out, n); } __except (EXCEPTION_EXECUTE_HANDLER) { n = 0; } }
@@ -143,7 +147,7 @@ namespace {
             for (int i = 0; i < nWas && L < 360; ++i) {
                 bool still = false;
                 for (int j = 0; j < cnt; ++j) if (ListGet(VL_ALL, j) == was[i].iv) { still = true; break; }
-                if (!still) L += sprintf_s(buf + L, sizeof(buf) - L, " %s(%s%s)", was[i].name, was[i].copy ? "copy" : "ours", was[i].cop ? ", cop" : "");
+                if (!still) L += sprintf_s(buf + L, sizeof(buf) - L, " %s(%s%s)", was[i].name, was[i].copy ? "copy" : "ours", was[i].cop ? (was[i].chase ? ", cop, CHASING" : ", cop") : "");
             }
             uint32_t pool = 0; Mem::Read(PoolFreeAddr, pool);
             uint32_t used = ((uint32_t(__cdecl*)())0x683C80)();
@@ -151,6 +155,20 @@ namespace {
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
 
+    // In a pursuit of ours the game's own cars get kPursuitRoom more than its 20 (next to the copies): at 20 a new
+    // cop or traffic car made the vehicle caches evict cars in use - our chasing cops vanished and came back
+    // (two-game test: 3 of our cops evicted in 30 s with 34 cars in the world).
+    constexpr int kPursuitRoom = 6;
+    bool InPursuitNow() {
+        __try {
+            void* iv = LocalVehicle();
+            if (!IsVehicle(iv)) return false;
+            void* ai = VCall<void* (__thiscall*)(void*)>(iv, 0xAC / 4)(iv);          // (pursuit.inl: PursuitOf)
+            return ai && VCall<void* (__thiscall*)(void*)>(ai, 0xA0 / 4)(ai) != nullptr;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    int g_testCarBase = 0;   // test: 'carbase <n>' - the game's own cars get n instead of 20 (cops evicted sooner)
+    int GameCarBase() { return g_testCarBase ? g_testCarBase : kGameCarLimit; }
     bool __cdecl hk_BudgetCheck(void* cache, void* request) {
         int before = CarCount(), asked = 0;
         CarNote was[128]; int nWas = 0;
@@ -162,7 +180,10 @@ namespace {
         if (roomy) {
             int copies = 0;
             if (!g_copySpawn) { for (void* k : g_keepCars) if (k && ListContains(-1, k)) ++copies; copies += HandedInWorld(); }
-            int lim = g_copySpawn ? CopyCarCap() : kGameCarLimit + copies;
+            bool chase = !g_copySpawn && InPursuitNow();
+            int lim = g_copySpawn ? CopyCarCap() : GameCarBase() + copies + (chase ? kPursuitRoom : 0);
+            static bool saidChase = false;
+            if (chase && !saidChase && before + asked > GameCarBase() + copies) { saidChase = true; LOG("Budget: in a pursuit - the game's own cars may use %d more (no chasing cop evicted for a new car)", kPursuitRoom); }
             SetCountLimit(lim > CopyCarCap() ? CopyCarCap() : lim);
         }
         bool ok = ((bool(__cdecl*)(void*, void*))BudgetFn)(cache, request);
@@ -177,7 +198,7 @@ namespace {
             DWORD now = GetTickCount();
             if (now - g_budgetLastRefusalLog > 2000) { g_budgetLastRefusalLog = now; LogRefusalSafe(before, asked, cache); }
         } else if (after < before) {
-            LOG("Budget: %d car(s) evicted to make room for a new one (%d in the world before, limit 20, %d for copies)", before - after, before, CopyCarLimit());
+            LOG("Budget: %d car(s) evicted to make room for %d new (%d in the world before, limit %d, %d for copies)", before - after, asked, before, GameCarBase(), CopyCarLimit());
             LogEvictedSafe(was, nWas);
         }
         return ok;
@@ -217,8 +238,166 @@ namespace {
     }
 }
 
+// ---- test: "drawwatch" - cars that stop being drawn and come back (the flicker in busy pursuits) ----
+//  The render list (0x9B37CC begin, 0x9B37D4 count; a growing vector, no cap: 0x74CDE0 adds): one
+//  VehicleRenderConn per car, +0x28 its state (drawn from 2: 0x744D70), +0x2C the car type, +0x30 the key the
+//  game finds it by (0x744D40). Every frame: a car whose state falls under 2, or that leaves the list, and is
+//  back within kFlickerMs counts as a flicker, logged with the car count and the model pool at that moment.
+//  Which cause it is (the list, the state, a car rebuilt) tells where the fix goes.
+namespace DrawWatch {
+    constexpr int kMax = 64;
+    constexpr DWORD kFlickerMs = 2000;
+    struct Car { uint32_t key; uintptr_t conn; int type; int state; DWORD goneAt; bool gone, listed, leftList; };
+    Car cars[kMax]; int nCars = 0;
+    bool on = false;
+    DWORD since = 0; int flickers = 0, leftList = 0, stateDrops = 0, peakList = 0;
+
+    Car* FindCar(uint32_t key) { for (int i = 0; i < nCars; ++i) if (cars[i].key == key) return &cars[i]; return nullptr; }
+    // Which car a render connection is: at "drawwatch on" every connection's first 0x100 bytes are searched for a
+    // pointer to a car in the world (the vehicle, its ISimable or its rigid body); the offset and kind found most
+    // often are used after that (g_mapOff / g_mapKind, -1 none: the start log says).
+    int g_mapOff = -1, g_mapKind = 0;
+    void* CarPtr(void* iv, int kind) {
+        if (kind == 0) return iv;
+        if (kind == 2) return RigidBodyOf(iv);
+        void* sim = nullptr;
+        __try { sim = VCall<void* (__thiscall*)(void*)>(iv, IV_GetSimable)(iv); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return sim;
+    }
+    void* CarOfConn(uintptr_t conn) {
+        if (g_mapOff < 0 || !conn) return nullptr;
+        uintptr_t v = 0;
+        if (!Mem::Read(conn + g_mapOff, v) || !v) return nullptr;
+        void** b = nullptr;
+        for (int i = 0, n = ListSize(VL_ALL, &b); i < n; ++i) {
+            void* iv = ListGet(VL_ALL, i);
+            if (iv && IsVehicle(iv) && (uintptr_t)CarPtr(iv, g_mapKind) == v) return iv;
+        }
+        return nullptr;
+    }
+    const char* RoleOf(void* iv) {
+        if (!iv) return "-";
+        if (iv == LocalVehicle()) return "OUR CAR";
+        if (iv == g_ghost) return "the other player's car";
+        if (IsMirrorCar(iv)) return "a copy of the other player's cop/traffic";
+        int dc = -1;
+        __try { dc = DriverClass(iv); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return dc == DRV_COP ? "our cop" : dc == DRV_TRAFFIC ? "our traffic" : dc == DRV_RACER ? "a racer" : "another car";
+    }
+    void Context(char* b, size_t n) {
+        uint32_t pool = 0; Mem::Read(PoolFreeAddr, pool);
+        uint32_t used = 0;
+        __try { used = ((uint32_t(__cdecl*)())0x683C80)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        sprintf_s(b, n, "%d car(s) in the world, models %u of %u KB", CarCount(), used / 1024, pool / 1024);
+    }
+    void Back(Car& c, uintptr_t conn, const char* how, DWORD now) {
+        if (now - c.goneAt <= kFlickerMs) {
+            ++flickers;
+            char ctx[96]; Context(ctx, sizeof(ctx));
+            if (flickers <= 40) {
+                void* iv = CarOfConn(conn);
+                float d = -1.f;
+                void* me = RigidBodyOf(LocalVehicle()); void* rb = iv ? RigidBodyOf(iv) : nullptr;
+                if (me && rb) d = Dist(RB_GetVec(me, RB_GetPosition), RB_GetVec(rb, RB_GetPosition));
+                LOG("Draw: FLICKER - %s %s (key %08X, type %d, %.0f m away) %s for %u ms%s; %s", RoleOf(iv), iv ? VehName(iv) : "",
+                    c.key, c.type, d, how, now - c.goneAt, conn != c.conn ? " (a new render connection)" : "", ctx);
+            }
+        }
+        c.gone = false; c.leftList = false;
+    }
+    void LogStart() {   // which offset of a render connection points at its car: found once at the start
+        static int hits[3][64];
+        memset(hits, 0, sizeof(hits));
+        int listed = 0;
+        void* scan[64][3] = {}; int nc = 0;
+        __try {
+            void** b = nullptr;
+            for (int i = 0, n = ListSize(VL_ALL, &b); i < n && nc < 64; ++i) {
+                void* iv = ListGet(VL_ALL, i);
+                if (!iv || !IsVehicle(iv)) continue;
+                for (int k = 0; k < 3; ++k) scan[nc][k] = CarPtr(iv, k);
+                ++nc;
+            }
+            uintptr_t list = 0; int count = 0;
+            if (Mem::Read(0x9B37CC, list) && Mem::Read(0x9B37D4, count) && list && count > 0 && count <= 200)
+                for (int i = 0; i < count; ++i) {
+                    uintptr_t conn = 0;
+                    if (!Mem::Read(list + i * 4, conn) || !conn) continue;
+                    ++listed;
+                    for (int o = 0; o < 64; ++o) {
+                        uintptr_t v = 0;
+                        if (!Mem::Read(conn + o * 4, v) || !v) continue;
+                        for (int c = 0; c < nc; ++c) for (int k = 0; k < 3; ++k) if (scan[c][k] && (uintptr_t)scan[c][k] == v) ++hits[k][o];
+                    }
+                }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        int best = 0; g_mapOff = -1;
+        for (int k = 0; k < 3; ++k) for (int o = 0; o < 64; ++o) if (hits[k][o] > best) { best = hits[k][o]; g_mapOff = o * 4; g_mapKind = k; }
+        static const char* kKind[3] = { "vehicle", "simable", "rigid body" };
+        if (g_mapOff >= 0)
+            LOG("Draw: watch on - our car %p, the other player's %p; %d render connection(s), %d of them point at a car (%s at +0x%X)",
+                LocalVehicle(), g_ghost, listed, best, kKind[g_mapKind], g_mapOff);
+        else LOG("Draw: watch on - our car %p, the other player's %p; %d render connection(s), none points at a car (no names)", LocalVehicle(), g_ghost, listed);
+    }
+    void TickSafe() {
+        __try {
+            uintptr_t list = 0; int count = 0;
+            if (!Mem::Read(0x9B37CC, list) || !Mem::Read(0x9B37D4, count) || !list || count < 0 || count > 200) return;
+            DWORD now = GetTickCount();
+            if (count > peakList) peakList = count;
+            for (int i = 0; i < nCars; ++i) cars[i].listed = false;
+            for (int i = 0; i < count; ++i) {
+                uintptr_t conn = 0; uint32_t key = 0; int state = 0, type = 0;
+                if (!Mem::Read(list + i * 4, conn) || !conn) continue;
+                if (!Mem::Read(conn + 0x30, key)) continue;
+                if (!Mem::Read(conn + 0x28, state)) { if (Car* k = FindCar(key)) k->listed = true; continue; }   // unread: unchanged
+                Mem::Read(conn + 0x2C, type);
+                Car* c = FindCar(key);
+                if (!c) {
+                    if (nCars == kMax) {   // the oldest gone one makes room
+                        int old = -1;
+                        for (int k = 0; k < nCars; ++k) if (cars[k].gone && (old < 0 || cars[k].goneAt < cars[old].goneAt)) old = k;
+                        if (old < 0) continue;
+                        cars[old] = cars[--nCars];
+                    }
+                    c = &cars[nCars++];
+                    *c = Car{ key, conn, type, state, 0, false, true, false };
+                    continue;
+                }
+                c->listed = true; c->type = type;
+                if (c->gone && state >= 2) Back(*c, conn, c->leftList ? "out of the render list" : "not drawn", now);
+                else if (!c->gone && c->state >= 2 && state < 2) { c->gone = true; c->goneAt = now; ++stateDrops; }
+                c->state = state; c->conn = conn;
+            }
+            for (int i = 0; i < nCars; ++i) {
+                Car& c = cars[i];
+                if (!c.listed && !c.gone) { c.gone = true; c.goneAt = now; c.leftList = true; c.state = -1; ++leftList; }
+                else if (!c.listed) { c.state = -1; c.leftList = true; }
+            }
+            if (now - since >= 10000) {
+                if (flickers || leftList || stateDrops) {
+                    char ctx[96]; Context(ctx, sizeof(ctx));
+                    LOG("Draw: last 10 s - %d flicker(s), %d car(s) left the render list, %d stopped being drawn; up to %d in the list, %d now; %s",
+                        flickers, leftList, stateDrops, peakList, count, ctx);
+                }
+                since = now; flickers = leftList = stateDrops = 0; peakList = count;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { on = false; LOG("Draw: watch stopped (exception)"); }
+    }
+}
+std::string Game::DebugDrawWatch(bool enable) {
+    DrawWatch::on = enable; DrawWatch::nCars = 0; DrawWatch::since = GetTickCount();
+    DrawWatch::flickers = DrawWatch::leftList = DrawWatch::stateDrops = DrawWatch::peakList = 0;
+    if (enable) DrawWatch::LogStart();
+    return enable ? "drawwatch on: flickers go to the log" : "drawwatch off";
+}
+
 static void FvGrowLog();
 void Game::BudgetTick() {
+    if (DEV_ON(DrawWatch::on)) {
+        if (GameFlowState() == 6) DrawWatch::TickSafe();
+        else DrawWatch::nCars = 0;   // a world load: the cars seen before don't come "back"
+    }
     GrowCarTables();
     RidePoolTick();
     FvGrowLog();   // every frame: a few reads (a table set back by its own code is grown again at once)
@@ -414,4 +593,12 @@ void Game::InstallCarPoolSize() {
     if (g_cfg.maxCars <= 20) return;
     int32_t want = kStock + kExtraKB;
     LOG("Budget: car model pool %d KB -> %d KB %s", kStock, want, Mem::Write(kCarsPoolKB, want) ? "" : "(write FAILED)");
+}
+
+std::string Game::DebugCarBase(const char* args) {
+    int n = 0;
+    if (args && sscanf_s(args, "%d", &n) == 1 && n >= 2 && n <= 20) {
+        g_testCarBase = n; char b[80]; sprintf_s(b, "carbase: the game's own cars get %d (not 20)", n); return b;
+    }
+    g_testCarBase = 0; return "carbase: off (carbase <2..20>)";
 }

@@ -816,6 +816,9 @@ static void CoopWinTickImpl(bool connected, const Net::Snapshot& peer) {
     LOG("Race: the other player finished (rank %d there, %d here)", (int)peer.s.finished, rank);
 }
 
+static void HostOpponentOutTick();   // below: the host's opponents finished / knocked out (client)
+static void DroppedRacerTick();      // game.cpp: the dropped player's racer stays out after a restart
+static void GoneExtraRacersTick();   // game.cpp: the same for each extra player's racer
 void Game::CoopWinTick(bool connected, const Net::Snapshot& peer) {
     if (!g_ok) return;
     __try { CoopWinLatchTick(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -825,6 +828,9 @@ void Game::CoopWinTick(bool connected, const Net::Snapshot& peer) {
     __try { if (connected) CoopFinishTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) { LOG("Race: exception finishing our racer"); }
     __try { CoopWinTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { ExtraFinishTick(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { if (connected) HostOpponentOutTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { DroppedRacerTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { GoneExtraRacersTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { SharedLossTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { LoseScreenWinTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
@@ -909,6 +915,7 @@ std::string Game::DebugCash() { char b[96]; CashSafe(b, sizeof(b)); return b; }
 // Test: drive our car into the other player's car (placed 12 m away, moving at 90 km/h towards it),
 // and print our own position, to check that a hit pushes the car that was hit on its own PC.
 // `ram cop`: the same against the nearest of the other player's police cars shown here (a mirror).
+static float g_ramKmh = 90.f;   // test: 'ramspeed <km/h>'
 static void RamSafe(char* out, size_t n, bool cop) {
     __try {
         void* me = RigidBodyOf(LocalVehicle()); void* him = cop ? nullptr : RigidBodyOf(g_ghost);
@@ -946,13 +953,75 @@ static void RamSafe(char* out, size_t n, bool cop) {
             sprintf_s(out, n, cop ? "parked 25 m from their cop - send ram cop again in 5 s" : "parked 25 m from the other player - send ram again in 5 s");
             return;
         }
-        float pos[3] = { hp[0] - dx * 12.f, hp[1] + 0.3f, hp[2] - dz * 12.f }, vel[3] = { dx * 25.f, 0, dz * 25.f };
+        float pos[3] = { hp[0] - dx * 12.f, hp[1] + 0.3f, hp[2] - dz * 12.f }, vel[3] = { dx * g_ramKmh / 3.6f, 0, dz * g_ramKmh / 3.6f };
         g_testJumpOkUntil = GetTickCount() + 400;      // this short hop is the test itself, not a teleport to ignore
         RB_SetVec(me, RB_SetPosition, pos); RB_SetVec(me, RB_SetLinearVelocity, vel); RB_SetVec(me, RB_SetAngularVelocity, zero);
-        sprintf_s(out, n, cop ? "ramming the other player's cop from 12 m at 90 km/h" : "ramming the other player from 12 m at 90 km/h");
+        sprintf_s(out, n, cop ? "ramming the other player's cop from 12 m at %.0f km/h" : "ramming the other player from 12 m at %.0f km/h", g_ramKmh);
     } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "exception"); }
 }
+std::string Game::DebugRamSpeed(const char* args) {
+    float k = 0; if (args && sscanf_s(args, "%f", &k) == 1 && k >= 5.f && k <= 250.f) g_ramKmh = k; else g_ramKmh = 90.f;
+    char b[64]; sprintf_s(b, "ramspeed: rams at %.0f km/h", g_ramKmh); return b;
+}
+// test: 'copwreck' - the nearest of the other player's cops shown here (within 40 m) is wrecked by our game's damage
+static void CopWreckSafe(char* out, size_t n) {
+    __try {
+        void* me = RigidBodyOf(LocalVehicle());
+        Mirror* best = nullptr; float bd = 40.f;
+        for (auto& m : g_mirrors) {
+            void* rb = (me && m.used && m.iv && m.n && (m.s[m.n - 1].e.flags & 1)) ? RigidBodyOf(m.iv) : nullptr;
+            float d = rb ? Dist(RB_GetVec(rb, RB_GetPosition), RB_GetVec(me, RB_GetPosition)) : 1e9f;
+            if (d < bd) { bd = d; best = &m; }
+        }
+        void* dmg = best ? Find(best->iv, 0x405000) : nullptr;
+        if (!dmg) { strcpy_s(out, n, "copwreck: none of their cops within 40 m"); return; }
+        VCall<void(__thiscall*)(void*)>(dmg, 7)(dmg);
+        sprintf_s(out, n, "copwreck: their cop %u wrecked here (%.0f m)", (unsigned)best->id, bd);
+        LOG("Test: %s", out);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "copwreck: exception"); }
+}
+std::string Game::DebugCopWreck() { char b[96] = "not in game"; if (g_ok && GameFlowState() == 6) CopWreckSafe(b, sizeof(b)); return b; }
 std::string Game::DebugRam(bool cop) { char b[96] = "not in game"; if (g_ok && GameFlowState() == 6) RamSafe(b, sizeof(b), cop); return b; }
+// Test: `ram side` - put our car beside the other player's moving car (2.6 m to its right, same heading and
+// speed) drifting into it at 3 m/s: the side-by-side touch. Both cars driving (autopilot), within 30 m (a longer
+// jump re-arms spawn protection): right after a race start.
+static void RamSideSafe(char* out, size_t n) {
+    __try {
+        void* me = RigidBodyOf(LocalVehicle()); void* him = RigidBodyOf(g_ghost);
+        if (!me || !him) { strcpy_s(out, n, "no car to ram"); return; }
+        const float* hp = RB_GetVec(him, RB_GetPosition);
+        const float* hv = RB_GetVec(him, RB_GetLinearVelocity);
+        float d = Dist(hp, RB_GetVec(me, RB_GetPosition));
+        float sp = sqrtf(hv[0] * hv[0] + hv[2] * hv[2]);
+        if (sp < 8.f) { sprintf_s(out, n, "the other player drives %.0f km/h (30 at least: autopilot)", sp * 3.6f); return; }
+        if (d > 30.f) {   // far: first held 15 m behind them for 8 s (the jump holds collisions off 3 s), then `ram side` again
+            float zero[3] = { 0, 0, 0 };
+            float p[3] = { hp[0] - hv[0] / sp * 15.f, hp[1] + 0.3f, hp[2] - hv[2] / sp * 15.f };
+            StreamHoldAt(p, 30000);
+            RB_SetVec(me, RB_SetPosition, p); RB_SetVec(me, RB_SetLinearVelocity, hv); RB_SetVec(me, RB_SetAngularVelocity, zero);
+            g_sideFollowUntil = GetTickCount() + 8000;
+            sprintf_s(out, n, "%.0f m away: following 15 m behind them for 8 s - send ram side again in 5 s", d);
+            return;
+        }
+        g_sideFollowUntil = 0;
+        float right[3];
+        VCall<void(__thiscall*)(void*, float*)>(him, 14)(him, right);
+        float rl = sqrtf(right[0] * right[0] + right[2] * right[2]);
+        if (!(rl > 0.5f)) { strcpy_s(out, n, "no heading"); return; }
+        right[0] /= rl; right[2] /= rl;
+        float pos[3] = { hp[0] + right[0] * 2.6f, hp[1] + 0.2f, hp[2] + right[2] * 2.6f };
+        float vel[3] = { hv[0] - right[0] * 3.f, hv[1], hv[2] - right[2] * 3.f };
+        float zero[3] = { 0, 0, 0 };
+        g_testJumpOkUntil = GetTickCount() + 400;
+        RB_SetVec(me, RB_SetPosition, pos); RB_SetVec(me, RB_SetLinearVelocity, vel); RB_SetVec(me, RB_SetAngularVelocity, zero);
+        VCall<void(__thiscall*)(void*, const float*)>(me, RB_SetOrientationQuat)(me, RB_GetVec(him, RB_GetOrientation));
+        g_sideTestAt = GetTickCount();
+        sprintf_s(out, n, "side by side at %.0f km/h, drifting into them at 11 km/h", sp * 3.6f);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "exception"); }
+}
+std::string Game::DebugSideShove(bool on) { g_sideShoveOff = !on; return on ? "side-by-side push limit on" : "side-by-side push limit OFF (as 1.10.10)"; }
+std::string Game::DebugNoBust(bool on) { g_noBust = on; return on ? "nobust: the bust meter stays empty" : "nobust: off"; }
+std::string Game::DebugRamSide() { char b[96] = "not in game"; if (g_ok && GameFlowState() == 6) RamSideSafe(b, sizeof(b)); return b; }
 static void PosSafe(char* out, size_t n) {
     __try {
         void* me = RigidBodyOf(LocalVehicle());
@@ -1116,7 +1185,7 @@ namespace {
         return false;
     }
     // client: the host's opponents' progress (PKT_RACEPROG), by traffic id
-    struct HostRacerProg { uint16_t id; RaceProgEntry e; DWORD at; };
+    struct HostRacerProg { uint16_t id; RaceProgEntry e; DWORD at; bool racing; };   // racing: seen still racing in this run
     HostRacerProg g_hostProg[MAX_RACEPROG] = {};
     void OnHostRaceProg(const RaceProgEntry* e, int n) {
         DWORD now = GetTickCount();
@@ -1124,7 +1193,7 @@ namespace {
             HostRacerProg* slot = nullptr;
             for (auto& h : g_hostProg) if (h.at && h.id == e[i].id) { slot = &h; break; }
             if (!slot) for (auto& h : g_hostProg) if (!h.at || now - h.at > 5000) { slot = &h; break; }
-            if (slot) { slot->id = e[i].id; slot->e = e[i]; slot->at = now; }
+            if (slot) { if (slot->id != e[i].id || !slot->at) slot->racing = false; slot->id = e[i].id; slot->e = e[i]; slot->at = now; if (!(e[i].flags & 3)) slot->racing = true; }
         }
     }
     // one of our racers that copies a host opponent: their progress into its slot (its AI is off, so the
@@ -1155,6 +1224,47 @@ namespace {
             if (ri && g_ghost && g_ghostKind == GK_RACER && ri == GhostRacerInfo()) WritePeerProgress(ri);
             else if (ri && !WriteExtraProgress(ri)) WriteHostOpponentProgress(ri);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+}
+
+// client: the host's opponents finished or knocked out there (PKT_RACEPROG flags) - our copies of them have no
+// AI, so they never finished here: the standings and the results kept them racing. Marked here as the game
+// does (finished + timer frozen, 100 %, sorted; a knockout with the native KnockoutRacer), once each.
+static void HostOpponentOutTick() {
+    if (g_cfg.isHost || !g_coopLinked) return;
+    void* rs = nullptr;
+    if (!Mem::Read(0x91E000, rs) || !rs) return;
+    static uint32_t lastGen = 0;
+    if (g_runGen != lastGen) {   // a new run (restart, next event): the last one's flags are old news
+        lastGen = g_runGen;
+        for (auto& h : g_hostProg) h = HostRacerProg{};
+        for (auto& m : g_mirrors) m.outHere = false;
+        return;
+    }
+    DWORD now = GetTickCount();
+    for (auto& m : g_mirrors) {
+        if (!m.used || !m.racer || !m.iv) continue;
+        for (auto& h : g_hostProg) {
+            if (!h.at || h.id != m.id || now - h.at > 2000) continue;
+            if (!(h.e.flags & 3) || !h.racing) break;   // (finished / out only after we saw it race in this run)
+            void* ri = RacerInfoOf(m.iv);
+            uint8_t fin = 0; uint32_t outs = 0;
+            if (!ri) break;
+            Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs);
+            if (fin || outs) break;
+            if (h.e.flags & 2) {
+                ((void(__thiscall*)(void*))0x5E97B0)(ri);                // finished + race timer frozen
+                float full = 100.f; Mem::Write((uintptr_t)ri + 0x18, full);
+                ((void(__thiscall*)(void*))0x5FDE80)(rs);                // SortRacers
+                int rank = 0; Mem::Read((uintptr_t)ri + 0x10, rank);
+                LOG("Race: the host's opponent %u finished there - finished here too (rank %d)", (unsigned)m.id, rank);
+            } else if (void* sim = VCall<void* (__thiscall*)(void*)>(m.iv, IV_GetSimable)(m.iv)) {
+                LOG("Race: the host's opponent %u was knocked out there - knocked out here too", (unsigned)m.id);
+                KnockoutRacerOrig(sim);
+                m.outHere = true; m.iv = nullptr; m.wid = 0;   // its car left the race: not driven or bound again
+            }
+            break;
+        }
     }
 }
 

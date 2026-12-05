@@ -9,6 +9,12 @@ namespace DragSteerUtil {
         if (state == Unknown) return want;                 // off at start: the game's own code is already there
         return state != (want ? Free : Lanes);
     }
+    // the driver style the physics see (Chassis state +0xC8): drag (1) for our own car turns to racing (0)
+    // while free steering is on; everything else as the game has it
+    constexpr int kDriverStyleRacing = 0, kDriverStyleDrag = 1;
+    inline int PhysicsStyle(int style, bool freeSteering, bool ourCar) {
+        return (style == kDriverStyleDrag && freeSteering && ourCar) ? kDriverStyleRacing : style;
+    }
     inline int After(int state, bool want, bool ok) {
         if (!ok) return Failed;
         (void)state;
