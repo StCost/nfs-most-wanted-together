@@ -192,6 +192,13 @@ namespace {
         float    wreckPos[3] = {};    //  until it shows up elsewhere (their game re-used the car)
         double   repairedFor = 0;     // the packet (sendMs) a re-used car's copy was made new for
         uint8_t  owner = 0;           // net slot of the player whose car it is (host: 1; client: 0, or its bubble's owner)
+        // lag (MirrorLagColl): collisions off while the owner's data for it is late, it coasts or it jumped,
+        // as for the other player's own car; back on after MIRROR_COLL_BACK_MS clear and out of our car
+        bool     collOff = false;
+        void*    collIv = nullptr;    // the car collOff is about (a new car starts with collisions on)
+        DWORD    collClearSince = 0;  // the lag ended (0 = still lagging)
+        DWORD    jumpAt = 0;          // last jump off its path
+        float    jp[3] = {}, jv[3] = {}; double jt = 0;   // last frame's pose (jump check)
     };
     Mirror g_mirrors[128];   // the other player's cars we show (MaxCars at most 64)
     bool   g_trafficNear = false;
@@ -573,6 +580,147 @@ namespace {
         GroundMirror(m, rb, pos, vel, haveOwnBefore ? ownBefore : nullptr);
     }
 
+    // ---- cars whose collisions we switch off (lag below, PeerOnlyCollTick in game's tick): every one is noted here,
+    // kept off (said again every 200 ms: a race start or reset turns them back on) while it is still wanted off, and
+    // put back on in every other case - the mirror went, let it go as our own traffic, it was retired, bound to
+    // another mirror, or left the world (then once the game uses that car again: RestoreLater's own list here).
+    bool IsRetired(void* iv); bool RetiredNoColl(void* iv); void RestoreCollisions(void* iv);   // below
+    bool PeerOnlyWants(void* iv);                                                            // below
+    // A car stays in this list until its collisions are back on or the car object is gone (no longer a car).
+    // One out of the world stays too: the game may use that car again, then it is put back on.
+    struct OffCar { void* iv; DWORD setAt, addedAt; };
+    OffCar g_offCars[256] = {};   // more than the game's cars at once: full only if cars leak (then the oldest goes)
+    int g_offEvicted = 0;
+    bool CollOffWanted(void* iv) {
+        for (auto& m : g_mirrors) if (m.used && m.iv == iv && m.collOff) return true;
+        return PeerOnlyWants(iv);
+    }
+    bool CollBackOnOk(void* iv) { return iv != g_ghost && iv != LocalVehicle() && !RetiredNoColl(iv); }   // never ours to switch on
+    void CollOff(void* iv) {
+        SetCollisions(iv, false);
+        DWORD tick = GetTickCount();
+        OffCar* free = nullptr; OffCar* oldest = nullptr;
+        for (auto& c : g_offCars) {
+            if (c.iv == iv) { c.setAt = tick; return; }
+            if (!c.iv) { if (!free) free = &c; }
+            else if (!oldest || tick - c.addedAt > tick - oldest->addedAt) oldest = &c;
+        }
+        if (!free && oldest) {   // full: the oldest one goes - put back on first, so no car is left off untracked
+            if (ListContains(-1, oldest->iv) && CollBackOnOk(oldest->iv)) RestoreCollisions(oldest->iv);
+            if (g_offEvicted++ < 3) LOG("Traffic: list of cars without collisions full - car %p put back on early", oldest->iv);
+            free = oldest;
+        }
+        if (free) *free = OffCar{ iv, tick, tick };
+    }
+    void CollOffTick() {
+        DWORD tick = GetTickCount();
+        for (auto& c : g_offCars) {
+            if (!c.iv) continue;
+            if (!IsVehicle(c.iv)) { c.iv = nullptr; continue; }   // the car object is gone (memory reused)
+            if (!ListContains(-1, c.iv)) continue;              // out of the world: kept until the game uses it again
+            if (CollOffWanted(c.iv)) {
+                if (tick - c.setAt >= 200) { c.setAt = tick; SetCollisions(c.iv, false); }
+                continue;
+            }
+            void* iv = c.iv; c.iv = nullptr;
+            if (CollBackOnOk(iv)) RestoreCollisions(iv);
+        }
+    }
+    // Out of free roam / the world going: everything still listed goes back on while it is still a car in the
+    // world (a freed car is in no list), then the list is empty.
+    void ForgetCollOff() {
+        for (auto& c : g_offCars) {
+            if (!c.iv) continue;
+            void* iv = c.iv; c.iv = nullptr;
+            __try { if (IsVehicle(iv) && ListContains(-1, iv) && CollBackOnOk(iv)) RestoreCollisions(iv); }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+
+    // True if this car's box (no clearance) overlaps our car, the other player's car or one of our own AI cars:
+    // collisions switched on then would fling both.
+    bool BoxOverlapsCars(void* iv, void* rb) {
+        const float* pos = RB_GetVec(rb, RB_GetPosition);
+        float mh[3]; ReadHalfExtents(rb, mh);
+        HitUtil::Obb b; HitUtil::ObbFromPose(pos, RB_GetVec(rb, RB_GetOrientation), mh, b);
+        auto hits = [&](void* other) {
+            if (!other || other == iv) return false;
+            void* orb = RigidBodyOf(other);
+            if (!orb) return false;
+            const float* op = RB_GetVec(orb, RB_GetPosition);
+            if (Dist(op, pos) > 12.f) return false;
+            float oh[3]; ReadHalfExtents(orb, oh);
+            HitUtil::Obb a; HitUtil::ObbFromPose(op, RB_GetVec(orb, RB_GetOrientation), oh, a);
+            return HitUtil::ObbsOverlap(a, b);
+        };
+        if (hits(LocalVehicle()) || hits(g_ghost)) return true;
+        for (int list : { (int)VL_AITRAFFIC, (int)VL_AICOPS }) {
+            void** lb = nullptr;
+            int cnt = ListSize(list, &lb);
+            for (int i = 0; i < cnt; ++i) if (hits(ListGet(list, i))) return true;
+        }
+        return false;
+    }
+
+    // ---- lag: the other player's cars (traffic, cops, trailers' trucks, race opponents) lose their collisions
+    // while their data is late, as the other player's own car does (game.cpp UpdateGhost): no word of this car for
+    // HitUtil::STATE_HITCH_MS (relayed: STATE_HITCH_RELAYED_MS) - also when the other player pauses: then all their
+    // copies here pass through after 200 ms - coasting on our physics (the owner left it out), or a jump off its
+    // path (HitUtil::GhostJumped, held GHOST_JUMP_HOLD_MS). They come back once the lag has been over for
+    // MIRROR_COLL_BACK_MS (no flicker on a choppy link) and the car's box overlaps no car (BoxOverlapsCars).
+    // A car our physics moves after a hit (localSince) stays solid.
+    int g_lagCollOff = 0, g_lagCollOn = 0, g_lagCollLogs = 0;   // statistics (switches), logged by MirrorLagCollStats
+    void MirrorLagColl(Mirror& m) {
+        if (!m.iv || !m.n) return;
+        if (m.collIv != m.iv) {   // another car: solid to start with (it may come from a list of ours that had it off)
+            m.collIv = m.iv; m.collOff = false; m.collClearSince = 0; m.jumpAt = 0; m.jt = 0;
+            if (!PeerOnlyWants(m.iv)) SetCollisions(m.iv, true);
+        }
+        void* rb = RigidBodyOf(m.iv);
+        if (!rb) return;
+        DWORD tick = GetTickCount();
+        double now = Net::LocalClockMs();
+        const float* pos = RB_GetVec(rb, RB_GetPosition);
+        const float* vel = RB_GetVec(rb, RB_GetLinearVelocity);
+        if (m.localSince) {   // our physics moves it after a hit: it must stay solid (no jump check across it)
+            m.jt = 0;
+            if (m.collOff) { m.collOff = false; m.collClearSince = 0; SetCollisions(m.iv, true); }
+            return;
+        }
+        if (m.jt > 0 && HitUtil::GhostJumped(m.jp, m.jv, (float)((now - m.jt) / 1000.0), pos)) m.jumpAt = tick | 1;
+        memcpy(m.jp, pos, 12); memcpy(m.jv, vel, 12); m.jt = now;
+        bool jumpHold = m.jumpAt && tick - m.jumpAt < HitUtil::GHOST_JUMP_HOLD_MS;
+        double age = now - m.lastSeen;
+        bool relayed = !g_cfg.isHost && m.owner != 0;   // another client's car, through the host
+        bool stale = HitUtil::StateHitch(true, age < 0 ? 0u : age > 1e6 ? 1000000u : (unsigned)age, HitUtil::HitchMsFor(relayed));
+        bool lag = stale || m.coasting || jumpHold;
+        if (lag) {
+            m.collClearSince = 0;
+            if (!m.collOff) {
+                m.collOff = true; ++g_lagCollOff;
+                CollOff(m.iv);
+                if (g_lagCollLogs < 8) {
+                    ++g_lagCollLogs;
+                    LOG("Traffic: the other player's car %u (%s) lags (%s) - collisions off", (unsigned)m.id, VehName(m.iv),
+                        m.coasting ? "left their list" : jumpHold ? "jumped off its path" : "no data for a while");
+                }
+            }
+            return;
+        }
+        if (!m.collOff) return;
+        if (!m.collClearSince) m.collClearSince = tick | 1;
+        if (tick - m.collClearSince < HitUtil::MIRROR_COLL_BACK_MS || BoxOverlapsCars(m.iv, rb)) return;   // (CollOffTick keeps it off)
+        m.collOff = false; m.collClearSince = 0; ++g_lagCollOn;
+        SetCollisions(m.iv, true);
+    }
+    void MirrorLagCollStats() {
+        static DWORD last = 0;
+        if (GetTickCount() - last > 10000) {
+            if (g_lagCollOff || g_lagCollOn) LOG("Traffic: lag - %d time(s) the other player's cars lost their collisions, %d time(s) back on", g_lagCollOff, g_lagCollOn);
+            last = GetTickCount(); g_lagCollOff = g_lagCollOn = 0;
+        }
+    }
+
     // ---- test: 'trafgap <ms>' (host) leaves one moving traffic car out of its packets; 'trafwatch on' (client)
     // logs what our copy of a car did while the owner didn't send it: its speed then, the lowest speed while
     // gone, and how far it jumped in the first frame back
@@ -582,12 +730,13 @@ namespace {
     TrafWatch g_tw[16] = {}; int g_twNext = 0;
     void DriveMirrorWatched(Mirror& m, double renderSendMs) {
         void* rb = DEV_ON(g_trafWatch) && m.iv ? RigidBodyOf(m.iv) : nullptr;
-        if (!rb) { DriveMirror(m, renderSendMs); return; }
+        if (!rb) { DriveMirror(m, renderSendMs); MirrorLagColl(m); return; }
         float p0[3]; memcpy(p0, RB_GetVec(rb, RB_GetPosition), 12);
         const float* vv = RB_GetVec(rb, RB_GetLinearVelocity);
         float v0 = sqrtf(vv[0] * vv[0] + vv[2] * vv[2]);
         bool missing = g_lastTrafficPkt - m.lastSeen > 100;
         DriveMirror(m, renderSendMs);
+        MirrorLagColl(m);
         const float* p1 = RB_GetVec(rb, RB_GetPosition); vv = RB_GetVec(rb, RB_GetLinearVelocity);
         float v1 = sqrtf(vv[0] * vv[0] + vv[2] * vv[2]);
         TrafWatch* w = nullptr;
@@ -812,6 +961,7 @@ namespace {
     struct RetiredCar { void* iv; bool ai; bool noColl; DWORD at; };
     RetiredCar g_retired[32] = {};
     bool IsRetired(void* iv) { for (auto& r : g_retired) if (r.iv && r.iv == iv) return true; return false; }
+    bool RetiredNoColl(void* iv) { for (auto& r : g_retired) if (r.iv && r.iv == iv) return r.noColl; return false; }   // a dropped cop: its collisions stay off
     // A dropped cop has its collisions off. The game reuses car objects, so they go back on before it
     // gets the car again: before we remove it, or once a car the game removed is back in the world.
     void* g_collPending[32] = {};   // as many as g_retired; cleared only when the world unloads (that frees the cars)
@@ -882,7 +1032,7 @@ namespace {
     void ForgetRetired(bool worldGone) {
         for (auto& r : g_retired) { if (r.iv && r.noColl && !worldGone) RestoreLater(r.iv); r.iv = nullptr; }
         for (auto& h : g_handed) h.iv = nullptr;
-        if (worldGone) { for (auto& p : g_collPending) p = nullptr; g_collPendingNext = 0; }
+        if (worldGone) { for (auto& p : g_collPending) p = nullptr; g_collPendingNext = 0; ForgetCollOff(); }
     }
 
     int g_handoverLogs = 0;   // per-car handover lines logged since the last switch (only the first few)
@@ -1929,8 +2079,11 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
                 }
                 Net::SendRaceProg(rp, np);
             }
-            static int lastTrailers = -1;
-            if ((nt > 0) != (lastTrailers > 0) || lastTrailers < 0) {
+            // (more than 20 cars: a truck may be in every other packet only - 'with trailers' means one in the last 2 s)
+            static int lastTrailers = -1; static DWORD trlSeenAt = 0;
+            if (nt > 0) trlSeenAt = GetTickCount() | 1;
+            int trlNow = nt > 0 ? nt : (trlSeenAt && GetTickCount() - trlSeenAt < 2000) ? -2 : 0;   // -2: still sent in turns
+            if (trlNow != -2 && ((trlNow > 0) != (lastTrailers > 0) || lastTrailers < 0)) {
                 lastTrailers = nt;
                 LOG("Traffic: %d truck trailer(s) sent with the traffic", nt);
             }
@@ -2107,6 +2260,7 @@ static void TakeLocalHits(void* lrb, DWORD now) {
     for (auto& m : g_mirrors) {
         // (not race opponents, and not our own cars that follow theirs in a race: the race script owns those)
         if (!m.used || !m.iv || m.racer || m.bound || m.n == 0) continue;
+        if (m.collOff && !m.localSince) continue;   // lagging: no collisions, nothing to hit (MirrorLagColl)
         if (!m.localSince && m.localAgainAt && (int)(now - m.localAgainAt) < 0) continue;   // just released: let it glide back first
         void* rb = RigidBodyOf(m.iv);
         if (!rb) continue;
@@ -2374,10 +2528,70 @@ static void OnCarHitImpl(uint16_t id, const float* dv) {
     }
 }
 
+// Our own traffic cars right at the other player's car here and away from ours: their collisions off.
+// Their car is drawn where their game was a ping and an interpolation delay ago, and their game shows our cars
+// as copies (or not at all: their own traffic in their bubble, in a race, past 450 m), so here their car hit
+// our cars they never saw, and flung them. Their game decides their contacts with the copies of our cars
+// (PKT_CARHIT / PKT_CARHOLD move our real car), so nothing is lost; near our own car they stay solid.
+struct PeerOnlyCar { void* iv; DWORD clearSince; };
+static PeerOnlyCar g_peerOnly[32] = {};
+static int g_peerOnlyOff = 0, g_peerOnlyLogs = 0;
+namespace { bool PeerOnlyWants(void* iv) { for (auto& c : g_peerOnly) if (c.iv && c.iv == iv) return true; return false; } }
+constexpr float PEER_ONLY_NEAR_M = 12.f, PEER_ONLY_CLEAR_M = 18.f;   // to their car: off within / back past
+constexpr float PEER_ONLY_OURS_M = 30.f, PEER_ONLY_OURS_BACK_M = 25.f; // to our car: only farther than / back on within
+// (CollOffTick keeps them off and puts them back on: an entry here only says "wanted off")
+static void PeerOnlyCollTick(bool active) {
+    void* grb = active && g_cfg.ghostCollisions ? RigidBodyOf(g_ghost) : nullptr;
+    void* lrb = RigidBodyOf(LocalVehicle());
+    DWORD tick = GetTickCount();
+    for (auto& c : g_peerOnly) {
+        if (!c.iv) continue;
+        void* rb = ListContains(-1, c.iv) && !IsMirrorCar(c.iv) && c.iv != g_ghost && c.iv != LocalVehicle() && !IsRetired(c.iv) ? RigidBodyOf(c.iv) : nullptr;
+        if (!rb || !grb || !lrb) { c.iv = nullptr; continue; }   // gone, someone else's now, or no other player here
+        const float* p = RB_GetVec(rb, RB_GetPosition);
+        // near our car: back at once (a head-on closes 25 m in well under the hold) unless it is inside a car right now
+        bool nearUs = Dist(p, RB_GetVec(lrb, RB_GetPosition)) < PEER_ONLY_OURS_BACK_M;
+        bool clear = nearUs || Dist(p, RB_GetVec(grb, RB_GetPosition)) > PEER_ONLY_CLEAR_M;
+        if (!clear) { c.clearSince = 0; continue; }
+        if (!c.clearSince) c.clearSince = tick | 1;
+        if ((nearUs || tick - c.clearSince >= HitUtil::MIRROR_COLL_BACK_MS) && !BoxOverlapsCars(c.iv, rb)) c.iv = nullptr;
+    }
+    if (!grb || !lrb || NisActive()) return;
+    const float* gp = RB_GetVec(grb, RB_GetPosition);
+    const float* lp = RB_GetVec(lrb, RB_GetPosition);
+    if (Dist(gp, lp) < PEER_ONLY_OURS_M - PEER_ONLY_NEAR_M) return;   // next to us: every car near them is near us too
+    // traffic only: our cops must stay solid to their car - a pursuit boxes them in and busts them with its cops
+    // (non-solid, ours drove into the spot of their car here and pushed into them as copies there)
+    for (int list : { (int)VL_AITRAFFIC }) {
+        void** b = nullptr;
+        int cnt = ListSize(list, &b);
+        for (int i = 0; i < cnt; ++i) {
+            void* t = ListGet(list, i);
+            if (!t || t == g_ghost || t == LocalVehicle() || !IsVehicle(t) || IsMirrorCar(t) || IsRetired(t) || IsPeerReservedCar(t) || PeerOnlyWants(t)) continue;
+            void* rb = RigidBodyOf(t);
+            if (!rb) continue;
+            const float* p = RB_GetVec(rb, RB_GetPosition);
+            if (Dist(p, gp) >= PEER_ONLY_NEAR_M || Dist(p, lp) <= PEER_ONLY_OURS_M) continue;
+            PeerOnlyCar* slot = nullptr;
+            for (auto& c : g_peerOnly) if (!c.iv) { slot = &c; break; }
+            if (!slot) continue;
+            *slot = PeerOnlyCar{ t, 0 };
+            CollOff(t);
+            ++g_peerOnlyOff;
+            if (g_peerOnlyLogs < 6) { ++g_peerOnlyLogs; LOG("Traffic: our car %s is at the other player's car, %.0f m from ours - no collisions with it here (their game has the contact)", VehName(t), Dist(p, lp)); }
+        }
+    }
+    static DWORD last = 0;
+    if (tick - last > 10000) { if (g_peerOnlyOff) LOG("Traffic: %d of our cars passed through the other player's car here (away from ours)", g_peerOnlyOff); last = tick; g_peerOnlyOff = 0; }
+}
+
 void Game::TrafficTick(bool connected, const Net::Snapshot& peer) {
     if (!g_ok || !g_cfg.trafficSync) return;
     __try {
         TrafficTickImpl(connected, peer);
+        MirrorLagCollStats();
+        PeerOnlyCollTick(connected && GameFlowState() == 6 && g_coopLinked);
+        if (GameFlowState() == 6) CollOffTick(); else ForgetCollOff();
         // the partner's cops they (or we) already rammed: marked here too, so neither of us counts one twice
         for (auto& m : g_mirrors)
             if (m.used && m.iv && m.n && (m.s[m.n - 1].e.flags & 1) && (m.s[m.n - 1].e.flags & TE_RAMMED) && !CopRammed(m.iv)) MarkCopRammed(m.iv, true);
@@ -2388,6 +2602,7 @@ void Game::TrafficTick(bool connected, const Net::Snapshot& peer) {
 }
 
 int  Game::TrafficCount() { return g_mirrorCount; }
+int  Game::TrafficSentCount() { return g_sentCount; }
 bool Game::TrafficSuppressed() { return g_suppressTraffic; }
 
 // Race restart: vanilla unloads the pursuit, but our mirrored remote cops (and leftover local

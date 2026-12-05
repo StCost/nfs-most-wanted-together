@@ -91,7 +91,10 @@ namespace {
             (int)Net::Stats().connected);
         Game::LogStack("Exit");
     }
-    void __cdecl ExitHitSafe(int site) { __try { ExitHit(site); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    void __cdecl ExitHitSafe(int site) {
+        __try { Game::CinematicCamsRestore(); } __except (EXCEPTION_EXECUTE_HANDLER) {}   // the game's own code back as it quits
+        __try { ExitHit(site); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
 
     // pushad; pushfd; push site; call ExitHitSafe; add esp, 4; popfd; popad; mov [0x9257EC], 1; ret
     bool PatchExitWriter(int site, uintptr_t at) {

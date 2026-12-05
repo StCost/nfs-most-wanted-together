@@ -219,9 +219,65 @@ std::string Game::ToggleHud() {
     else ForgetHud();                       // no HUD here: only the flag (HudTick applies it in the world)
     return std::string(g_hudHidden ? "HUD: minimap and speedometer hidden" : "HUD: minimap and speedometer shown") + " (" + std::to_string(n) + ")";
 }
+// Cinematic cameras off in co-op: the game's "Jump Cams" gameplay option (GameplaySettings+0xF, in the user profile
+// FEDatabase(0x91CF90)+0x10 at +0x47; toggled by GOJumpCams::Act 0x510090) gates the slow-motion jump cams and the
+// pursuit crash cams. With it on in one game only, that player's game slowed down on a cop ram or a big jump while
+// the other's didn't. The option itself is never touched (the player's saved setting stays as it is): while linked,
+// its two readers answer "off" - 0x469E30 (cinematic cams allowed: CameraAI::MaybeDoPursuitCam 0x471BF0 and the ICE
+// cameras 0x479A59 / 0x479F9C) returns false, and the inline option check that starts at 0x641036 always takes its
+// "off" branch (its je 0x6414CE at 0x641044 becomes a jmp there). Both patches are put back when the link ends, and
+// when the game exits or the mod unloads. If either place holds other bytes (another mod), neither is patched.
+static bool g_cineTestOn = false;   // test: 'cinecams on' - not patched (the game's own option decides)
+std::string Game::DebugCineCams(bool on) {
+    g_cineTestOn = on;
+    return on ? "cinematic cams: the game's own option decides (test)" : "cinematic cams: off in co-op again";
+}
+static bool g_cineOff = false, g_cineForeign = false;
+static const uint8_t kCineFnOrig[3] = { 0x8B, 0x0D, 0x90 }, kCineFnOff[3] = { 0x32, 0xC0, 0xC3 };        // mov ecx,[..] / xor al,al; ret
+static const uint8_t kCineJeOrig[6] = { 0x0F, 0x84, 0x84, 0x04, 0x00, 0x00 }, kCineJmpOff[6] = { 0xE9, 0x85, 0x04, 0x00, 0x00, 0x90 };
+static bool CineBytesAre(const uint8_t* fn, const uint8_t* jx) {
+    uint8_t a[3], b[6];
+    return Mem::SafeRead((const void*)0x469E30, a, 3) && !memcmp(a, fn, 3) && Mem::SafeRead((const void*)0x641044, b, 6) && !memcmp(b, jx, 6);
+}
+static bool CineSetPatched(bool off) {   // both places or neither
+    if (!CineBytesAre(off ? kCineFnOrig : kCineFnOff, off ? kCineJeOrig : kCineJmpOff)) return false;
+    bool a = off ? Mem::PatchBytes(0x469E30, kCineFnOrig, kCineFnOff, 3) : Mem::PatchBytes(0x469E30, kCineFnOff, kCineFnOrig, 3);
+    bool b = off ? Mem::PatchBytes(0x641044, kCineJeOrig, kCineJmpOff, 6) : Mem::PatchBytes(0x641044, kCineJmpOff, kCineJeOrig, 6);
+    return a && b;
+}
+void Game::CinematicCamsRestore() {   // game exit / mod unload: the game's own checks back
+    if (g_cineOff && CineSetPatched(false)) g_cineOff = false;
+}
+static void CinematicCamsOffTick() {
+    if (DEV_ON(true) && Game::GameFlowState() == 6) {   // test: the game's sim speed (Sim::GetSpeed 0x6E8DC0: [0x9885E0]+0x24) below normal = slow motion
+        static float lowest = 1.f; static DWORD since = 0;
+        uintptr_t sim = 0; float sp = 1.f;
+        if (Mem::Read(0x9885E0, sim) && sim && Mem::Read(sim + 0x24, sp) && sp > 0.f && sp < 0.95f) {
+            if (!since) since = GetTickCount() | 1;
+            if (sp < lowest) lowest = sp;
+        } else if (since) {
+            LOG("Camera test: slow motion for %u ms (sim speed down to %.2f)", GetTickCount() - since, lowest);
+            since = 0; lowest = 1.f;
+        }
+    }
+    bool want = g_coopLinked && Net::Stats().connected && !DEV_ON(g_cineTestOn);
+    if (want == g_cineOff || g_cineForeign) return;
+    if (!CineSetPatched(want)) {   // another mod changed those bytes: leave them alone, and don't try again
+        g_cineForeign = true;
+        LOG("Camera: the cinematic cam checks don't match (another mod?) - cinematic cams left to the game");
+        return;
+    }
+    g_cineOff = want;
+    uint8_t opt = 0; uintptr_t db = 0, prof = 0;
+    bool have = Mem::Read(0x91CF90, db) && db && Mem::Read(db + 0x10, prof) && prof && Mem::Read(prof + 0x47, opt);
+    static int logs = 0;
+    if (logs++ < 6) LOG("Camera: cinematic cams (jump and crash slow motion) %s - your own Jump Cams option (%s) stays as it is",
+                        want ? "off while in co-op" : "back to the game's option", have ? (opt ? "on" : "off") : "not loaded yet");
+}
 // while hidden: a new HUD package (an event loaded) gets the same treatment, once a second
 void Game::HudTick() {
     if (!g_ok) return;
+    CinematicCamsOffTick();
     if (GameFlowState() != 6) { ForgetHud(); return; }
     if (!g_hudHidden) return;
     static DWORD next = 0;

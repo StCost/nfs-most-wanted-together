@@ -90,6 +90,8 @@ namespace Game {
     void BudgetTick();
     std::string ToggleHud();             // F1 ([UI] HideHudKey) / test command "hud": hide the minimap and the speedometer
     void HudTick();
+    std::string DebugCineCams(bool on);
+    void CinematicCamsRestore();          // the game's Jump Cams checks back (game exit, mod unload)
     std::string DebugHudScan();          // test: "hudscan" - every HUD object with its data, to find screen positions
     std::string DebugDrawWatch(bool on);   // test: "drawwatch on|off" - log cars that stop being drawn and come back
     std::string DebugFixedLists();       // test: "fixedlists" - every fixed-capacity table in the exe's data, capacity and fill                   // car budget summary (evicted / refused cars) every 30 s           // the final pursuit's 2-minute loading wait: clear the cop manager's timer
@@ -157,7 +159,8 @@ namespace Game {
     int16_t LocalPursuitHeat();
     bool InstallPursuitHooks();                 // [Coop] SharedPursuits (minimap / radar)
     void FillSharedPursuit(CarState& s);        // heat100 / pursuitFlags / bustSeq / coolLeft10 for the state packet
-    int  TrafficCount();          // host: cars sent last tick; client: mirror cars alive
+    int  TrafficCount();          // mirror cars alive (the other player's cars shown here)
+    int  TrafficSentCount();      // our cars in the last traffic packet sent
     bool TrafficSuppressed();     // client: own traffic switched off
 
     // Test: spawn a copy of the local car (same model + tuning) nearby / remove it.

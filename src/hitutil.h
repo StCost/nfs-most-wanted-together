@@ -133,6 +133,9 @@ namespace HitUtil {
     // one, then come back only once the boxes no longer overlap.
     constexpr float    GHOST_JUMP_M = 1.5f;
     constexpr unsigned GHOST_JUMP_HOLD_MS = 500;
+    // the other player's cars (traffic, cops, opponents) that lost their collisions to lag get them back only
+    // after the lag has been over this long (a choppy link would switch them every few frames)
+    constexpr unsigned MIRROR_COLL_BACK_MS = 500;
     inline bool GhostJumped(const float* prevPos, const float* prevVel, float dtSec, const float* pos, float slackM = GHOST_JUMP_M) {
         if (!(dtSec > 0.f) || dtSec > 0.25f) return false;      // first frame or a long stall: nothing to compare
         float d2 = 0;

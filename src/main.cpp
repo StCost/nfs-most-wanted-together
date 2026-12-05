@@ -58,12 +58,17 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
     }
     int WINAPI hk_MessageBoxA(HWND h, LPCSTR text, LPCSTR caption, UINT type) {
         if (IsRuntimeError(text, caption)) {
-            LOG("CRASH: the game's runtime stopped it: %s", text ? text : "");
+            // no heap here (static buffers): the heap may be what broke
+            static char one[1024], msg[1024];
+            strncpy_s(one, text ? text : "", _TRUNCATE);
+            for (char* p = one; *p; ++p) if (*p == '\r' || *p == '\n') *p = ' ';   // the whole message on one line (R60xx / abnormal termination)
+            LOG("CRASH: the game's runtime stopped it: %s", one);
+            Game::LogStack("CRASH: runtime error from");
             Net::SendBye();
-            std::string msg = "Need for Speed: Most Wanted crashed.\n\n";
-            if (text) { const char* r = strstr(text, "R60"); msg += r ? r : text; msg += "\n\n"; }
-            msg += "Please send scripts\\MWTogether.log from the game folder to the mod's authors.";
-            MessageBoxExA(nullptr, msg.c_str(), "NFS MW Together", MB_OK | MB_ICONERROR | MB_TOPMOST, 0);
+            const char* r = text ? strstr(text, "R60") : nullptr;
+            _snprintf_s(msg, _TRUNCATE, "Need for Speed: Most Wanted crashed.\n\n%s%sPlease send scripts\\MWTogether.log from the game folder to the mod's authors.",
+                        text ? (r ? r : text) : "", text ? "\n\n" : "");
+            MessageBoxExA(nullptr, msg, "NFS MW Together", MB_OK | MB_ICONERROR | MB_TOPMOST, 0);
             TerminateProcess(GetCurrentProcess(), 3);
         }
         return MessageBoxExA(h, text, caption, type, 0);
@@ -269,6 +274,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("trafgap", 0) == 0) r = Game::DebugTrafGap(c.size() > 8 ? c.c_str() + 8 : nullptr);
                     else if (c == "trafwatch on" || c == "trafwatch off") r = Game::DebugTrafWatch(c == "trafwatch on");
                     else if (c == "racers") r = Game::DebugRacers();
+                    else if (c == "cinecams on" || c == "cinecams off") r = Game::DebugCineCams(c == "cinecams on");
                     else if (c.rfind("ramspeed", 0) == 0) r = Game::DebugRamSpeed(c.size() > 9 ? c.c_str() + 9 : nullptr);
                     else if (c == "copwreck") r = Game::DebugCopWreck();
                     else if (c == "sideshove on" || c == "sideshove off") r = Game::DebugSideShove(c == "sideshove on");
@@ -657,7 +663,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             s += "Ghost: " + ghostStatus + "\n";
             if (st.connected && flow == 6) {
                 char tb[96];
-                if (g_cfg.isHost) sprintf_s(tb, "Traffic: sending %d cars\n", Game::TrafficCount());
+                if (g_cfg.isHost) sprintf_s(tb, "Traffic: sending %d cars, %d mirror cars\n", Game::TrafficSentCount(), Game::TrafficCount());
                 else sprintf_s(tb, "Traffic: %s, %d mirror cars\n", Game::TrafficSuppressed() ? "host's" : "own", Game::TrafficCount());
                 s += tb;
             }
@@ -738,12 +744,13 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
         // (Patching the IAT is just a memory write, safe inside DllMain.)
         Overlay::SetText("MW Together " MWT_VERSION " loading...");
         Overlay::SetFrameCallback(&OnFrame);
-        Overlay::SetCloseCallback([]() { if (g_netOk) Net::SendBye(); });
+        Overlay::SetCloseCallback([]() { if (g_gameOk) Game::CinematicCamsRestore(); if (g_netOk) Net::SendBye(); });
         if (!Input::InstallHooks())
             LOG("Failed to hook DirectInput - AutoStart disabled");
         if (!Overlay::InstallHooks())
             LOG("Failed to install D3D hooks - overlay and frame tick disabled");
     } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_gameOk) Game::CinematicCamsRestore();
         if (g_netOk) Net::Shutdown();
     }
     return TRUE;
