@@ -74,11 +74,10 @@ function Start-MwtGame {
     param([int]$FrontEndTimeoutSec = 90, [int]$WorldTimeoutSec = 60, [switch]$KeepRunning)
     if (-not $script:MwtGame) { Initialize-MwtInGame }
     if (-not $KeepRunning) {
-        Stop-Process -Name speed -Force -ErrorAction SilentlyContinue
-        Start-Sleep 2
+        Stop-MwtGame
         if (Test-Path $script:MwtLog) { Remove-Item $script:MwtLog -Force -ErrorAction SilentlyContinue }
         if (Test-Path $script:MwtCmd) { Remove-Item $script:MwtCmd -Force -ErrorAction SilentlyContinue }
-        Start-Process (Join-Path $script:MwtGame 'speed.exe') -WorkingDirectory $script:MwtGame
+        $script:MwtPid = (Start-Process (Join-Path $script:MwtGame 'speed.exe') -WorkingDirectory $script:MwtGame -PassThru).Id
     }
     $end = (Get-Date).AddSeconds($FrontEndTimeoutSec)
     $atMenu = $false
@@ -100,9 +99,26 @@ function Start-MwtGame {
     return $true
 }
 
+# The game processes (speed.exe / speed2.exe) started from this game folder. Other folders' games
+# (other test copies, the play copy) are never matched.
+function Get-MwtGameProcess {
+    param([string]$Game = $script:MwtGame)
+    $dir = (Resolve-Path $Game).Path.TrimEnd('\') + '\'
+    Get-Process speed, speed2 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }
+}
+
+# Stops games by PID only, never by name: the PIDs given, the one Start-MwtGame launched, and any
+# speed/speed2 started from this game folder. -WhatIf lists them without stopping anything.
 function Stop-MwtGame {
-    Stop-Process -Name speed -Force -ErrorAction SilentlyContinue
-    Start-Sleep 1
+    param([int[]]$Id, [switch]$WhatIf)
+    $ids = @($Id) + @($script:MwtPid) + @(Get-MwtGameProcess | ForEach-Object Id) |
+        Where-Object { $_ } | Sort-Object -Unique |
+        Where-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).Name -in 'speed', 'speed2' }
+    if ($WhatIf) { return $ids }
+    foreach ($p in $ids) { taskkill /PID $p /T /F 2>$null | Out-Null }
+    foreach ($p in $ids) { try { Wait-Process -Id $p -Timeout 20 -ErrorAction Stop } catch {} }
+    $script:MwtPid = $null
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

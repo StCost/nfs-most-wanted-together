@@ -54,9 +54,9 @@ function Start-Game {
     Initialize-MwtInGame -Game $Game
     $script:MwtLog = $log
     $script:MwtCmd = $cmdFile
-    Stop-Process -Name speed -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+    Stop-MwtGame; Start-Sleep 2
     Remove-Item $log -ErrorAction SilentlyContinue   # never match the previous run's lines
-    Start-Process (Join-Path $Game 'speed.exe') -WorkingDirectory $Game -WindowStyle Minimized
+    $script:MwtPid = (Start-Process (Join-Path $Game 'speed.exe') -WorkingDirectory $Game -WindowStyle Minimized -PassThru).Id
     Start-MwtGame -KeepRunning | Out-Null
     if (-not $Solo) { if (-not (Wait-Log 'Ghost acquired' $PeerTimeoutSec)) { throw 'The other player did not show up.' } }
 }
@@ -101,5 +101,6 @@ try {
     }
 }
 finally {
-    if (-not $Keep) { Stop-Process -Name speed -Force -ErrorAction SilentlyContinue }
+    # by PID only: the game Start-Game launched and any started from this game folder
+    if (-not $Keep) { . (Join-Path $PSScriptRoot 'ingame.ps1'); Initialize-MwtInGame -Game $Game; Stop-MwtGame }
 }
