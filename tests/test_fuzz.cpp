@@ -98,7 +98,7 @@ namespace {
 
     constexpr uint16_t ALL_TYPES[] = { PKT_HELLO, PKT_STATE, PKT_PING, PKT_PONG, PKT_BYE, PKT_CAR, PKT_TRAFFIC,
                                        PKT_EVENT, PKT_ROSTER, PKT_RACERNAME, PKT_RESTART, PKT_NISSKIP,
-                                       PKT_FILE, PKT_FILEACK, PKT_FILEREQ, PKT_NOFILE, PKT_RACEPROG, PKT_PSTATS, PKT_GRIDSLOT, PKT_ROADBLOCK };
+                                       PKT_FILE, PKT_FILEACK, PKT_FILEREQ, PKT_NOFILE, PKT_RACEPROG, 21, 25, PKT_GRIDSLOT, PKT_ROADBLOCK };   // (21, 25: types of builds before 30)
     // any packet type; a bye only now and then, or the run would sit in the 2 s "ignore after bye"
     // window most of the time
     uint16_t PickType(Rng& r) {
@@ -122,7 +122,8 @@ namespace {
         case PKT_FILEREQ: return sizeof(FileReqPacket);
         case PKT_NOFILE: return sizeof(PacketHeader);
         case PKT_RACEPROG: return sizeof(RaceProgPacket);
-        case PKT_PSTATS: return sizeof(PursuitStatsPacket);
+        case 21: return 32;                     // the old MilestonePacket
+        case 25: return 16 + 4 + 13 * 4;        // the old PursuitStatsPacket
         case PKT_GRIDSLOT: return sizeof(GridSlotPacket);
         case PKT_ROADBLOCK: return sizeof(RoadblockPacket);
         }

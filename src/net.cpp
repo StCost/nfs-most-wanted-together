@@ -61,8 +61,6 @@ namespace {
     // Client: every slot but ours and the host's (0), as the host relays them.
     // what one player sent us last that copies and late packets must not repeat
     struct Seen {
-        uint32_t pstatsId = 0, pstatsCount = 0, pstatsSeq = 0; int32_t pstats[PSTATS_COUNT] = {};
-        uint32_t milestoneId = 0;           // PKT_MILESTONE copies share an id
         uint32_t followSeq = 0;
         uint32_t carHitSeq = 0, wreckSeq = 0;   // PKT_CARHIT copies share a seq
     };
@@ -118,7 +116,7 @@ namespace {
     // what the players' games share with the whole group through the host
     bool Grouped(uint8_t type) {
         switch (type) {
-        case PKT_PSTATS: case PKT_MILESTONE: case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER:
+        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER:
         case PKT_RESTART: case PKT_NISSKIP: return true;
         default: return false;
         }
@@ -307,7 +305,7 @@ namespace {
     // What the host sends to its extra clients too: our car, presence, the world (weather, breakers), the
     // host's events and races (each extra joins them like the primary client does, with the host as its
     // partner: the event, its opponents' roster, names, progress, restarts, intro skips) and what the whole
-    // group shares (pursuit stats, milestones, follows, roadblocks). Hits, grid slots and files stay between
+    // group shares (follows, roadblocks). Hits, grid slots and files stay between
     // the host and its primary client (the extras get their traffic and the host's racers from SendTrafficTo).
     bool PrimaryOnly(const void* data, int len) {
         if (len < (int)sizeof(PacketHeader)) return true;
@@ -315,7 +313,7 @@ namespace {
         case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
         case PKT_WEATHER: case PKT_BREAKER:
         case PKT_EVENT: case PKT_ROSTER: case PKT_RACERNAME: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACEPROG:
-        case PKT_PSTATS: case PKT_MILESTONE: case PKT_FOLLOW: case PKT_ROADBLOCK: return false;
+        case PKT_FOLLOW: case PKT_ROADBLOCK: return false;
         default: return true;
         }
     }
@@ -753,19 +751,6 @@ namespace {
             if (Net::OnRaceProg) Net::OnRaceProg(ok, k);
             break;
         }
-        case PKT_PSTATS: {
-            if (len < (int)sizeof(PursuitStatsPacket)) return;
-            const PursuitStatsPacket* p = (const PursuitStatsPacket*)buf;
-            for (int i = 0; i < PSTATS_COUNT; ++i) if (p->v[i] < 0 || p->v[i] > 100000000) return;
-            // a late copy from an earlier pursuit must not replace a newer one (TallyPeer would credit it again)
-            Seen& s = g_rem[PacketSlot()].seen;
-            if (s.pstatsCount && h->seq <= s.pstatsSeq && s.pstatsSeq - h->seq < 300) return;
-            s.pstatsSeq = h->seq;
-            s.pstatsId = p->pursuitId;
-            memcpy(s.pstats, p->v, sizeof(s.pstats));
-            ++s.pstatsCount;
-            break;
-        }
         case PKT_GRIDSLOT: {
             if (len < (int)sizeof(GridSlotPacket) || g_cfg.isHost) return;
             const GridSlotPacket* p = (const GridSlotPacket*)buf;
@@ -856,16 +841,6 @@ namespace {
             if (p->hitSeq == lastHit) return;                    // a copy of one we already applied
             lastHit = p->hitSeq;
             if (std::isfinite(p->dv[0]) && std::isfinite(p->dv[1]) && std::isfinite(p->dv[2]) && Net::OnHit) Net::OnHit(p->dv);
-            break;
-        }
-        case PKT_MILESTONE: {
-            if (len < (int)sizeof(MilestonePacket)) return;
-            const MilestonePacket* p = (const MilestonePacket*)buf;
-            uint32_t& lastId = g_rem[PacketSlot()].seen.milestoneId;
-            if (p->msgId == lastId) return;                       // a copy of the one we just had
-            if (p->kind > 1 || p->key == 0 || p->bin > 64 || !std::isfinite(p->value) || std::fabs(p->value) > 1e7f) return;
-            lastId = p->msgId;
-            if (Net::OnMilestone) Net::OnMilestone(p->msgId, p->kind, p->key, p->bin, p->value);
             break;
         }
         case PKT_NISSKIP: {
@@ -1051,7 +1026,7 @@ namespace {
             break;
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
         case PKT_EVENT: case PKT_ROSTER:        // host: an event this player started (we join it and invite the rest)
-        case PKT_PSTATS: case PKT_MILESTONE: case PKT_FOLLOW: case PKT_ROADBLOCK:   // host: the group's (relayed above)
+        case PKT_FOLLOW: case PKT_ROADBLOCK:    // host: the group's (relayed above)
         case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP:
             if (g_cfg.isHost) { g_extraFrom = k; Dispatch(buf, len, from); g_extraFrom = 0; }
             break;
@@ -1357,27 +1332,6 @@ void Net::SendWeather(float rain, float cloud) {
     FillHeader(p.h, PKT_WEATHER);
     p.rain = rain; p.cloud = cloud;
     SendRaw(&p, sizeof(p));
-}
-void Net::SendPursuitStats(uint32_t pursuitId, const int32_t* v) {
-    if (!g_stats.connected || !v) return;
-    PursuitStatsPacket p{};
-    FillHeader(p.h, PKT_PSTATS);
-    p.pursuitId = pursuitId;
-    memcpy(p.v, v, sizeof(p.v));
-    SendRaw(&p, sizeof(p));
-}
-bool Net::PeerPursuitStats(uint32_t& pursuitId, int32_t* v, uint32_t& recvCount) {
-    return Net::PursuitStatsOf(Net::PrimarySlot(), pursuitId, v, recvCount);
-}
-bool Net::PursuitStatsOf(int slot, uint32_t& pursuitId, int32_t* v, uint32_t& recvCount) {
-    recvCount = 0;
-    if (slot < 0 || slot >= MAX_PLAYERS || (slot == Net::SelfSlot() && slot != Net::PrimarySlot())) return false;   // (a client without a slot yet is 0, like its host)
-    const Seen& s = g_rem[slot].seen;
-    recvCount = s.pstatsCount;
-    if (!s.pstatsCount || !v) return false;
-    pursuitId = s.pstatsId;
-    memcpy(v, s.pstats, sizeof(s.pstats));
-    return true;
 }
 void Net::SendGridSlot(uint32_t eventHash, const float* pos, bool fromRacer) {
     if (!g_stats.connected || !eventHash || !pos) return;
@@ -1819,7 +1773,7 @@ void Net::Test_Reset() {
     ResetRemotes();
     Net::OnTraffic = nullptr; Net::OnTrailers = nullptr; Net::OnEvent = nullptr; Net::OnRoster = nullptr;
     Net::OnRacerName = nullptr; Net::OnRestart = nullptr; Net::OnNisSkip = nullptr; Net::OnRoadblock = nullptr;
-    Net::OnMilestone = nullptr; Net::OnFollow = nullptr; Net::OnBreaker = nullptr;
+    Net::OnFollow = nullptr; Net::OnBreaker = nullptr;
     g_extraFrom = g_relayFrom = 0;
     g_gridSlotEvent = g_gridSlotTick = 0; memset(g_gridSlot, 0, sizeof(g_gridSlot)); g_gridSlotRacer = false;
     Net::LocalClockMs = &Net::NowMs;
@@ -1955,11 +1909,3 @@ void Net::SendBreaker(const float* pos, float radius) {
     for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));
 }
 
-void (*Net::OnMilestone)(uint32_t, uint8_t, uint32_t, uint16_t, float) = nullptr;
-void Net::SendMilestone(uint32_t msgId, uint8_t kind, uint32_t key, uint16_t bin, float value) {
-    if (!g_stats.connected) return;
-    MilestonePacket p{};
-    FillHeader(p.h, PKT_MILESTONE);
-    p.msgId = msgId; p.kind = kind; p.key = key; p.bin = bin; p.value = value;
-    for (int i = 0; i < 2; ++i) SendRaw(&p, sizeof(p));
-}

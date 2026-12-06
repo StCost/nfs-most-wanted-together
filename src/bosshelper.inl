@@ -1,4 +1,4 @@
-// Included from game.cpp (after milestone.inl).
+// Included from game.cpp (after follow.inl).
 // ---------------------------------------------------------------------------
 // Rival races together: one more AI racer on the rival's side
 //  A Blacklist rival race has one opponent, the rival. When both players race it together, both

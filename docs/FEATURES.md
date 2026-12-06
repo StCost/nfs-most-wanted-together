@@ -60,7 +60,7 @@ Every feature of the mod, with the `scripts\MWTogether.ini` setting that control
 - [x] Restart restarts the race for both of you, from the results screen too
 - [x] AI catch-up (rubber banding) follows whoever of you is ahead, Blacklist rivals included (`CatchUpLeader`)
 - [x] Race intro cutscenes play for both
-- [x] A win by either of you counts for both: cash, unlocks and progress in each own career. The one still driving is finished as the winner on the spot, with the payout and the rival's progress; the winner's photo is for whoever crossed the line first, the partner gets the results list. A loss is shared too: when one of you is out without a win (knocked out, totaled, out of time), the other loses on the spot (`SharedWins`)
+- [x] A win by either of you counts for both: cash, unlocks and progress in each own career. The one still driving is finished as the winner on the spot, with the payout and the rival's progress; the winner's photo is for whoever crossed the line first, the partner gets the results list. A loss is only the loser's: the others race on (see Own pursuits / busted below) (`SharedWins`)
 - [x] You see the other player's finish in your standings
 - [x] Blacklist rival races: you both race the rival, the client's rival follows the host's (second race of the series too), and you each get the normal rival flow after winning
 - [x] In rival races your partner has their own racer slot: a grid slot and a row in the standings (`[Coop] PartnerInRivalRaces`)
@@ -73,29 +73,25 @@ Every feature of the mod, with the `scripts\MWTogether.ini` setting that control
 - [x] Quick races: the player who starts one sends its settings (laps, direction, opponents, difficulty, traffic, catch-up, cops), and every other PC starts it with the same settings
 - [x] Free steering in drag races: no lanes, you steer like in any race (`[Race] FreeDragSteering`, on by default)
 - [x] A restart from the other player after you left the race (results closed) takes you back into it, within 60 s
-- [x] Shared milestones and speed traps: when one of you completes one for your current rival, the other gets it too, with the bounty, if they're at the same rival (`[Career] SharedMilestones`)
 - [x] Starting an event together: when either of you starts a career race, a Blacklist race, a milestone or pursuit event, a quick race or a Challenge Series event, the other player is pulled into the same one, from free roam, the world map, any menu, the results screens or the main menu. Open menus are closed first. For a Challenge Series event or a quick race, a partner who's roaming quits to the main menu first and then loads the same event (Challenge Series: with its car). A partner who's driving another event isn't pulled out. You both get a notice and they finish their own event
 
 ## Career
 
-- [x] Each of you keeps your own career; wins are shared, so both move forward together
-- [x] Auto save (`[Career] AutoSave`, on by default): with the game's own autosave option off, your career saves in free roam a few seconds after a race, challenge or pursuit ends, and after a milestone or speed trap with `SharedMilestones=1`. With the game's option on, the game saves and the mod doesn't. Blacklist rival races are left to the game's own save after the marker picks
+- [x] Each of you keeps your own career; wins are shared, so both move forward together. Milestones, speed traps and bounty are each player's own
+- [x] Auto save (`[Career] AutoSave`, on by default): with the game's own autosave option off, your career saves in free roam a few seconds after a race, challenge or pursuit ends. With the game's option on, the game saves and the mod doesn't. Blacklist rival races are left to the game's own save after the marker picks
 - [x] A cutscene you both watch is skipped only when both of you press skip
 - [x] Story movies and cutscenes outside events: the other player gets a notice and waits in free roam until it's done (`SyncStoryScenes`). The next Blacklist rival's intro and the marker picks after beating a rival are each player's own: nobody waits for them. With `SyncStoryScenes=2` the movie plays on their PC too if their career is that far
-- [x] Shared pursuits (`[Coop] SharedPursuits`): you get the same heat, the higher one counts
+- [x] Own pursuits: each of you has your own pursuit - only cops that see you chase you, and heat, cooldown, escape, busted, bounty, Cost to State and milestones are your own. The cops are one world: your partner's cops spot you when you drive past them (their chasing cops notice you at speed or at heat 2+; parked at heat 1 they leave you alone), ram and bust you, and ramming one starts your pursuit. While you're free you get the "spotted by the police" notice and see their chase on your minimap
 - [x] The other player's cops show on your minimap and trigger your radar
 - [x] Ramming their cop starts a pursuit on you
-- [x] Blacklist pursuits (milestones, bounty) started from the Blacklist screen take your partner along to the start (`[Coop] FollowToPursuits`)
-- [x] One of you gets busted in an event you're both in (Challenge Series, a race with cops), you both get busted: the busted cutscene and the event's loss screen on both PCs. In free roam a bust in a pursuit you share busts you both
-- [x] Your partner's cops chase you in events too (Challenge Series tollbooth, races with cops): their chasing cop close to you, their patrol cop you speed past, ramming one of their cops, or their pursuit starting within 250 m of you starts your pursuit
-- [x] Escaping: whoever loses the cops first waits with a full evade bar; you go into cooldown together once both bars are full. If either of you is spotted in the cooldown, you're both back in the chase, even from a hiding spot. You both escape at the same moment. This works in free roam and when you're both in the same event (Challenge Series, career pursuit events, races with cops)
-- [x] Your partner's pursuit strip shows right under yours, in the game's own meter
+- [x] Blacklist pursuits (milestones, bounty) started from the Blacklist screen take your partner along to the start, and the pursuit starts for them too (also when they were already within 150 m) (`[Coop] FollowToPursuits`)
+- [x] Busted, knocked out, totaled or out of time in an event you're both in: only you are out. The others race on; you see "You're out - your partner races on", they see "Your partner is out - you race on" (with names with 3+ players). Your Restart doesn't restart their run while they still race; once they finish, you all go on together. If a partner then wins, the win counts for you too (the winner's photo replaces your losing screen)
+- [x] Your partner's cops chase you in events too (Challenge Series tollbooth, races with cops): their cop seeing or ramming you starts your own pursuit
+- [x] Your partner's pursuit strip shows right under yours, in the game's own meter, while you're chased too
 - [x] Police roadblocks are the same for both of you, in free roam and in Challenge Series / career pursuits: the same cars, sawhorses and spike strips in the same spots, so the gap you aim for is there on both screens. Spike strips work on both sides, and a roadblock removed in one game goes in the other too. While your partner's roadblock stands near you, your game doesn't build a second one
-- [x] Cost to State and bounty count for both of you: cops either of you immobilizes or damages, roadblocks and spike strips dodged and property smashed while you're both in the pursuit are added to both players' totals, so the HUD, milestones, Challenge Series goals and the rap sheet match. Infractions stay personal
-- [x] Challenge Series pursuits: the client sees the host's traffic as in free roam, heat and the chase are shared (one of you chased pulls the other in, their cops can spot you), and a win by either of you counts for both. The partner's goal normally completes from the shared stats or escape; if it hasn't 8 s later, their game finishes the event as won. The other player's cops can spot you and start a pursuit on you there, as in free roam
+- [x] Challenge Series pursuits: the client sees the host's traffic as in free roam, each of you has your own chase and goal, the other player's cops can spot you and start your pursuit, and a win by either of you counts for both
 - [x] On the results / win / Continue screens the pursuit is frozen for you: no bust meter, no new chase
 - [x] The pursuit-start camera follows the game's own cinematic camera option in Settings
-- [x] `SharedPursuits=0`: busted and escape only affect the player being chased
 
 ## Quality of life (`[Start]`, `[UI]`, `[Input]`)
 

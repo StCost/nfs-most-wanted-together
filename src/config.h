@@ -40,8 +40,6 @@ struct Config {
     bool        startInBackground = false; // [Window] StartInBackground - dev only: return focus, boot muted in the background
     bool        syncWeather = true;
     bool        followToPursuits = true; // [Coop] FollowToPursuits - come along when the other player starts a Blacklist pursuit      // [Coop] SyncWeather - the client shows the host's rain
-    bool        sharedPursuits = true;   // [Coop] SharedPursuits - shared heat, busted together, cooldown / escape together,
-                                         // the other player's cops on the radar, ramming their cop starts a pursuit
     bool        noSlowMotion = false;    // [Coop] NoSlowMotion - 1: no slow-motion moments while connected (speed traps, finish, crash cams); 0 (default): as in the plain game
     bool        coopPrologue = true;     // [Coop] Prologue - co-op already in the prologue (both games run its chain, kept together at each start)
     bool        catchUpLeader = true;    // [Coop] CatchUpLeader - AI catch-up follows whichever player is ahead
@@ -56,8 +54,6 @@ struct Config {
                                          // (+ skip only when both voted), 2 also plays the same story movie there
     int         readyDelayMs = 0;        // [Debug] ReadyDelayMs - test: report "ready" this much later
     bool        sharedWins = true;       // [Career] SharedWins - a win by either player counts for both
-    bool        sharedMilestones = true; // [Career] SharedMilestones - a milestone / speed trap one player completes is
-                                         // completed for the other too (same rival, through the game's own award)
     bool        bootTrace = false;       // [Debug] BootTrace - log memory-card / controller state changes while booting
     bool        perf = false;            // [Debug] Perf - log fps / frame times / mod cost every 5 s
     bool        autoPilot = false;       // [Debug] AutoPilot - the AI drives the local car in free roam and races (F5 toggles)

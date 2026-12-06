@@ -49,7 +49,7 @@ try {
     "client in true free roam: $($fr.Ok) - $($fr.Why)"
     $t0 = Get-Date; $up = $false
     if ($Mode -eq 'pursuit') {
-        # the client gets a pursuit; the shared pursuit chases the host too, so cops are removed on BOTH
+        # the client gets a pursuit (its own); cops are removed on BOTH
         # sides until the client escapes and the pursuit results come up (a bust makes the run void)
         $scr = 'FE screens: \[(PostRace_Pursuit|PostRace_MilestoneRewards)'
         On $A; Send-MwtCmd 'pursuit 1' | Out-Null; Start-Sleep 6

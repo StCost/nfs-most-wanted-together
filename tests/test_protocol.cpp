@@ -17,8 +17,8 @@ static_assert(offsetof(CarState, pos) == 8 && offsetof(CarState, rot) == 20 && o
               offsetof(CarState, racePct) == 76 && offsetof(CarState, lapPct) == 80 && offsetof(CarState, nisHash) == 84 && offsetof(CarState, nisVote) == 88 && offsetof(CarState, eventHash) == 92 &&
               offsetof(CarState, steer) == 96 && offsetof(CarState, gas) == 100 && offsetof(CarState, nos) == 103 && offsetof(CarState, glare) == 104 &&
               offsetof(CarState, damageZones) == 108 && offsetof(CarState, brokenLights) == 112 &&
-              offsetof(CarState, heat100) == 116 && offsetof(CarState, pursuitFlags) == 118 && offsetof(CarState, bustSeq) == 119 &&
-              offsetof(CarState, coolLeft10) == 120, "CarState layout changed");
+              offsetof(CarState, unused116) == 116 && offsetof(CarState, pursuitFlags) == 118 && offsetof(CarState, unused119) == 119 &&
+              offsetof(CarState, unused120) == 120, "CarState layout changed");
 static_assert(sizeof(BreakerPacket) == sizeof(PacketHeader) + 16, "BreakerPacket layout changed");
 static_assert(PKT_BREAKER == 29, "packet ids are fixed");
 static_assert(sizeof(StatePacket) == 148, "StatePacket layout changed");
@@ -42,9 +42,6 @@ static_assert(offsetof(FileChunkPacket, fileHash) == 16 && offsetof(FileChunkPac
               offsetof(FileChunkPacket, total) == 34 && offsetof(FileChunkPacket, owner) == 36 &&
               offsetof(FileChunkPacket, profile) == 68 && offsetof(FileChunkPacket, data) == 100, "FileChunkPacket layout changed");
 static_assert(sizeof(((FileChunkPacket*)nullptr)->owner) == 32 && sizeof(((FileChunkPacket*)nullptr)->profile) == 32, "FileChunkPacket layout changed");
-static_assert(sizeof(MilestonePacket) == 32 && offsetof(MilestonePacket, msgId) == 16 && offsetof(MilestonePacket, key) == 20 &&
-              offsetof(MilestonePacket, value) == 24 && offsetof(MilestonePacket, bin) == 28 && offsetof(MilestonePacket, kind) == 30,
-              "MilestonePacket layout changed");
 static_assert(sizeof(FileAckPacket) == 20 && offsetof(FileAckPacket, fileHash) == 16, "FileAckPacket layout changed");
 static_assert(sizeof(FileReqPacket) == 48 && offsetof(FileReqPacket, owner) == 16, "FileReqPacket layout changed");
 static_assert(FILE_CHUNK == 1024, "file chunk size changed");
@@ -59,11 +56,11 @@ static_assert(sizeof(TrailerEntry) == 60 && offsetof(TrailerEntry, pos) == 8 && 
 static_assert(offsetof(TrailerPacket, e) == 24 && sizeof(TrailerPacket) == 24 + MAX_TRAILERS_PER_PACKET * 60 &&
               sizeof(TrailerPacket) <= MAX_DATAGRAM, "TrailerPacket layout changed");
 // a new packet type must not reuse a number an older build gives another meaning
-static_assert(PKT_TRAILER != PKT_FOLLOW && PKT_TRAILER != PKT_MILESTONE && PKT_TRAILER != PKT_WEATHER &&
+static_assert(PKT_TRAILER != PKT_FOLLOW && PKT_TRAILER != 21 && PKT_TRAILER != PKT_WEATHER &&
               PKT_TRAILER != PKT_CARPART && PKT_TRAILER > PKT_FOLLOW, "PKT_TRAILER collides with another packet type");
 
-static_assert(PKT_PSTATS > PKT_RACEPROG && sizeof(PursuitStatsPacket) == 16 + 4 + 13 * 4, "PursuitStatsPacket layout changed");
-static_assert(PKT_GRIDSLOT > PKT_PSTATS && sizeof(GridSlotPacket) == 16 + 4 + 12 + 4 && offsetof(GridSlotPacket, pos) == 20,
+static_assert(PKT_RACEPROG == 24 && PKT_GRIDSLOT == 26, "packet ids are fixed (25: pursuit stats of builds before 30)");
+static_assert(sizeof(GridSlotPacket) == 16 + 4 + 12 + 4 && offsetof(GridSlotPacket, pos) == 20,
               "GridSlotPacket layout changed");
 static_assert(PKT_ROADBLOCK > PKT_GRIDSLOT && sizeof(Roadblock::Piece) == 68 && sizeof(Roadblock::Desc) == 32 + 4 * 68 &&
               sizeof(RoadblockPacket) == 16 + 4 + sizeof(Roadblock::Desc) && sizeof(RoadblockPacket) < 436,
@@ -90,7 +87,6 @@ TEST(protocol_struct_sizes) {
     CHECK_EQ(sizeof(FileAckPacket), 20);
     CHECK_EQ(sizeof(FileReqPacket), 48);
     CHECK_EQ(FILE_CHUNK, 1024);
-    CHECK_EQ(sizeof(MilestonePacket), 32);
     CHECK_EQ(sizeof(TrailerEntry), 60);
     CHECK_EQ(sizeof(TrailerPacket), 504);
     CHECK_EQ((int)PKT_TRAILER, 23);
@@ -105,7 +101,7 @@ TEST(protocol_magic_and_version) {
     PacketHeader h = th::Hdr(PKT_PING, 1);
     CHECK(memcmp(&h, "MWCO", 4) == 0);              // little-endian bytes on the wire
     // Pinned on purpose: if you changed a packet layout, bump COOP_VERSION and this number together.
-    CHECK_EQ(COOP_VERSION, 29);
+    CHECK_EQ(COOP_VERSION, 30);
     CHECK_EQ(offsetof(HelloPacket, modVersion), 44);   // fixed for good: other versions read the version here
     CHECK(WIRE_VERSION & 0x8000);                       // never equal to the plain numbers older builds sent
     CHECK(MakeWireVersion("1.10.2", COOP_VERSION) != MakeWireVersion("1.10.3", COOP_VERSION));
@@ -118,7 +114,8 @@ TEST(protocol_packet_type_numbers) {
     CHECK_EQ(PKT_ROSTER, 9); CHECK_EQ(PKT_RACERNAME, 10); CHECK_EQ(PKT_RESTART, 11); CHECK_EQ(PKT_NISSKIP, 12);
     CHECK_EQ(PKT_FILE, 13); CHECK_EQ(PKT_FILEACK, 14); CHECK_EQ(PKT_FILEREQ, 15); CHECK_EQ(PKT_NOFILE, 16);
     CHECK_EQ(PKT_HIT, 17); CHECK_EQ(PKT_CARHIT, 18); CHECK_EQ(PKT_CARPART, 19); CHECK_EQ(PKT_WEATHER, 20);
-    CHECK_EQ(PKT_MILESTONE, 21);       // new in this build; older builds of the same version ignore it
+    // 21 (shared milestones) and 25 (pursuit stats): builds before COOP_VERSION 30 only - never reused
+    CHECK_EQ(PKT_FOLLOW, 22); CHECK_EQ(PKT_RACEPROG, 24); CHECK_EQ(PKT_GRIDSLOT, 26);
 }
 
 TEST(protocol_header_is_filled_by_senders) {

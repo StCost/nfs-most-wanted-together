@@ -58,8 +58,8 @@ You can play the prologue (the opening BMW races) together too: start a new care
 - **Your own cars.** You both drive your own car with your tuning and visuals, damage and brake lights included.
 - **Events together.** Start any career event and your partner comes along: same opponents, same start, and you see each other.
 - **Shared wins.** If one of you wins, you both win. Whoever is still driving gets finished as the winner right there. The winner's photo is for whoever crossed the line first; the partner gets the results list, with the win, cash and progress counted.
-- **Shared losses.** If one of you loses (knocked out, totaled, out of time in a Challenge Series event), you both lose: the partner still driving gets the losing screen too.
-- **Police.** In free roam you share the cops: same heat, you lose them together, and if one of you is busted while you're both chased, you both are. Your partner's cops show on your minimap and set off your radar. In an event you're both in (Challenge Series, races with cops) your partner's cops chase you too, and if one of you gets busted, you both are.
+- **Losing is your own.** If one of you loses (busted, knocked out, totaled, out of time in a Challenge Series event), only that player is out: the others race on, and a notice tells everyone who is out and who still races. If a partner then wins, the win counts for you too.
+- **Police.** Each of you has your own pursuit: your own heat, escape and bust. The cops are one world: your partner's cops can spot you, ram you and bust you, they show on your minimap and set off your radar, and ramming one starts your pursuit.
 - **One world.** Shared traffic when you're close, collisions between your cars, blips on the minimap and the map.
 - **Saves.** Each of you keeps your own career save on your own PC, as in the plain game.
 
@@ -123,19 +123,18 @@ The full list, with the setting for each feature: [docs/FEATURES.md](docs/FEATUR
 - Starting any event takes your partner along: career races, Blacklist races, milestones, pursuit events, quick races and the Challenge Series.
 - Same AI opponents, separate grid slots, and a loading screen that waits for both of you.
 - Live race positions for both. Restart restarts the race for both.
-- A win by either of you counts for both. A loss counts for both too.
+- A win by either of you counts for both. A loss is only the loser's: the others race on.
 - AI catch-up follows whoever of you is ahead.
 - Blacklist rival races together, with one extra AI racer on the rival's side.
 - A quick race starts with the same settings (laps, opponents, traffic, cops) on every PC.
 - Free steering in drag races: no lanes (`[Race] FreeDragSteering`).
-- Shared milestones and speed traps for your current rival.
 - The prologue works in co-op.
 
 **Police**
-- Shared heat. You get busted or escape together, in free roam and in events.
+- Your own pursuit: your own heat, escape and bust, in free roam and in events.
 - Your partner's cops chase you too and show on your minimap and radar.
 - The same roadblocks and spike strips on both screens.
-- Cost to State and bounty count for both.
+- Cost to State, bounty and milestones are your own.
 - Blacklist pursuits take your partner along to the start.
 
 **Career**

@@ -129,19 +129,15 @@ namespace Game {
     std::string DebugIcons();                  // test: log the minimap icons drawn in the next second (GPS target etc.)
     std::string DebugStory(const char* arg);   // test: "story" state / "story <movie>" play a movie here
     bool TakeRestartIgnoredNotice(std::string* who = nullptr);    // true once after the partner restarted while our race was over (who: another player's name, "" = the partner)
-    bool InstallSharedMilestones();     // [Career] SharedMilestones (milestone.inl)
     void DragSteerTick();
     std::string DebugDragHandling(const char* a);   // test: "draghandling on|off|kick" - our car's drag handling, a spin test
     std::string DebugAutoSaveOption(int on);   // test command: the profile's own autosave option (-1 = read)               // [Race] FreeDragSteering: no lanes in drag races (dragsteer.inl)
     void AutoSaveTick();                // [Career] AutoSave: save after events, pursuits, milestones (autosave.inl)
-    void MilestoneTick(bool linked);    // find our completions, send them, apply the other player's
-    std::string TakeMilestoneNotice(std::string* who = nullptr);  // "milestone - it counts for you too" once after one was applied here (who: as above)
     std::string DebugGround();                      // test: ground height / physics mode of our car and the AI cars
     std::string DebugRoadblock(const char* arg);    // test: build a roadblock now ("plain" / "spikes"), or "list"
     std::string DebugRivalGate(const char* arg);    // test: rival gate state; "force" gates as if the partner weren't ready, "auto" undoes it
     std::string DebugBodies();                      // test: every car's BODY part and render state (cars without a body)
     std::string DebugCareerBin(const char* arg);    // test: set the current Blacklist rival (test profiles only)
-    std::string DebugMilestones(const char* arg);   // test: "" list / "milestone" / "speedtrap" complete the first open one
     bool InstallCatchUp();              // AI catch-up measured against the leading human
     bool InstallCoopWin();              // shared wins
     void CoopWinTick(bool connected, const Net::Snapshot& peer);
@@ -158,8 +154,8 @@ namespace Game {
     void InstallCarPoolSize();      // DllMain: a bigger car model pool with MaxCars > 20 (budget.inl)
     void RoadblockTick(bool linked);   // police roadblocks the same in both games (roadblock.inl)
     int16_t LocalPursuitHeat();
-    bool InstallPursuitHooks();                 // [Coop] SharedPursuits (minimap / radar)
-    void FillSharedPursuit(CarState& s);        // heat100 / pursuitFlags / bustSeq / coolLeft10 for the state packet
+    bool InstallPursuitHooks();                 // own pursuits: their cops on minimap / radar, their bust time
+    void FillSharedPursuit(CarState& s);        // pursuitFlags / pursuitBar of our own pursuit for the state packet
     int  TrafficCount();          // mirror cars alive (the other player's cars shown here)
     int  TrafficSentCount();      // our cars in the last traffic packet sent
     bool TrafficSuppressed();     // client: own traffic switched off
@@ -176,6 +172,5 @@ namespace Game {
 #ifdef MWT_DEVTOOLS
     std::string DebugFakeFriend(); // test: spawn a purple-paint friend car + blip (no second PC)
     std::string DebugNosHeld();    // test 'nosheld': the autopilot holds nitrous all the time, also on an empty tank
-    std::string DebugEnterSafehouse(); // test 'safehouse': the game's own safehouse entry on our pursuit (as if we drove in)
 #endif
 }

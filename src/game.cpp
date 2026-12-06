@@ -2,7 +2,6 @@
 #include <intrin.h>
 #include "netutil.h"
 #include "pursuitutil.h"
-#include "milestoneutil.h"
 #include "raceutil.h"
 #include "joinutil.h"
 #include "profileutil.h"
@@ -1527,7 +1526,6 @@ bool Game::InstallVehicleFactoryHook() {
     };
     Net::OnHitFrom = [](int k, const float* dv) { if (g_coopLinked) OnExtraHit(k, dv); };
     InstallCoopWin();
-    InstallSharedMilestones();
     InstallCatchUp();
     InstallNoSlowMotion();
     InstallWeatherSync();
@@ -1613,7 +1611,6 @@ void Game::SetDataDir(const char* dir) { strncpy_s(g_dataDir, dir, _TRUNCATE); }
 #include "coopwin.inl"
 #include "weather.inl"
 #include "follow.inl"
-#include "milestone.inl"
 #include "bosshelper.inl"
 #include "rivalgate.inl"
 #include "roadblock.inl"

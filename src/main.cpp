@@ -236,7 +236,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         // Test commands ([Debug] TestKeys=1): one command per line in scripts\MWTogether.cmd, the file is
         // deleted once read. Lets tests drive the game while it runs in the background.
         //   event <id> | events | restart | autopilot | cop | uncop | pursuit | clone | unclone | notice <text> | shot <file> | accept <package>
-        //   | skipnis | story | story <movie> | milestones | milestone | speedtrap | rivalgate [force|auto]
+        //   | skipnis | story | story <movie> | rivalgate [force|auto]
         //   | roadblock [plain|spikes|list]
         static DWORD lastCmdCheck = 0;
         if (g_cfg.testKeys && g_gameOk && GetTickCount() - lastCmdCheck >= 500) {
@@ -302,18 +302,14 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "slowai") r = Game::DebugStopOpponents();
                     else if (c == "cash") r = Game::DebugCash();
                     else if (c.rfind("autosaveopt ", 0) == 0) r = Game::DebugAutoSaveOption(atoi(c.c_str() + 12));
-                    else if (c == "milestones") r = Game::DebugMilestones("");
                     else if (c == "ground") r = Game::DebugGround();
                     else if (c == "roadblock" || c.rfind("roadblock ", 0) == 0) r = Game::DebugRoadblock(c.size() > 10 ? c.substr(10).c_str() : "");
                     else if (c == "rivalgate" || c.rfind("rivalgate ", 0) == 0) r = Game::DebugRivalGate(c.size() > 10 ? c.substr(10).c_str() : "");
                     else if (c == "bodies") r = Game::DebugBodies();
                     else if (c.rfind("careerbin ", 0) == 0) r = Game::DebugCareerBin(c.substr(10).c_str());
-                    else if (c == "milestone") r = Game::DebugMilestones("milestone");
-                    else if (c == "speedtrap") r = Game::DebugMilestones("speedtrap");
                     else if (c == "pursuit") r = Game::DebugForcePursuit();
                     else if (c.rfind("pursuit ", 0) == 0) r = Game::DebugForcePursuit(atoi(c.c_str() + 8));
                     else if (c == "nosheld") r = Game::DebugNosHeld();
-                    else if (c == "safehouse") r = Game::DebugEnterSafehouse();
                     else if (c == "clone") r = Game::DebugSpawnClone();
                     else if (c == "unclone") r = Game::DebugKillClone();
                     else if (c.rfind("shot+ ", 0) == 0) { Overlay::Screenshot(c.substr(6), true); r = "screenshot with the overlay"; }
@@ -368,7 +364,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
             local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
             local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
-            if (g_gameOk) Game::FillSharedPursuit(local);          // [Coop] SharedPursuits: heat, pursuit state, busts
+            if (g_gameOk) Game::FillSharedPursuit(local);          // our own pursuit flags + bar for the others
 
             static double nextSend = 0;
             double nowMs = Net::NowMs();
@@ -512,7 +508,6 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         if (netTicks && g_gameOk) Game::NisTick(linked);
         if (netTicks && g_gameOk) Game::StoryTick(linked);
         if (netTicks && g_gameOk) Game::CoopWinTick(linked, Net::Latest());
-        if (g_gameOk) Game::MilestoneTick(netTicks && linked);   // also without a session: AutoSave notes milestones
         if (g_gameOk) Game::AutoSaveTick();
         if (g_gameOk) Game::DragSteerTick();
         Macro::Tick();
@@ -594,11 +589,6 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         }
         std::string who;
         if (g_gameOk && Game::TakeRestartIgnoredNotice(&who)) Toast((!who.empty() ? who : st.peerName.empty() ? std::string("Your partner") : st.peerName) + " restarted the race - press Restart to race again");
-        if (g_gameOk) {
-            std::string ms = Game::TakeMilestoneNotice(&who);
-            if (!ms.empty()) Toast((!who.empty() ? who : st.peerName.empty() ? std::string("Your partner") : st.peerName) + " " + ms, false,
-                                   ms.find("speed trap") != std::string::npos ? Game::IconSpeedTrap : Game::IconNone);
-        }
         {   // connection problems the player should know about (shown once per message)
             static std::string lastErr;
             std::string ne = (!st.connected && !Net::VersionMismatch()[0]) ? Net::LastError() : "";   // also a failed start; a version mismatch has its own warning

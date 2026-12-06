@@ -3,12 +3,32 @@
 // Going together to a Blacklist pursuit (milestone / bounty, started from the Blacklist screen): the game
 // asks "start?" (InGameDialog.fng) and then moves the player's car to the pursuit's start. The player who
 // started it sends where they were moved; the other player's game loads the world there and puts their car
-// behind them, a little to the left, facing the same way. The pursuit then starts on both (shared pursuits).
+// behind them, a little to the left, facing the same way, and a pursuit starts on them there too (each
+// player's own: the sender's Blacklist pursuit, a plain one for the one who came along).
 // ([Coop] FollowToPursuits)
 // ---------------------------------------------------------------------------
 namespace {
     struct FollowTarget { bool pending = false; float pos[3], fwd[3], right[3], quat[4]; DWORD loadAt = 0, moveAt = 0; };
     FollowTarget g_follow;
+    DWORD g_followChaseAt = 0, g_followChaseUntil = 0;   // we came along: start our pursuit there (tries until then)
+
+    void ArmFollowChase(DWORD now, const char* how) {
+        g_followChaseAt = now + 1000; g_followChaseUntil = now + 15000;
+        LOG("Follow: %s - a pursuit starts on us there too", how);
+    }
+    // the pursuit on us, once we are next to the other player at their Blacklist pursuit (the game may start
+    // none while no cop is around yet: tried again every 3 s for 15 s)
+    void FollowChaseTick(DWORD now) {
+        if (!g_followChaseAt || (int)(now - g_followChaseAt) < 0) return;
+        if (g_localChased || Game::CurrentEventHash() || (int)(now - g_followChaseUntil) > 0) {
+            LOG("Follow: %s", g_localChased ? "our pursuit runs at their Blacklist pursuit" : Game::CurrentEventHash() ? "in an event now - no pursuit started" : "no pursuit came - given up");
+            g_followChaseAt = 0;
+            return;
+        }
+        g_followChaseAt = now + 3000;
+        bool ok = DebugForcePursuitImpl();
+        LOG("Follow: starting a pursuit on us at the other player's Blacklist pursuit - %s", ok ? "requested" : "no cop manager");
+    }
 
     // A dialog and then a long jump is also the map's "go to the safe house" (and leaving it): only a jump
     // that a pursuit on us follows within 10 s is a Blacklist pursuit. The other player is asked then.
@@ -47,7 +67,11 @@ namespace {
         float spot[3];
         for (int i = 0; i < 3; ++i) spot[i] = g_follow.pos[i] - g_follow.fwd[i] * 8.f - g_follow.right[i] * 3.f;
         spot[1] += 0.5f;
-        if (Dist(RB_GetVec(rb, RB_GetPosition), g_follow.pos) < 150.f) { g_follow.pending = false; return; }   // already there
+        if (Dist(RB_GetVec(rb, RB_GetPosition), g_follow.pos) < 150.f) {   // already there
+            g_follow.pending = false;
+            ArmFollowChase(now, "already within 150 m of the other player's Blacklist pursuit");
+            return;
+        }
         if ((int)(now - g_follow.moveAt) < 0) return;                       // the world there is still loading
         // a pause / map / SMS / Blacklist screen still open: close it first (the HUD after Back / unpause)
         if (Game::CloseInGameOverlays() && now - g_follow.moveAt < 8000) return;
@@ -56,7 +80,7 @@ namespace {
         RB_SetVec(rb, RB_SetPosition, spot); RB_SetVec(rb, RB_SetLinearVelocity, zero); RB_SetVec(rb, RB_SetAngularVelocity, zero);
         VCall<void(__thiscall*)(void*, const float*)>(rb, RB_SetOrientationQuat)(rb, g_follow.quat);
         g_follow.pending = false;
-        LOG("Follow: moved behind the other player to their Blacklist pursuit");
+        ArmFollowChase(now, "moved behind the other player to their Blacklist pursuit");
     }
     void FollowTickSafe(bool linked) {
         __try {
@@ -64,7 +88,8 @@ namespace {
             if (!me || Game::GameFlowState() != 6) return;
             if (linked && g_cfg.followToPursuits) FollowSenderTick(me);
             if (linked) FollowReceiverTick(me);
-        } __except (EXCEPTION_EXECUTE_HANDLER) { g_follow.pending = false; }
+            if (linked) FollowChaseTick(GetTickCount()); else g_followChaseAt = 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { g_follow.pending = false; g_followChaseAt = 0; }
     }
 }
 

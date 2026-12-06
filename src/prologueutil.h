@@ -77,7 +77,7 @@ namespace Prologue {
         if (!inPrologue || !peer.inPrologue || peerOnOurGrid) return false;
         return peer.step <= myStep;
     }
-    // Shared pursuits / following in the prologue: only on the same step (a pursuit there must not pull a
+    // Following / peer cops in the prologue: only on the same step (a pursuit there must not pull a
     // player who is in another scripted part of the chain).
     inline bool SameStep(bool inPrologue, int myStep, const Peer& peer) {
         if (!inPrologue) return !peer.inPrologue;

@@ -223,7 +223,7 @@ TEST(multi_sample_extra_interpolates) {
     CHECK(!Net::SampleExtra(4, 100.0, out, nullptr));
 }
 
-TEST(multi_host_sends_events_and_pursuits_to_all) {
+TEST(multi_host_sends_events_to_all) {
     Multi f(true);
     Inject(MakeHello("A"));
     Inject(MakeHello("B"), IP3);
@@ -233,10 +233,6 @@ TEST(multi_host_sends_events_and_pursuits_to_all) {
     CHECK(CountTo(IP3, PKT_EVENT) >= 1);
     Net::SendRestart(0x1234u, 1);
     CHECK(CountTo(IP3, PKT_RESTART) >= 1);
-    int32_t v[PSTATS_COUNT] = {};
-    Net::SendPursuitStats(7u, v);               // the whole group shares the pursuit
-    CHECK(CountTo(PEER_IP, PKT_PSTATS) >= 1);
-    CHECK(CountTo(IP3, PKT_PSTATS) >= 1);
     float dv[3] = { 5.f, 0.f, 0.f };
     Net::SendCarHit(7, dv);                     // hits: the partner's only
     CHECK_EQ(CountTo(IP3, PKT_CARHIT), 0);
@@ -505,108 +501,3 @@ TEST(multi_bubble_client_takes_traffic_only_from_its_source) {
     Net::OnTraffic = nullptr;
 }
 
-namespace {
-    PursuitStatsPacket MakePStats(uint32_t seq, uint8_t from, uint32_t id, int32_t v0) {
-        PursuitStatsPacket p{}; p.h = Hdr(PKT_PSTATS, seq, 0, from); p.pursuitId = id; p.v[0] = v0;
-        return p;
-    }
-    MilestonePacket MakeMilestone(uint32_t seq, uint8_t from, uint32_t msgId) {
-        MilestonePacket p{}; p.h = Hdr(PKT_MILESTONE, seq, 0, from); p.msgId = msgId; p.key = 42; p.bin = 15;
-        return p;
-    }
-    int g_msCalls = 0, g_msFrom = -1;
-    void CountMilestone(uint32_t, uint8_t, uint32_t, uint16_t, float) { ++g_msCalls; g_msFrom = Net::PacketFrom(); }
-}
-
-TEST(multi_host_relays_group_packets_from_extra) {
-    Multi f(true);
-    Inject(MakeHello("A"));
-    Inject(MakeHello("B"), IP3);
-    Inject(MakeHello("C"), IP4);
-    g_to.clear();
-    Inject(MakePStats(5, 0, 9u, 300), IP3);    // B's pursuit stats go to A and C as slot 2
-    CHECK_EQ(CountTo(PEER_IP, PKT_PSTATS, 2), 1);
-    CHECK_EQ(CountTo(IP4, PKT_PSTATS, 2), 1);
-    CHECK_EQ(CountTo(IP3, PKT_PSTATS), 0);
-    uint32_t id = 0, cnt = 0; int32_t v[PSTATS_COUNT] = {};
-    REQUIRE(Net::PursuitStatsOf(2, id, v, cnt));   // and the host keeps them as B's
-    CHECK_EQ(id, 9u); CHECK_EQ(v[0], 300); CHECK_EQ(cnt, 1u);
-    CHECK(!Net::PeerPursuitStats(id, v, cnt));     // not the partner's
-    CHECK_EQ(cnt, 0u);
-    Inject(MakePStats(6, 0, 4u, 70));           // the partner's go to B and C as slot 1
-    CHECK_EQ(CountTo(IP3, PKT_PSTATS, 1), 1);
-    CHECK_EQ(CountTo(IP4, PKT_PSTATS, 1), 1);
-    REQUIRE(Net::PeerPursuitStats(id, v, cnt));
-    CHECK_EQ(id, 4u); CHECK_EQ(v[0], 70);
-    Inject(MakeMilestone(7, 0, 11u), IP4);      // a milestone of C reaches A and B
-    CHECK_EQ(CountTo(PEER_IP, PKT_MILESTONE, 3), 1);
-    CHECK_EQ(CountTo(IP3, PKT_MILESTONE, 3), 1);
-}
-
-TEST(multi_client_pursuit_stats_by_slot) {
-    Multi f(false);
-    HelloPacket h = MakeHello("Host"); h.slot = 3; Inject(h);
-    Inject(MakePStats(5, 2, 9u, 300));          // another client's, relayed by the host
-    Inject(MakePStats(5, 0, 4u, 70));           // the host's own: the same seq is another player's
-    uint32_t id = 0, cnt = 0; int32_t v[PSTATS_COUNT] = {};
-    REQUIRE(Net::PursuitStatsOf(2, id, v, cnt));
-    CHECK_EQ(id, 9u); CHECK_EQ(v[0], 300);
-    REQUIRE(Net::PeerPursuitStats(id, v, cnt));
-    CHECK_EQ(id, 4u); CHECK_EQ(v[0], 70); CHECK_EQ(cnt, 1u);
-    Inject(MakePStats(5, 2, 9u, 999));          // a copy: dropped
-    REQUIRE(Net::PursuitStatsOf(2, id, v, cnt));
-    CHECK_EQ(v[0], 300); CHECK_EQ(cnt, 1u);
-    Inject(MakePStats(6, 2, 9u, 400));
-    REQUIRE(Net::PursuitStatsOf(2, id, v, cnt));
-    CHECK_EQ(v[0], 400); CHECK_EQ(cnt, 2u);
-    CHECK(!Net::PursuitStatsOf(3, id, v, cnt));    // ourselves
-    Inject(MakePStats(7, 3, 1u, 5));            // our own, back from the host: ignored
-    CHECK(!Net::PursuitStatsOf(3, id, v, cnt));
-    REQUIRE(Net::PeerPursuitStats(id, v, cnt));
-    CHECK_EQ(id, 4u);
-}
-
-TEST(multi_client_milestones_dedupe_per_slot) {
-    Multi f(false);
-    HelloPacket h = MakeHello("Host"); h.slot = 3; Inject(h);
-    g_msCalls = 0; g_msFrom = -1;
-    Net::OnMilestone = &CountMilestone;
-    Inject(MakeMilestone(5, 2, 77u));
-    CHECK_EQ(g_msCalls, 1); CHECK_EQ(g_msFrom, 2);
-    Inject(MakeMilestone(6, 2, 77u));           // a copy of it
-    CHECK_EQ(g_msCalls, 1);
-    Inject(MakeMilestone(6, 0, 77u));           // the host's own, with the same id: another completion
-    CHECK_EQ(g_msCalls, 2); CHECK_EQ(g_msFrom, 0);
-    CHECK_STR(Net::SlotName(0), "Host");
-    Net::OnMilestone = nullptr;
-}
-
-TEST(multi_client_milestone_before_the_players_hello) {
-    Multi f(false);
-    HelloPacket h = MakeHello("Host"); h.slot = 3; Inject(h);
-    g_msCalls = 0;
-    Net::OnMilestone = &CountMilestone;
-    Inject(MakeMilestone(5, 2, 77u));           // relayed before player 2's hello
-    CHECK_EQ(g_msCalls, 1);
-    HelloPacket a = MakeHello("A", 2); a.h.from = 2; Inject(a);
-    CHECK(Net::ExtraConnected(2));
-    Inject(MakeMilestone(6, 2, 77u));           // a copy of it
-    CHECK_EQ(g_msCalls, 1);
-    Net::OnMilestone = nullptr;
-}
-
-TEST(multi_host_milestone_names_the_extra) {
-    Multi f(true);
-    Inject(MakeHello("A"));
-    Inject(MakeHello("B"), IP3);
-    g_msCalls = 0; g_msFrom = -1;
-    Net::OnMilestone = &CountMilestone;
-    Inject(MakeMilestone(5, 0, 77u), IP3);
-    CHECK_EQ(g_msCalls, 1); CHECK_EQ(g_msFrom, 2);
-    CHECK_STR(Net::SlotName(2), "B");
-    Inject(MakeMilestone(5, 0, 77u));           // the partner's
-    CHECK_EQ(g_msCalls, 2); CHECK_EQ(g_msFrom, 1);
-    CHECK_STR(Net::SlotName(1), "A");
-    CHECK_EQ(Net::PacketFrom(), 1);             // outside a packet: the partner
-    Net::OnMilestone = nullptr;
-}

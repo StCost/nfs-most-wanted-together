@@ -1192,9 +1192,11 @@ static bool LocalRacerOut() {
 }
 // sent as CarState::pad[0]: 3 = on the grid stage, but out of the race already (older builds read >= 2 as
 // "on the grid" - still right for them)
+static bool LocalBustedThisRun();   // pursuit.inl
 uint8_t Game::RaceStage() {
     if (g_loadHeld) return CoopRace::kStageLoadHeld;
-    if (g_stage == 2) { __try { if (LocalRacerOut()) return 3; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    // out of the run (knocked out, wrecked, or busted in it): "out" for the others, who race on
+    if (g_stage == 2) { __try { if (LocalRacerOut() || LocalBustedThisRun()) return 3; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
     return g_stage;
 }
 bool Game::GridReadyNow() { return g_curEventHash && g_stageEvent == g_curEventHash && g_readyAt != 0; }
@@ -1205,7 +1207,7 @@ const char* Game::StartStatus() { return g_startStatus; }
 // screen, a lost packet), their state says it too: they are in this same event again, racing from the
 // start, after we saw them out of it - then we press Restart on our results screen ourselves.
 static bool PressRestartOnResults();
-namespace { uint32_t g_peerOutOf[MAX_PLAYERS] = {}; DWORD g_peerBackAt[MAX_PLAYERS] = {}; bool g_peerBackPressed[MAX_PLAYERS] = {}; }
+namespace { uint32_t g_peerOutOf[MAX_PLAYERS] = {}, g_peerOutGen[MAX_PLAYERS] = {}; DWORD g_peerBackAt[MAX_PLAYERS] = {}; bool g_peerBackPressed[MAX_PLAYERS] = {}; }
 static void PeerRestartByState(bool connected) {
     int mode = 0;
     void* parms = CurrentParms(&mode);
@@ -1219,10 +1221,12 @@ static void PeerRestartByState(bool connected) {
         if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { if (!h) g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
         bool peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
         bool peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
-        if (peerOut) { g_peerOutOf[k] = h; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
+        if (peerOut) { g_peerOutOf[k] = h; g_peerOutGen[k] = g_restartGen; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
         if (g_peerOutOf[k] != h || !peerFresh || g_peerBackPressed[k]) continue;
         bool ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
-        if (!ourOver) { g_peerOutOf[k] = 0; continue; }                    // we restarted with them already
+        // we restarted with them already - or we still race this run (their loss doesn't end it): their new run
+        // waits for our finish, then we press Restart here too
+        if (!ourOver) { if (g_restartGen != g_peerOutGen[k]) g_peerOutOf[k] = 0; continue; }
         if (!g_peerBackAt[k]) { g_peerBackAt[k] = GetTickCount(); continue; }
         if (GetTickCount() - g_peerBackAt[k] < 1500) continue;             // their message may still come
         for (bool& b : g_peerBackPressed) b = true;                         // one press for everyone
@@ -1303,6 +1307,14 @@ bool Game::TakeRestartIgnoredNotice(std::string* who) {
 // the winner's photo (InGamePhotoMaster) up, once that screen has closed (flag 0x91CF40). The same message
 // from us is exactly a press of Restart there - an ERestartRace of our own on a finished race crashed.
 static bool LocalBustedThisRun();   // pursuit.inl
+static bool PeerOutOfThisRun(int slot);   // coopwin.inl
+static bool WeStillRace();                 // coopwin.inl
+static void OutPlayerRestartedNotice(int from) {   // (outside the restart handler's __try: it builds strings)
+    LOG("Race: %s restarted, but they are out of this run and we still race it - we race on (we join their new run after our finish)",
+        from == Net::PrimarySlot() ? "the other player" : Net::SlotName(from));
+    std::string who = Net::PlayerCount() < 3 ? std::string("Your partner") : std::string(Net::SlotName(from));
+    Game::QueueNotice(who + " restarted - you race on, then join them", false);
+}
 static bool PressRestartOnResults() {
     void* fe = nullptr;
     if (!Mem::Read(0x91CADC, fe) || !fe) return false;
@@ -1398,6 +1410,12 @@ bool Game::InstallRestartSync() {
                     else { LOG("Race: peer restarted, but our race is already over and no results screen is up - Restart there to join"); g_restartIgnoredNotice = true; g_restartNoticeFrom = from; }
                     return;
                 }
+            }
+            // a player out of this run restarted while we still race it: their loss doesn't end our run (we join
+            // their new run after our finish: PeerRestartByState presses Restart on our results screen then)
+            if (CoopRace::IgnoreRestartFromOut(PeerOutOfThisRun(from), WeStillRace())) {
+                OutPlayerRestartedNotice(from);
+                return;
             }
             // the start hold freezes our grid (or the intro runs): an ERestartRace queued then crashed both
             // games (0x4E7D40, the intro's sound stream) - the peer is on its own new grid, our hold waits for it

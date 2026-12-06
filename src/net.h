@@ -27,11 +27,11 @@ enum PacketType : uint8_t {
     PKT_CARHIT  = 18,   // "my car hit YOUR traffic car / cop / racer <id> and lost this much velocity"
     PKT_CARPART = 19,   // PKT_CAR in 4 small pieces (some VPNs drop the 436-byte packet)
     PKT_WEATHER = 20,   // host -> client: rain / cloud targets
-    PKT_MILESTONE = 21, // "I completed this milestone / speed trap" ([Career] SharedMilestones)
+    // 21: shared milestones of builds before COOP_VERSION 30 (never sent now)
     PKT_FOLLOW  = 22,   // "I was moved to a Blacklist pursuit (milestone / bounty) here - come along"
     PKT_TRAILER = 23,   // the trailers of the trucks in the PKT_TRAFFIC sent just before
     PKT_RACEPROG = 24,  // host -> client: race progress of the host's AI opponents
-    PKT_PSTATS  = 25,   // what the sender earned itself in its current pursuit (cost to state, bounty)
+    // 25: shared pursuit credit of builds before COOP_VERSION 30 (never sent now)
     PKT_GRIDSLOT = 26,  // host -> client: the grid slot the client starts on at this event start
     PKT_ROADBLOCK = 27, // a police roadblock the sender's game built (or removed): its sawhorses / spike strips
     PKT_CARHOLD = 28,   // "my physics moves YOUR car <id> after a hit: it is here now" - the owner follows it
@@ -102,20 +102,17 @@ struct CarState {
     uint32_t glare;         // light bits: head / brake / reverse / signals
     uint32_t damageZones;   // body damage: 10 zones x 3 bits (IDamageable GetZoneDamage)
     uint32_t brokenLights;  // broken head / brake lights (IDamageableVehicle +0x5C bit mask)
-    // shared pursuits ([Coop] SharedPursuits; all zero when the sender has it off or isn't in free roam)
-    uint16_t heat100;       // heat x100 of the sender's car (IPerpetrator::GetHeat), 0 = unknown
+    // the sender's own pursuit (each player has their own: it is only shown to the others)
+    uint16_t unused116;     // (shared heat before COOP_VERSION 30) 0
     uint8_t  pursuitFlags;  // PURSUIT_* bits below
-    uint8_t  bustSeq;       // +1 every time the sender gets busted on its own (the other game follows)
-    uint16_t coolLeft10;    // cooldown time left x10 (s) of the sender's pursuit
+    uint8_t  unused119;     // (shared busts before 30) 0
+    uint16_t unused120;     // (shared cooldown before 30) 0
     uint16_t prologue;      // co-op in the prologue: Prologue::Encode (prologueutil.h); 0 from older builds
     // the sender's pursuit bar, drawn under ours (SharedPursuit::BarFromMeter): kind 0 none, 1 the chase bar
     // (value -100 busted .. 0 middle .. +100 evade), 2 the cooldown meter (value 0 .. 100 done)
     int8_t   pursuitBar;
     uint8_t  pursuitBarKind;
-    // the sender's own pursuit: cops chasing it now / all cops it has drawn in (AIPursuit +0x20 / +0x138,
-    // capped at 255), 0 when not chased. The other board shows the sum while both chases are on (23)
-    uint8_t  copsNow;
-    uint8_t  copsInvolved;
+    uint8_t  unused2[2];    // (summed cop counts on the pursuit board before 30) 0
     uint8_t  feMode;        // the part of the game the sender is in: ModeUtil::Mode (modeutil.h), 0 = main menu / unknown
     uint8_t  pad2[3];       // [0] bit 0: on the Quick Race car screen (the car sent now is our pick, qrcarutil.h)
 };
@@ -124,14 +121,8 @@ enum : uint8_t {
     PURSUIT_SEEN     = 2,   // its own cops saw the sender in the last 7 s (local / vanilla)
     PURSUIT_COOLDOWN = 4,   // the cooldown runs
     PURSUIT_BUSTED   = 8,
-    PURSUIT_READY    = 16,  // evade bar is full, or already in cooldown
-    PURSUIT_EVADED   = 32,  // the sender's pursuit ended as an escape (safehouse, or both finished cooldown)
-    PURSUIT_HIDING   = 64,  // the sender is in a hiding spot in its cooldown (its own game's flag, not a shared one)
-    PURSUIT_SAFEHOUSE = 128, // the sender drove into the safehouse (the game's own entry): the others go in too
-    PURSUIT_KNOWN_BITS = 0xFF,
+    PURSUIT_KNOWN_BITS = 0x0F,   // (16..128: the shared cooldown / escape / safehouse of builds before COOP_VERSION 30)
 };
-constexpr uint16_t MAX_HEAT100 = 1500;       // heat 15 (the career stops at 5, mods at 10)
-constexpr uint16_t MAX_COOL_LEFT10 = 6000;   // 10 minutes
 
 struct StatePacket {
     PacketHeader h;
@@ -171,13 +162,6 @@ struct FollowPacket {
     PacketHeader h;
     uint32_t seq;
     float pos[3], fwd[3], right[3], quat[4];
-};
-// SharedPursuit::TallyStat order; cumulative for the pursuit `pursuitId` (a new pursuit, a new id)
-constexpr int PSTATS_COUNT = 13;
-struct PursuitStatsPacket {
-    PacketHeader h;
-    uint32_t pursuitId;
-    int32_t  v[PSTATS_COUNT];
 };
 // The grid slot the host's game gives the client at an event start: where its race built the client's
 // racer (the replaced AI racer, the slot the intro shows them on), or - no racer for them there - a free
@@ -312,15 +296,6 @@ struct BreakerPacket {
     float    pos[3];       // as the game hands it to GManager's icon-off call (0x5E4850)
     float    radius;
 };
-struct MilestonePacket {
-    PacketHeader h;
-    uint32_t msgId;        // the copies of one completion carry the same number
-    uint32_t key;          // milestone key / speed trap trigger key (game data, the same on both PCs)
-    float    value;        // the sender's recorded value (milestone) / speed in m/s (speed trap)
-    uint16_t bin;          // rival number the entry belongs to
-    uint8_t  kind;         // 0 milestone, 1 speed trap
-    uint8_t  pad;
-};
 struct FileAckPacket {
     PacketHeader h;
     uint32_t fileHash;
@@ -365,7 +340,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 29;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 30;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -378,6 +353,9 @@ constexpr uint16_t COOP_VERSION = 29;   // 18: shared pursuits (CarState heat100
                                         // 27: pursuit flag SAFEHOUSE
                                         // 28: quick race settings with the event invitation (EventPacket quickRace)
                                         // 29: CarState 128 -> 132 bytes, EventPacket 80 -> 120 (the event's car / quick race cars)
+                                        // 30: own pursuits - no shared heat / bust / cooldown / safehouse / credit (CarState
+                                        //     fields unused, pursuit flags 16..128 gone, no PKT_PSTATS), no shared milestones
+                                        //     (no PKT_MILESTONE), a race loss is no longer shared
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
@@ -458,11 +436,6 @@ namespace Net {
     void SendRacerName(uint16_t id, const char* name);
     void SendRestart(uint32_t eventHash, uint32_t seq);
     void SendWeather(float rain, float cloud);
-    void SendPursuitStats(uint32_t pursuitId, const int32_t* v);   // PSTATS_COUNT values
-    // the latest one from the peer; recvCount goes up by one for every packet taken
-    bool PeerPursuitStats(uint32_t& pursuitId, int32_t* v, uint32_t& recvCount);
-    // the same from any player by slot (the primary one's is PeerPursuitStats)
-    bool PursuitStatsOf(int slot, uint32_t& pursuitId, int32_t* v, uint32_t& recvCount);
     void SendGridSlot(uint32_t eventHash, const float* pos, bool fromRacer);   // host
     void SendGridSlotTo(int slot, uint32_t eventHash, const float* pos);       // host: to one extra client (slot 2+)
     bool PeerGridSlot(uint32_t eventHash, float* pos, bool* fromRacer = nullptr);   // client: the host's slot for us in this event
@@ -492,9 +465,6 @@ namespace Net {
     // 3+ players: our car hit player `slot`'s car (not the partner's); OnHitFrom: player `slot` hit ours
     void SendHitTo(int slot, const float* dv);
     extern void (*OnHitFrom)(int slot, const float* dv);
-    // [Career] SharedMilestones: one completion (the game layer repeats it; copies share msgId)
-    void SendMilestone(uint32_t msgId, uint8_t kind, uint32_t key, uint16_t bin, float value);
-    extern void (*OnMilestone)(uint32_t msgId, uint8_t kind, uint32_t key, uint16_t bin, float value);
     extern void (*OnNisSkip)(uint32_t sceneHash);
     extern void (*OnRestart)(uint32_t eventHash, uint32_t seq);
     extern void (*OnRacerName)(uint16_t id, const char* name);

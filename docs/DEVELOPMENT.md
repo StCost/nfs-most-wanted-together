@@ -56,9 +56,8 @@ The code is in `src/`:
 | `event.inl` | shared event start, roster, co-op rules (speedbreaker, no pause, restart sync) |
 | `coopwin.inl` | shared wins |
 | `bosshelper.inl` | rival races together: the partner's racer slot and the extra AI racer |
-| `pursuit.inl` | cops chasing the other player, shared heat / busted / cooldown, their cops on the minimap and radar |
+| `pursuit.inl` | each player's own pursuit in one world of cops: their cops spot, ram and bust us, show on the minimap and radar; their bar under ours |
 | `follow.inl` | going along to a Blacklist pursuit |
-| `milestone.inl` | shared milestones and speed traps |
 | `nis.inl`, `story.inl` | cutscene skip voting, story movies and scenes |
 | `profile.inl` | the name you go by: your career profile's alias |
 | `weather.inl` | the same rain on both PCs |
@@ -72,5 +71,5 @@ The code is in `src/`:
 | `boot.inl` | skip the load-complete screen, last profile, final pursuit load fix |
 | `input.*`, `pad.cpp` | DirectInput, gamepad hot-plug and bindings; AutoStart menu automation in dev builds only |
 | `overlay.*` | D3D9 hooks and the status overlay |
-| `*util.h` | the rules that don't need the game (pursuit, race, ground, milestones, prologue, profiles, notices), covered by `tests\` |
+| `*util.h` | the rules that don't need the game (pursuit, race, ground, prologue, profiles, notices), covered by `tests\` |
 

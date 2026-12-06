@@ -258,10 +258,9 @@ namespace CoopRace {
         return (uint8_t)rank;
     }
 
-    // Shared loss: the other player is out of this event without a win (time ran out, knocked out, wrecked,
-    // busted, finished behind an opponent) - the event is lost for us too. Their result can lag a snapshot
-    // behind their "out" (the rank settles a frame later, a win too): it must hold for kSharedLossConfirmMs.
-    constexpr int kSharedLossConfirmMs = 2000;
+    // A player out of this event without a win (time ran out, knocked out, wrecked, busted, finished behind an
+    // opponent) is out for themselves only: the others race on (and a win of theirs still counts for the one who
+    // is out, shared wins). The one who is out stays in the event, out of it, until the others are done.
     inline bool PeerReportedLoss(bool sameEvent, bool racedTogether, bool peerInRace, uint8_t peerFinished, uint8_t peerStage) {
         if (!sameEvent || !racedTogether || !peerInRace || peerFinished == 1) return false;
         return peerFinished >= 2 || peerStage == 3;
@@ -274,26 +273,28 @@ namespace CoopRace {
     }
     // their "out" counts only from a live report: received within the last second, their game in the world
     // and not loading the event (again): a report left from before a disconnect, a restart, a new event or a
-    // partner who quit through the pause menu never makes us lose
+    // partner who quit through the pause menu is no news
     constexpr unsigned kPeerReportLiveMs = 1000;
     inline bool PeerLossReportLive(bool valid, unsigned ageMs, int peerFlow, uint8_t peerStage) {
         return valid && ageMs < kPeerReportLiveMs && peerFlow == 6 && peerStage != 1 && peerStage != 4;
     }
-    // 3+ players: the race is lost once every other player who raced it with us (member) is out without a win.
-    // Any listed report not live yet leaves it unknown.
-    struct LossReport { bool live, member, lost; };
-    // one who didn't race it with us doesn't count: their report never waits
-    inline LossReport LossReportOf(bool member, bool reportLive, bool lost) { return { !member || reportLive, member, lost }; }
-    enum class GroupLoss { Unknown, No, Lost };
-    inline GroupLoss GroupLossOf(const LossReport* r, int n) {
-        bool any = false;
-        for (int i = 0; i < n; ++i) if (!r[i].live) return GroupLoss::Unknown;
-        for (int i = 0; i < n; ++i) {
-            if (!r[i].member) continue;
-            if (!r[i].lost) return GroupLoss::No;
-            any = true;
-        }
-        return any ? GroupLoss::Lost : GroupLoss::No;
+    // still racing this run: in the race, not finished, on the racing stage (CarState::pad[0] 2; 3 = out)
+    inline bool PeerStillRacing(bool sameEvent, bool racedTogether, bool peerInRace, uint8_t peerFinished, uint8_t peerStage) {
+        return sameEvent && racedTogether && peerInRace && !peerFinished && peerStage == 2;
+    }
+    // "<name> is out - you race on" / "You're out - <name> races on": once per run for each player, after the
+    // "out" held kOutConfirmMs (their rank settles a frame after their "out", a win too) and only for a player
+    // seen racing in this run first. A live report that is gone (or racing again) starts the wait over.
+    constexpr uint32_t kOutConfirmMs = 2000;
+    struct OutWatch { bool raced = false, said = false; uint32_t since = 0; };
+    inline bool OutNews(OutWatch& w, bool live, bool racingNow, bool outNow, uint32_t nowMs) {
+        if (!live) { w.since = 0; return false; }
+        if (racingNow) { w.raced = true; w.since = 0; return false; }
+        if (!outNow || !w.raced || w.said) { w.since = 0; return false; }
+        if (!w.since) { w.since = nowMs ? nowMs : 1; return false; }
+        if (nowMs - w.since < kOutConfirmMs) return false;
+        w.said = true;
+        return true;
     }
     // Restart messages: each player sends 3 copies of one restart (its seq), kept apart per sender, so the
     // copies of two players restarting at once don't restart us once per copy. Another player's restart
@@ -337,13 +338,9 @@ namespace CoopRace {
         bool JustRan(int from, uint32_t now) const { return ranFrom >= 0 && ranFrom != from && now - ranAt < kRestartSameMs; }
         void Ran(int from, uint32_t now) { ranFrom = from; ranAt = now; }
     };
-    // we lose with them: still racing here (not out, not finished), the race running, not a scripted loss,
-    // no restart on its way, no cutscene, once per run
-    inline bool ShouldLoseWithPeer(bool sharedWins, int peerLostForMs, bool peerWon, bool racing, bool localOut,
-                                   bool scriptedLoss, bool restartPending, bool cutscene, bool alreadyDone) {
-        if (!sharedWins || peerWon || !racing || localOut || scriptedLoss || restartPending || cutscene || alreadyDone) return false;
-        return peerLostForMs >= kSharedLossConfirmMs;
-    }
+    // A restart from a player who is out of this run, while we still race it: not followed (their loss must not
+    // end the run for the ones still in it). We join their new run after our finish (PeerRestartByState).
+    inline bool IgnoreRestartFromOut(bool senderOutThisRun, bool weStillRace) { return senderOutThisRun && weStillRace; }
 
     // Our finish as told to the other player: knocked out / busted / wrecked (GRacerInfo +0x1C) is never a win
     // of ours, whatever rank the race status gives the car afterwards (seen: "finished, rank 1" right after a

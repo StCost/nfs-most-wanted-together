@@ -30,6 +30,11 @@ namespace {
     constexpr uintptr_t RgSlotZoneInfo = 0x8A2518, RgOrigZoneInfo = 0x569050;
     constexpr uint32_t  RgChallengeButton = 0x55F6AA1A, RgMsgAccept = 0x406415E3;
 
+    // free roam (race status mode 0), no cutscene
+    bool RgFreeRoam() {
+        void* rs = nullptr; int mode = -1;
+        return Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 0 && !NisActive();
+    }
     using RgNotify_t = void(__thiscall*)(void*, uint32_t, void*, uint32_t, uint32_t);
     using RgZoneInfo_t = void(__thiscall*)(void*, int);
     RgNotify_t   o_RgSheetNotify = nullptr;
@@ -263,13 +268,13 @@ namespace {
                 }
             }
             // A career left stuck by an older build (the other player's last speed trap applied here without the
-            // career's "challenge passed" message - see milestone.inl): its rival race never opened. With the
+            // career's "challenge passed" message - builds with shared milestones): its rival race never opened. With the
             // other player waiting and all our challenges done, that message once more (per rival, per run);
             // it only makes the career check the unlock again (the counts are made by the trap itself, 0x6010E0).
             static DWORD waitsSince = 0; static int repairedBin = 0;
             if (!waits) waitsSince = 0;
             else if (!waitsSince) waitsSince = now ? now : 1;
-            if (waits && waitsSince && now - waitsSince >= 3000 && repairedBin != g_rgBin && MsFreeRoam() && Game::GameFlowState() == 6) {
+            if (waits && waitsSince && now - waitsSince >= 3000 && repairedBin != g_rgBin && RgFreeRoam() && Game::GameFlowState() == 6) {
                 repairedBin = g_rgBin;
                 void* rb = ((void*(__thiscall*)(void*, int))0x5E3980)(RgDb(), g_rgBin);            // GRaceBin
                 int need = rb ? ((int(__thiscall*)(void*))0x5DD180)(rb) : -1;                    // GetRequiredChallenges

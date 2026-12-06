@@ -635,7 +635,7 @@ TEST(race_host_racers_only_in_our_event) {
     CHECK(HostRacersAreOurs(false, 0u, 0xD9464514u));            // no state from the host: leave as is
 }
 
-TEST(race_shared_loss) {
+TEST(race_out_alone_others_race_on) {
     using namespace CoopRace;
     CHECK(PeerReportedLoss(true, true, true, 0, 3));          // knocked out / wrecked / busted / time out
     CHECK(PeerReportedLoss(true, true, true, 2, 3));          // finished behind an opponent
@@ -655,16 +655,38 @@ TEST(race_shared_loss) {
     CHECK(!PeerLossReportLive(true, 50, 3, 3));               // out of the world (quit through the pause menu)
     CHECK(!PeerLossReportLive(true, 50, 6, 1));               // loading the event again
     CHECK(!PeerLossReportLive(true, 50, 6, kStageLoadHeld));
-    CHECK(ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, false, false, false, false, false));
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs - 1, false, true, false, false, false, false, false));  // their win may follow
-    CHECK(!ShouldLoseWithPeer(false, kSharedLossConfirmMs, false, true, false, false, false, false, false));     // shared wins off
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, true, true, false, false, false, false, false));       // they won
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, false, false, false, false, false, false));     // race not running
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, true, false, false, false, false));       // we're out already
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, false, true, false, false, false));       // scripted loss
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, false, false, true, false, false));       // restart coming
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, false, false, false, true, false));       // cutscene
-    CHECK(!ShouldLoseWithPeer(true, kSharedLossConfirmMs, false, true, false, false, false, false, true));       // once per run
+    CHECK(PeerStillRacing(true, true, true, 0, 2));
+    CHECK(!PeerStillRacing(true, true, true, 0, 3));         // out
+    CHECK(!PeerStillRacing(true, true, true, 1, 2));         // finished (won)
+    CHECK(!PeerStillRacing(false, true, true, 0, 2));        // another event
+    CHECK(!PeerStillRacing(true, false, true, 0, 2));        // not in this run with us
+    CHECK(!PeerStillRacing(true, true, true, 0, 1));         // loading
+    // a restart from one who is out doesn't end the run for the ones still racing
+    CHECK(IgnoreRestartFromOut(true, true));
+    CHECK(!IgnoreRestartFromOut(true, false));               // we are done too: we restart with them
+    CHECK(!IgnoreRestartFromOut(false, true));               // a racer's own restart: followed as before
+}
+
+TEST(race_out_news_once_after_racing) {
+    using namespace CoopRace;
+    OutWatch w;
+    CHECK(!OutNews(w, true, false, true, 1000));             // never seen racing in this run: no news
+    CHECK(!OutNews(w, true, true, false, 1100));             // racing
+    CHECK(!OutNews(w, true, false, true, 1200));             // out: the wait starts
+    CHECK(!OutNews(w, true, false, true, 1200 + kOutConfirmMs - 1));
+    CHECK(OutNews(w, true, false, true, 1200 + kOutConfirmMs));   // held: news, once
+    CHECK(!OutNews(w, true, false, true, 9000));
+    OutWatch f;
+    OutNews(f, true, true, false, 0);
+    OutNews(f, true, false, true, 100);
+    CHECK(!OutNews(f, true, false, false, 500));             // their "out" was a win settling: no news
+    CHECK(!OutNews(f, true, false, true, 600));              // out again: the wait starts over
+    CHECK(!OutNews(f, true, false, true, 600 + kOutConfirmMs - 1));
+    CHECK(OutNews(f, true, false, true, 600 + kOutConfirmMs));
+    OutWatch g;
+    OutNews(g, true, true, false, 0);
+    OutNews(g, true, false, true, 100);
+    CHECK(!OutNews(g, false, false, true, 100 + kOutConfirmMs));   // no live report: waits
 }
 
 TEST(race_out_is_never_reported_as_a_win) {
@@ -731,44 +753,6 @@ TEST(race_loading_screen_held_for_any_player) {
     LoadHoldInputs one[] = { a, b };
     CHECK_EQ(HoldLoadingScreenAny(one, 2), HoldLoadingScreen(b));
     CHECK(HoldLoadingScreenAny(one, 2));
-}
-
-TEST(race_group_loss_needs_every_racer_out) {
-    // 2 players: as before
-    LossReport lost{ true, true, true }, racing{ true, true, false }, notLive{ false, true, true }, outsider{ true, false, false };
-    LossReport r1[] = { lost };
-    CHECK(GroupLossOf(r1, 1) == GroupLoss::Lost);
-    LossReport r2[] = { racing };
-    CHECK(GroupLossOf(r2, 1) == GroupLoss::No);
-    LossReport r3[] = { notLive };
-    CHECK(GroupLossOf(r3, 1) == GroupLoss::Unknown);
-    // 3+: one still racing - not lost; all out - lost; an unknown state waits
-    LossReport r4[] = { lost, racing };
-    CHECK(GroupLossOf(r4, 2) == GroupLoss::No);
-    LossReport r5[] = { lost, lost };
-    CHECK(GroupLossOf(r5, 2) == GroupLoss::Lost);
-    LossReport r6[] = { lost, notLive };
-    CHECK(GroupLossOf(r6, 2) == GroupLoss::Unknown);
-    // one who didn't race it with us has no say
-    LossReport r7[] = { lost, outsider };
-    CHECK(GroupLossOf(r7, 2) == GroupLoss::Lost);
-    LossReport r8[] = { outsider };
-    CHECK(GroupLossOf(r8, 1) == GroupLoss::No);
-}
-
-TEST(race_group_loss_with_the_partner_not_in_the_race) {
-    // the partner in the menus (no live report) and not racing it with us: the extras' loss still counts
-    LossReport partner = LossReportOf(false, false, false), extra = LossReportOf(true, true, true);
-    CHECK(partner.live);
-    LossReport r1[] = { partner, extra };
-    CHECK(GroupLossOf(r1, 2) == GroupLoss::Lost);
-    // a partner who raced it with us still waits for a live report
-    LossReport racedNotLive = LossReportOf(true, false, true);
-    LossReport r2[] = { racedNotLive, extra };
-    CHECK(GroupLossOf(r2, 2) == GroupLoss::Unknown);
-    // 2 players: a partner who didn't race it never loses it for us
-    LossReport r3[] = { partner };
-    CHECK(GroupLossOf(r3, 1) == GroupLoss::No);
 }
 
 TEST(race_restart_copies_kept_per_player) {
