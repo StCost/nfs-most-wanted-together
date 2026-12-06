@@ -688,6 +688,40 @@ static bool WeStillRace() {
     if (ri) Mem::Read((uintptr_t)ri + 0x21, fin);
     return RacingMode() && !fin && !LocalRacerOut() && !LocalBustedThisRun();
 }
+static bool KnockOutRacingRacer(void* iv);   // game.cpp
+// knocked-out racers given the last race time (below): back in the race (a restart's grid reset clears the
+// knockout) - the time put back to 0, so no later run starts with it
+static uint8_t* g_timeLast[8] = {};
+static void SetTimeLast(uint8_t* ri) {
+    *(float*)(ri + 0x150) = 100000.f;
+    for (uint8_t*& t : g_timeLast) if (t == ri) return;
+    for (uint8_t*& t : g_timeLast) if (!t) { t = ri; return; }
+}
+static void TimeLastTick() {
+    for (uint8_t*& t : g_timeLast) {
+        if (!t || t[0x1C]) continue;
+        if (*(float*)(t + 0x150) == 100000.f) *(float*)(t + 0x150) = 0.f;
+        t = nullptr;
+    }
+}
+// a player out of this run (confirmed): their racer here is knocked out too, so the standings and the results
+// list show K.O. (not left racing - at the end the game placed it with our time). A finish of theirs was marked
+// already (CoopWinTick: finished racers are left alone); the race script's own knockout of it stays skipped
+// (hk_KnockoutRacer) while they still race.
+static void KnockOutOutPlayersRacer(int k, const char* name) {
+    void* car = k == Net::PrimarySlot() ? ((g_ghost && g_ghostKind == GK_RACER) ? g_ghost : nullptr)
+              : (k >= 0 && k < MAX_PLAYERS ? g_xRacerIv[k] : nullptr);
+    static DWORD nextTry[MAX_PLAYERS] = {};
+    if (k < 0 || k >= MAX_PLAYERS || (int)(GetTickCount() - nextTry[k]) < 0) return;
+    nextTry[k] = GetTickCount() + 500;
+    if (!car || !KnockOutRacingRacer(car)) return;
+    // its race time last: at the race's end the game marks every racer finished and sorts them by time. Its
+    // knockout froze its clock early (our knocked-out AI get later times there), so it sorted ahead of the
+    // winner - our win lost. (The list shows K.O., not the time.)
+    if (uint8_t* ri = (uint8_t*)RacerInfoOf(car)) if (!ri[0x154]) SetTimeLast(ri);
+    LOG("Race: %s is out there - their racer here is knocked out too (K.O. in the standings)", name);
+    if (DEV_ON(true)) DumpRacers("partner out");
+}
 // Who is out, who races on: a player out of the event without a win stays out alone. The others see "<name> is
 // out - you race on" (as long as they still race), the one out sees "You're out - <name> races on".
 static void OutNoticeTickImpl(bool connected, const Net::Snapshot& peer) {
@@ -695,11 +729,17 @@ static void OutNoticeTickImpl(bool connected, const Net::Snapshot& peer) {
     static uint32_t lastEv = 0, lastGen = 0;
     uint32_t ev = Game::CurrentEventHash();
     DWORD now = GetTickCount();
+    static uint32_t lastRestart = 0;
+    if (g_restartGen != lastRestart) {           // our restart: an "out" still reported from the run before holds again
+        for (DWORD& t : g_outSeenAt) t = 0;      // (else it re-confirmed at once and knocked out their new racer)
+        lastRestart = g_restartGen;
+    }
     if (ev != lastEv || g_runGen != lastGen) {   // a new run: everyone starts over
         for (auto& w : watch) w = CoopRace::OutWatch{};
         ownWatch = CoopRace::OutWatch{};
         lastEv = ev; lastGen = g_runGen;
     }
+    TimeLastTick();
     if (!connected || !g_coopLinked || !ev) return;
     bool weRace = WeStillRace();
     std::string racingNames; int nRacing = 0;
@@ -715,6 +755,7 @@ static void OutNoticeTickImpl(bool connected, const Net::Snapshot& peer) {
             LOG("Race: %s is out of this run (finished %d, stage %d) - %s", name, (int)x.s.finished, (int)x.s.pad[0],
                 weRace ? "we race on" : "we are not racing either");
         }
+        if (out && PeerOutOfThisRun(k)) KnockOutOutPlayersRacer(k, name);
         if (racing) { if (nRacing++) racingNames += ", "; racingNames += name; }
         if (CoopRace::OutNews(watch[k], live, racing, out, now) && weRace) {
             std::string who = Net::PlayerCount() < 3 ? std::string("Your partner") : std::string(name);
@@ -734,6 +775,13 @@ static void OutNoticeTickImpl(bool connected, const Net::Snapshot& peer) {
     void* ri = RacerInfoOfLocal(); int rank = 0; uint8_t fin = 0; uint32_t outs = 0;
     if (ri) { Mem::Read((uintptr_t)ri + 0x10, rank); Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs); }
     bool ourOut = RacingMode() && (LocalRacerOut() || LocalBustedThisRun()) && !(fin && rank == 1 && !outs) && !PeerWonThisEvent();
+    // knocked out ourselves: our race time last too (see KnockOutOutPlayersRacer - else at the race's end our
+    // early-stopped clock sorted us above the winner)
+    // (the knockout byte only: busted / wrecked racers keep their time)
+    if (ri && ((uint8_t*)ri)[0x1C] && !fin && !((uint8_t*)ri)[0x154] && *(float*)((uint8_t*)ri + 0x150) < 100000.f) {
+        SetTimeLast((uint8_t*)ri);
+        LOG("Race: we are knocked out - our race time set last (the standings keep us behind the others)");
+    }
     if (CoopRace::OutNews(ownWatch, true, weRace, ourOut, now) && nRacing) {
         LOG("Race: we are out of this run - %s race%s on", racingNames.c_str(), nRacing > 1 ? "" : "s");
         Game::QueueNotice(std::string("You're out - ") + (Net::PlayerCount() < 3 ? std::string("your partner races on") : racingNames + (nRacing > 1 ? " race on" : " races on")), false);

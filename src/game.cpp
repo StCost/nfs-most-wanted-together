@@ -502,6 +502,21 @@ static void AutopilotNos(void* iv, void* hai) {
 // After our finish (or knockout) the car went on at full speed under the player's hands while the finish
 // camera / results screen was up. The game's own AI drives it then (the autopilot), until the event is
 // over or the race restarts; then the player has it back.
+// test aid: every racer's place and flags (dev builds)
+static void DumpRacers(const char* why) {
+    __try {
+        void* rs = nullptr; if (!Mem::Read(0x91E000, rs) || !rs) return;
+        int n = ((int(__thiscall*)(void*))0x5DBEF0)(rs);
+        for (int i = 0; i < n && i < 32; ++i) {
+            uint8_t* ri = (uint8_t*)((void*(__thiscall*)(void*, int))0x5DBED0)(rs, i);
+            if (!ri) continue;
+            const char* nm = *(const char**)(ri + 8);
+            LOG("Race: racers (%s) %d: %s rank %d ko %d 1d %d 1e %d fin %d pct %.2f laps %d time %.2f run %d", why, i,
+                nm && Mem::IsReadable(nm, 1) ? nm : "?", *(int*)(ri + 0x10), ri[0x1C], ri[0x1D], ri[0x1E], ri[0x21],
+                *(float*)(ri + 0x18), *(int*)(ri + 0x28), *(float*)(ri + 0x150), ri[0x154]);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
 static void FinishAutopilotTickImpl() {
     static bool ours = false;            // we switched the autopilot on for the finish
     void* rs = nullptr; int mode = 0;
@@ -708,7 +723,7 @@ bool Game::ReadLocalCar(CarState& out) {
                 out.racePct = clampf(out.racePct); out.lapPct = clampf(out.lapPct);
                 laps = laps < 0 ? 0 : laps > 200 ? 200 : laps; cps = cps < 0 ? 0 : cps > 2000 ? 2000 : cps;
                 out.laps = (int16_t)laps; out.checkpoints = (int16_t)cps; out.finished = fin ? Game::LocalFinishRank(ri) : 0;   // our rank at the finish
-                { static uint8_t lastFin = 0; if (out.finished && !lastFin) LOG("Race: we finished (rank %d)", (int)out.finished); lastFin = out.finished; }
+                { static uint8_t lastFin = 0; if (out.finished && !lastFin) { LOG("Race: we finished (rank %d)", (int)out.finished); if (DEV_ON(true)) DumpRacers("we finished"); } lastFin = out.finished; }
                 // our own name in the standings: the co-op player name (both games may share one
                 // save profile, so the profile name would be the same on both)
                 static char myName[32];
