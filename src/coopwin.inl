@@ -692,15 +692,15 @@ static bool KnockOutRacingRacer(void* iv);   // game.cpp
 // knocked-out racers given the last race time (below): back in the race (a restart's grid reset clears the
 // knockout) - the time put back to 0, so no later run starts with it
 static uint8_t* g_timeLast[8] = {};
-static void SetTimeLast(uint8_t* ri) {
-    *(float*)(ri + 0x150) = 100000.f;
+static void SetTimeLast(uint8_t* ri, float t = 100000.f) {
+    *(float*)(ri + 0x150) = t;
     for (uint8_t*& t : g_timeLast) if (t == ri) return;
     for (uint8_t*& t : g_timeLast) if (!t) { t = ri; return; }
 }
 static void TimeLastTick() {
     for (uint8_t*& t : g_timeLast) {
         if (!t || t[0x1C]) continue;
-        if (*(float*)(t + 0x150) == 100000.f) *(float*)(t + 0x150) = 0.f;
+        if (*(float*)(t + 0x150) >= 50000.f) *(float*)(t + 0x150) = 0.f;   // (SetTimeLast's times: 50000 and up)
         t = nullptr;
     }
 }
@@ -1291,6 +1291,24 @@ namespace {
 // client: the host's opponents finished or knocked out there (PKT_RACEPROG flags) - our copies of them have no
 // AI, so they never finished here: the standings and the results kept them racing. Marked here as the game
 // does (finished + timer frozen, 100 %, sorted; a knockout with the native KnockoutRacer), once each.
+// a racer knocked out after our race was over (it is marked finished): the knockout byte (+0x1C, the results
+// row's K.O.) and a race time behind every racer still in (real times stay far below 50000), ahead of those
+// knocked out before it: knocked out earlier and keeping a real time -> 60000 + it (their order kept),
+// knocked out late -> 59999, 59998, ... (later = better). Our own knockout's 100000 stays last.
+static void LateKnockOut(uint8_t* ri, void* rs) {
+    float lowest = 60000.f;
+    int n = ((int(__thiscall*)(void*))0x5DBEF0)(rs);         // racer count
+    for (int i = 0; i < n && i < 32; ++i) {
+        uint8_t* o = (uint8_t*)((void*(__thiscall*)(void*, int))0x5DBED0)(rs, i);   // GRaceStatus racer i
+        if (!o || o == ri || !o[0x1C]) continue;
+        float& t = *(float*)(o + 0x150);
+        if (t < 50000.f) SetTimeLast(o, 60000.f + t);
+        else if (t < lowest) lowest = t;
+    }
+    ri[0x1C] = 1;
+    SetTimeLast(ri, lowest - 1.f);
+    ((void(__thiscall*)(void*))0x5FDE80)(rs);                // SortRacers
+}
 static void HostOpponentOutTick() {
     if (g_cfg.isHost || !g_coopLinked) return;
     void* rs = nullptr;
@@ -1312,8 +1330,20 @@ static void HostOpponentOutTick() {
             uint8_t fin = 0; uint32_t outs = 0;
             if (!ri) break;
             Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs);
-            if (fin || outs) break;
-            if (h.e.flags & 2) {
+            if (outs) break;
+            if (fin) {
+                // our race is over already (we were knocked out: the game marked every racer finished with a
+                // time and sorted) - a host opponent knocked out there later was left with that time: its
+                // results row showed a time, not K.O. Marked knocked out here too and put behind the racers
+                // still in: knocked out later = a better place (the host's order), all behind those finished.
+                if (!(h.e.flags & 1) || !LocalRacerOut()) break;   // knocked out there (finished only: its time stays)
+                LateKnockOut((uint8_t*)ri, rs);
+                LOG("Race: the host's opponent %u was knocked out there after our race was over - K.O. here too (rank %d)",
+                    (unsigned)m.id, *(int*)((uint8_t*)ri + 0x10));
+                if (DEV_ON(true)) DumpRacers("host opponent out late");
+                break;
+            }
+            if (!(h.e.flags & 1)) {
                 ((void(__thiscall*)(void*))0x5E97B0)(ri);                // finished + race timer frozen
                 float full = 100.f; Mem::Write((uintptr_t)ri + 0x18, full);
                 ((void(__thiscall*)(void*))0x5FDE80)(rs);                // SortRacers

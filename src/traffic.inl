@@ -2172,6 +2172,13 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
         // host: in a race its AI opponents always go too (the client's own racers follow them)
         bool inRace = false;
         { void* rs = nullptr; int mode = 0; inRace = Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 1; }
+        {   // the race just over (our finish ends it): 10 s more, so its last flags reach the client - the final
+            // lap's knockout comes with our finish (the client's copy of that racer showed a time, not K.O.)
+            static DWORD raceUntil = 0; static uint32_t raceEv = 0;
+            uint32_t ev = Game::CurrentEventHash();
+            if (inRace) { raceUntil = GetTickCount() + 10000; raceEv = ev; }
+            else if (ev && ev == raceEv && (int)(GetTickCount() - raceUntil) < 0) inRace = true;
+        }
         bool feeds = distToPeer <= HostFeedM(1) && HostFeeds(1);
         if (sendNow && (feeds || inRace)) {
             TrafficEntry out[MAX_TRAFFIC_PER_PACKET];
