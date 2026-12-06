@@ -292,6 +292,89 @@ namespace {
         return r;
     }
 }
+// Rim paint of the racers in skin slots 5..12. CompositeRim 0x7535E0 paints a racer's rim into DUMMY_WHEEL<slot>,
+// but the game ships only DUMMY_WHEEL1..4 (CARS\TEXTURES.BIN): a car in slots 5..12 (raised above) had no rim
+// texture to paint and drew the raw rim template - bare discs (with 3 AI racers the partner's racer got slot 5).
+// GetTextureInfo 0x503400 asks an empty stub 0x6CB320 (called at 0x503498) for a name no loaded pack has; we
+// answer there with a copy of DUMMY_WHEEL1 under the missing name, made once per slot and kept for the game:
+//  TextureInfo (0x7C; +0 PlatInfo*, +0x0C name[24], +0x24 hash, +0x44/+0x46 w/h, +0x4A bits) and its own
+//  PlatInfo (+0/+4 list node, +0x14 D3DFORMAT, +0x18 IDirect3DTexture9*; see CreateD3DTexture 0x6DDD90) with
+//  its own managed D3D texture of the same size, format and levels, pixels copied. The compositor writes the
+//  rim through LockRect of that texture (0x73B470 -> LockImage 0x6BED80), so DUMMY_WHEEL1 itself is untouched.
+namespace {
+    constexpr uintptr_t TexStubCall = 0x503498, TexStubFn = 0x6CB320, GetTextureInfoFn = 0x503400;
+    constexpr size_t kTexInfoSize = 0x7C, kPlatInfoCopy = 0x20, kPlatInfoSize = 0x40;
+    // GetTextureInfo runs on the game's main thread only (car loads and the render), so no lock here.
+    void* g_extraWheel[13] = {};
+    int g_extraWheelTries[13] = {};
+    DWORD g_extraWheelNext[13] = {};   // a failed copy is tried again 2 s later (e.g. DUMMY_WHEEL1 not loaded yet)
+
+    bool IsBlockFormat(D3DFORMAT f) {
+        return f == D3DFMT_DXT1 || f == D3DFMT_DXT2 || f == D3DFMT_DXT3 || f == D3DFMT_DXT4 || f == D3DFMT_DXT5;
+    }
+    IDirect3DTexture9* CopyD3DTexture(IDirect3DTexture9* src) {
+        IDirect3DDevice9* dev = nullptr;
+        if (!src || !Mem::Read(0x982BDC, dev) || !dev) return nullptr;
+        D3DSURFACE_DESC d{};
+        if (FAILED(src->GetLevelDesc(0, &d))) return nullptr;
+        DWORD levels = src->GetLevelCount();
+        IDirect3DTexture9* t = nullptr;
+        if (FAILED(dev->CreateTexture(d.Width, d.Height, levels, 0, d.Format, D3DPOOL_MANAGED, &t, nullptr)) || !t) return nullptr;
+        for (DWORD l = 0; l < levels; ++l) {
+            D3DSURFACE_DESC ld{};
+            D3DLOCKED_RECT a{}, b{};
+            bool locked = SUCCEEDED(src->GetLevelDesc(l, &ld)) && SUCCEEDED(src->LockRect(l, &a, nullptr, D3DLOCK_READONLY));
+            if (locked && FAILED(t->LockRect(l, &b, nullptr, 0))) { src->UnlockRect(l); locked = false; }
+            if (!locked) { t->Release(); return nullptr; }   // no copy with unfilled levels (garbage on far rims)
+            UINT rows = IsBlockFormat(ld.Format) ? (ld.Height + 3) / 4 : ld.Height;
+            UINT row = (UINT)(a.Pitch < b.Pitch ? a.Pitch : b.Pitch);
+            for (UINT y = 0; y < rows; ++y) memcpy((char*)b.pBits + y * b.Pitch, (const char*)a.pBits + y * a.Pitch, row);
+            t->UnlockRect(l); src->UnlockRect(l);
+        }
+        return t;
+    }
+    void* MakeWheelCopy(int n) {
+        auto get = (char*(__cdecl*)(uint32_t, int, int))GetTextureInfoFn;
+        char* src = get(Paint::WheelHash(1), 0, 0);
+        if (!src || *(uint32_t*)(src + 0x24) != Paint::WheelHash(1)) return nullptr;
+        char* srcPlat = *(char**)src;
+        IDirect3DTexture9* srcTex = srcPlat ? *(IDirect3DTexture9**)(srcPlat + 0x18) : nullptr;
+        IDirect3DTexture9* t = CopyD3DTexture(srcTex);
+        if (!t) return nullptr;
+        char* ti = (char*)calloc(1, kTexInfoSize + 4);
+        char* plat = (char*)calloc(1, kPlatInfoSize);
+        if (!ti || !plat) { free(ti); free(plat); t->Release(); return nullptr; }
+        memcpy(ti, src, kTexInfoSize);
+        memcpy(plat, srcPlat, kPlatInfoCopy);
+        *(char**)(plat + 0) = plat; *(char**)(plat + 4) = plat;            // in no list: an unlink is a no-op
+        *(IDirect3DTexture9**)(plat + 0x18) = t;
+        *(char**)ti = plat;
+        *(char**)(ti + 4) = ti + 4; *(char**)(ti + 8) = ti + 4;            // likewise for its pack-list node
+        memset(ti + 0x0C, 0, 24);
+        snprintf(ti + 0x0C, 24, "DUMMY_WHEEL%d", n);
+        *(uint32_t*)(ti + 0x24) = Paint::WheelHash(n);
+        return ti;
+    }
+    void* __cdecl hk_TexStub(uint32_t hash) {
+        int n = Paint::ExtraWheelSlot(hash);
+        if (!n) return ((void*(__cdecl*)(uint32_t))TexStubFn)(hash);
+        if (g_extraWheel[n]) return g_extraWheel[n];
+        DWORD now = GetTickCount();
+        if (g_extraWheelTries[n] && (int)(now - g_extraWheelNext[n]) < 0) return nullptr;
+        ++g_extraWheelTries[n]; g_extraWheelNext[n] = now + 2000;
+        void* ti = nullptr;
+        __try { ti = MakeWheelCopy(n); } __except (EXCEPTION_EXECUTE_HANDLER) { ti = nullptr; }
+        g_extraWheel[n] = ti;
+        if (ti) LOG("Race: rim texture DUMMY_WHEEL%d made (a copy of DUMMY_WHEEL1)", n);
+        else if (g_extraWheelTries[n] % 30 == 1) LOG("Race: rim texture DUMMY_WHEEL%d NOT made (try %d)", n, g_extraWheelTries[n]);
+        return ti;
+    }
+}
+static void InstallExtraWheels() {
+    Paint::ExtraWheelSlot(0);   // works out the name hashes now, not inside a texture lookup
+    bool ok = PatchCallChecked(TexStubCall, TexStubFn, (void*)&hk_TexStub);
+    LOG("Race: rim textures for skin slots 5..12 %s", ok ? "hooked" : "NOT hooked (texture lookup differs)");
+}
 static void InstallSkinSlots() {
     if (!PatchCallChecked(CompositeCall, CompositeFn, (void*)&hk_CompositeSkin)) {
         LOG("Race: car skin slots NOT raised (compositor call differs)"); return;   // 5+ would crash without it
@@ -300,6 +383,7 @@ static void InstallSkinSlots() {
     static const uint8_t kind[3] = {0x83, 0xFF, 0x04}, kindNew[3] = {0x83, 0xFF, 0x0C};   // slot 5..12: composited kind
     bool ok = Mem::PatchBytes(0x747F20, kind, kindNew, 3) && Mem::PatchBytes(0x75D2B4, pick, pickNew, 3);   // kind first: alone it is harmless
     LOG("Race: car skin slots %s", ok ? "12" : "NOT raised (code differs)");
+    if (ok) InstallExtraWheels();
 }
 static void InstallBossHelper() {
     InstallSkinSlots();   // needed with or without the helper: the other player's racer takes a slot too

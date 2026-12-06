@@ -90,3 +90,22 @@ TEST(paint_slot_color_fallback_farthest) {
     CHECK_EQ(Paint::SlotColor(pal, 3, sp, 1, 1, 0xFFFF1000), 0xFF00FF00u);
     CHECK(Paint::SlotColor(pal, 3, sp, 1, 2, 0xFFFF1000) != 0xFF00FF00u);
 }
+
+TEST(paint_extra_wheel_slot) {
+    CHECK_EQ(Paint::TexHash("DUMMY_WHEEL1"), 0xBD97DD90u);   // the hash in CARS\TEXTURES.BIN
+    CHECK_EQ(Paint::TexHash("DUMMY_SKIN1"), 0x530B82B0u);
+    for (int n = 5; n <= 12; ++n) {
+        char name[16]; snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
+        CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash(name)), n);
+    }
+    for (int n = 1; n <= 4; ++n) {   // the game's own: never copied
+        char name[16]; snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
+        CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash(name)), 0);
+    }
+    CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash("DUMMY_WHEEL13")), 0);
+    CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash("DUMMY_SKIN5")), 0);
+    CHECK_EQ(Paint::ExtraWheelSlot(0), 0);
+    CHECK_EQ(Paint::WheelHash(1), 0xBD97DD90u);
+    CHECK_EQ(Paint::WheelHash(0), 0u);
+    CHECK_EQ(Paint::WheelHash(13), 0u);
+}

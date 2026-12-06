@@ -4,6 +4,7 @@
 // that CarPart as the RED / GREEN / BLUE attributes and is read at runtime.
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 
 namespace Paint {
     constexpr int kBasePaintSlot = 76;
@@ -86,5 +87,29 @@ namespace Paint {
     inline int PurpleScore(int r, int g, int b) {
         if (b < 70 || b <= g || r <= g) return -1;
         return b * 2 + r - g * 3;
+    }
+    // Texture name hash of the game (bStringHash 0x460BF0: x = x * 33 + c, from 0xFFFFFFFF).
+    inline uint32_t TexHash(const char* s) {
+        uint32_t x = 0xFFFFFFFFu;
+        while (s && *s) x = x * 33u + (uint8_t)*s++;
+        return x;
+    }
+    // Hash of "DUMMY_WHEEL<n>" for n in 1..12 (0 otherwise), worked out once.
+    inline uint32_t WheelHash(int n) {
+        static uint32_t tab[13] = {};
+        if (n < 1 || n > 12) return 0;
+        if (!tab[n]) {
+            char name[16];
+            snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
+            tab[n] = TexHash(name);
+        }
+        return tab[n];
+    }
+    // Rim slot of a missing rim texture: "DUMMY_WHEEL<n>" with n in 5..12 -> n, else 0. The game ships
+    // only DUMMY_WHEEL1..4; slots 5..12 get a copy of DUMMY_WHEEL1 made at run time.
+    inline int ExtraWheelSlot(uint32_t hash) {
+        for (int n = 5; n <= 12; ++n)
+            if (WheelHash(n) == hash) return n;
+        return 0;
     }
 }
