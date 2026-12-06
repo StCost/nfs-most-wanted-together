@@ -59,6 +59,20 @@ namespace FeClose {
         return false;
     }
 
+    // Joining the other player's event from free roam (flow 6, no event of ours): a result screen still up
+    // there is Continued first - a pursuit's milestone rewards, its results, or a speed trap's "police vid
+    // cam" photo (InGamePhotoMaster); the top one first (rewards come over the results). Started under it,
+    // the race loaded with that screen on top and no race HUD until the player pressed Continue.
+    // Returns the screen to Continue, or nullptr.
+    inline const char* FreeRoamScreenToContinue(bool fromPeer, int flow, bool inEvent,
+                                                bool rewardsUp, bool pursuitUp, bool photoUp) {
+        if (!fromPeer || flow != 6 || inEvent) return nullptr;
+        if (rewardsUp) return "PostRace_MilestoneRewards.fng";
+        if (pursuitUp) return "PostRace_Pursuit.fng";
+        if (photoUp) return "InGamePhotoMaster.fng";
+        return nullptr;
+    }
+
     // Most-specific first, so a stacked menu is peeled from the top (SMS message before the
     // mailbox, Options before Pause, rival bio before the rap sheet).
     inline const char* const* CloseOrder(int* count) {

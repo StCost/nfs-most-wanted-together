@@ -26,6 +26,17 @@ TEST(fe_close_leaves_hud_movies_loading_and_results) {
     for (const char* n : keep) CHECK(!ShouldCloseBeforeRemoteMove(n));
 }
 
+TEST(fe_join_continues_a_free_roam_result_screen_first) {
+    auto eq = [](const char* a, const char* b) { return a && b && !strcmp(a, b); };
+    CHECK(eq(FreeRoamScreenToContinue(true, 6, false, false, false, true), "InGamePhotoMaster.fng"));   // speed-trap photo
+    CHECK(eq(FreeRoamScreenToContinue(true, 6, false, false, true, false), "PostRace_Pursuit.fng"));    // pursuit results
+    CHECK(eq(FreeRoamScreenToContinue(true, 6, false, true, true, false), "PostRace_MilestoneRewards.fng"));   // rewards over results: top first
+    CHECK(!FreeRoamScreenToContinue(true, 6, false, false, false, false));   // nothing up: join as before
+    CHECK(!FreeRoamScreenToContinue(true, 6, true, true, true, true));       // our own event's screens: the results path handles them
+    CHECK(!FreeRoamScreenToContinue(false, 6, false, false, true, true));    // our own test start: nothing pressed
+    CHECK(!FreeRoamScreenToContinue(true, 3, false, true, true, true));      // front end: no in-game screens pressed
+}
+
 TEST(fe_close_peels_stacked_menus_from_the_top) {
     const char* stacked[] = { "Pause_Main.fng", "Pause_Options.fng", "SMS_Message.fng" };
     CHECK_STR(NextToClose(stacked, 3), "SMS_Message.fng");

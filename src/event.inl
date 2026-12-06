@@ -198,6 +198,18 @@ namespace {
         // a Challenge Series event (needs its preset car, which only a start from the menu builds) or a
         // quick race (context 0): from free roam we quit to the main menu first, then start it there
         bool frontEndOnly = sentContext == 0 || IsChallengeEvent(parms);
+        if (const char* resultUp = FeClose::FreeRoamScreenToContinue(fromPeer, flow, cur != nullptr,
+                FEScreens::IsPushed("PostRace_MilestoneRewards.fng"), FEScreens::IsPushed("PostRace_Pursuit.fng"),
+                FEScreens::IsPushed("InGamePhotoMaster.fng"))) {
+            static DWORD lastPress = 0;
+            void* fe = nullptr;
+            if (GetTickCount() - lastPress > 2500 && Mem::Read(0x91CADC, fe) && fe) {
+                lastPress = GetTickCount();
+                ((void(__thiscall*)(void*, uint32_t, const char*, uint32_t))0x516C50)(fe, 0x406415E3, resultUp, 0xFF);   // PAD_ACCEPT = Continue
+                LOG("Event: %s invited while %s is up in free roam - Continue first", eventId, resultUp);
+            }
+            return true;                              // kept and retried once the screen is closed
+        }
         if (fromPeer && flow == 6) {
             // a menu over the world (map, pause, SMS, Blacklist, ...): closed first, the event starts
             // with the next copy of the invitation. Started under the map, the map closed in the middle
