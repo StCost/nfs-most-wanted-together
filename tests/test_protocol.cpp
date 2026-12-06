@@ -17,10 +17,12 @@ static_assert(offsetof(CarState, pos) == 8 && offsetof(CarState, rot) == 20 && o
               offsetof(CarState, racePct) == 76 && offsetof(CarState, lapPct) == 80 && offsetof(CarState, nisHash) == 84 && offsetof(CarState, nisVote) == 88 && offsetof(CarState, eventHash) == 92 &&
               offsetof(CarState, steer) == 96 && offsetof(CarState, gas) == 100 && offsetof(CarState, nos) == 103 && offsetof(CarState, glare) == 104 &&
               offsetof(CarState, damageZones) == 108 && offsetof(CarState, brokenLights) == 112 &&
-              offsetof(CarState, unused116) == 116 && offsetof(CarState, pursuitFlags) == 118 && offsetof(CarState, unused119) == 119 &&
-              offsetof(CarState, unused120) == 120, "CarState layout changed");
+              offsetof(CarState, unused116) == 116 && offsetof(CarState, pursuitFlags) == 118 && offsetof(CarState, skinSlots) == 119 &&
+              offsetof(CarState, racerCars) == 120, "CarState layout changed");
 static_assert(sizeof(BreakerPacket) == sizeof(PacketHeader) + 16, "BreakerPacket layout changed");
 static_assert(PKT_BREAKER == 29, "packet ids are fixed");
+static_assert(sizeof(RacerDropPacket) == sizeof(PacketHeader) + 8, "RacerDropPacket layout changed");
+static_assert(PKT_RACERDROP == 33, "packet ids are fixed");
 static_assert(sizeof(StatePacket) == 148, "StatePacket layout changed");
 static_assert(CUSTOM_RECORD_SIZE == 0x198, "FECustomizationRecord size changed");
 static_assert(sizeof(CarInfo) == 12 + CUSTOM_RECORD_SIZE, "CarInfo layout changed");

@@ -94,10 +94,12 @@ namespace Paint {
         while (s && *s) x = x * 33u + (uint8_t)*s++;
         return x;
     }
-    // Hash of "DUMMY_WHEEL<n>" for n in 1..12 (0 otherwise), worked out once.
+    // car skin slots (the game's 12, raised to 16)
+    constexpr int kSkinSlots = 16;
+    // Hash of "DUMMY_WHEEL<n>" for n in 1..16 (0 otherwise), worked out once.
     inline uint32_t WheelHash(int n) {
-        static uint32_t tab[13] = {};
-        if (n < 1 || n > 12) return 0;
+        static uint32_t tab[kSkinSlots + 1] = {};
+        if (n < 1 || n > kSkinSlots) return 0;
         if (!tab[n]) {
             char name[16];
             snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
@@ -105,11 +107,29 @@ namespace Paint {
         }
         return tab[n];
     }
-    // Rim slot of a missing rim texture: "DUMMY_WHEEL<n>" with n in 5..12 -> n, else 0. The game ships
-    // only DUMMY_WHEEL1..4; slots 5..12 get a copy of DUMMY_WHEEL1 made at run time.
+    // Hash of "DUMMY_SKIN<n>" for n in 1..16 (0 otherwise), worked out once.
+    inline uint32_t SkinHash(int n) {
+        static uint32_t tab[kSkinSlots + 1] = {};
+        if (n < 1 || n > kSkinSlots) return 0;
+        if (!tab[n]) {
+            char name[16];
+            snprintf(name, sizeof(name), "DUMMY_SKIN%d", n);
+            tab[n] = TexHash(name);
+        }
+        return tab[n];
+    }
+    // Rim slot of a missing rim texture: "DUMMY_WHEEL<n>" with n in 5..16 -> n, else 0. The game ships
+    // only DUMMY_WHEEL1..4; slots 5..16 get a copy of DUMMY_WHEEL1 made at run time.
     inline int ExtraWheelSlot(uint32_t hash) {
-        for (int n = 5; n <= 12; ++n)
+        for (int n = 5; n <= kSkinSlots; ++n)
             if (WheelHash(n) == hash) return n;
+        return 0;
+    }
+    // Skin slot of a missing skin texture: "DUMMY_SKIN<n>" with n in 13..16 -> n, else 0. The game ships
+    // DUMMY_SKIN1..12; slots 13..16 get a copy of DUMMY_SKIN1 made at run time.
+    inline int ExtraSkinSlot(uint32_t hash) {
+        for (int n = 13; n <= kSkinSlots; ++n)
+            if (SkinHash(n) == hash) return n;
         return 0;
     }
 }

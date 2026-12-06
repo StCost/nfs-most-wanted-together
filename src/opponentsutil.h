@@ -104,16 +104,44 @@ namespace Opponents {
     };
 
     // Players' racers come after the event's AI opponents: at most 16 racers (`have` already added) and
-    // 12 composited car skins (us included). When the players don't all fit, AI opponents are dropped
-    // from the end first, one always kept. How many to drop (every game gets the same for the same count).
-    constexpr int kMaxRacers = 16, kSkinSlots = 12;
-    inline int AiOpponentsToDrop(int have, int ai, int players) {
+    // 16 composited car skins (us included; 12 when the game's slots could not be raised: `skinSlots`).
+    // When the players don't all fit, AI opponents are dropped from the end first, one always kept. How
+    // many to drop (every game gets the same for the same count).
+    constexpr int kMaxRacers = 16, kSkinSlots = 16, kGameSkinSlots = 12;
+    inline int AiOpponentsToDrop(int have, int ai, int players, int skinSlots = kSkinSlots) {
         if (ai <= 1 || players <= 0) return 0;
-        int room = kMaxRacers - have - ai, skins = kSkinSlots - 1 - ai;
+        int room = kMaxRacers - have - ai, skins = skinSlots - 1 - ai;
         if (room > skins) room = skins;
         int drop = players - room;
         if (drop > ai - 1) drop = ai - 1;
         return drop > 0 ? drop : 0;
+    }
+
+    // AI racers added after the event's own (`ai`), so the AI side has at least as many cars as the players
+    // (`others` + us; 8 players: 8 AI, 16 racers), or `minAi` (a test's count) when that is more. Only as many
+    // as fit next to the players: at most 16 racers (`have` already added) and 16 skins (us included); none
+    // when the game kept its 12 skin slots (`skinSlots`). Every game gets the same for the same count.
+    // `maxCars`: the racer cars the car-model pool holds (RacerCarsFit, the smallest of every game's), so no
+    // more AI racer is added that the pool would refuse (it would only be knocked out at the start).
+    inline int ExtraAiOpponents(int have, int ai, int others, int minAi = 0, int skinSlots = kSkinSlots, int maxCars = kMaxRacers) {
+        if (ai < 1 || others < 0 || have < 0 || skinSlots < kSkinSlots) return 0;
+        int want = others + 1 > minAi ? others + 1 : minAi;
+        int room = (maxCars < kMaxRacers ? maxCars : kMaxRacers) - have, skins = skinSlots - 1;
+        if (room > skins) room = skins;
+        room -= ai + others;
+        int extra = want - ai;
+        if (extra > room) extra = room;
+        return extra > 0 ? extra : 0;
+    }
+
+    // How many racer cars the car-model pool (CarLoader, `poolBytes` = *0x9B2C64) holds: each racer's car
+    // takes about kRacerCarKB there, a twin of another racer's model as much (measured: 12 racers 76764 KB,
+    // ours alone 6397 KB), less the 512 KB the game keeps back for some loads. 1..16.
+    constexpr int kRacerCarKB = 6400, kPoolReserveKB = 512;
+    inline int RacerCarsFit(uint32_t poolBytes) {
+        int kb = (int)(poolBytes / 1024) - kPoolReserveKB;
+        int n = kb > 0 ? kb / kRacerCarKB : 0;
+        return n < 1 ? 1 : n > kMaxRacers ? kMaxRacers : n;
     }
 
     // A new build of the event's racers: the first racer after a pause, or another event

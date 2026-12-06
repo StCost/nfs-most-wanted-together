@@ -691,7 +691,7 @@ static bool WeStillRace() {
 static bool KnockOutRacingRacer(void* iv);   // game.cpp
 // knocked-out racers given the last race time (below): back in the race (a restart's grid reset clears the
 // knockout) - the time put back to 0, so no later run starts with it
-static uint8_t* g_timeLast[8] = {};
+static uint8_t* g_timeLast[16] = {};
 static void SetTimeLast(uint8_t* ri, float t = 100000.f) {
     *(float*)(ri + 0x150) = t;
     for (uint8_t*& t : g_timeLast) if (t == ri) return;
@@ -877,6 +877,60 @@ static void CoopWinTickImpl(bool connected, const Net::Snapshot& peer) {
     LOG("Race: the other player finished (rank %d there, %d here)", (int)peer.s.finished, rank);
 }
 
+// An AI racer that got no car (the car models' memory full: the game refused it) stood on the list at 0 %
+// for the whole race. It is knocked out at the start instead (the last place, K.O.), on every game: the
+// game that has no car for it tells the others (PKT_RACERDROP), as the racer lists are the same everywhere.
+// A player's racer is never dropped this way. Again after a restart (its grid reset clears the knockout).
+// the car (ISimable) of a racer: GRacerInfo +0 is its handle, looked up as GRaceStatus::GetRacerInfo does (0x5E8B20)
+static void* SimOfRacerInfo(const uint8_t* ri) {
+    uint32_t h = *(const uint32_t*)ri;
+    char* begin = nullptr; int n = 0;
+    if (!h || !Mem::Read(0x92FEB4, begin) || !begin || !Mem::Read(0x92FEBC, n) || n <= 0) return nullptr;
+    char* end = begin + n * 8;
+    char* e = ((char*(__cdecl*)(void*, void*, uint32_t))0x5D51F0)(begin, end, h);
+    uint32_t eh = 0; void* sim = nullptr;
+    if (!e || e < begin || e >= end || !Mem::Read((uintptr_t)e, eh) || eh != h) return nullptr;   // (not found)
+    Mem::Read((uintptr_t)e + 4, sim);
+    return sim;
+}
+static void CarlessRacerTick(bool connected) {
+    uint32_t ev = Game::CurrentEventHash();
+    if (!ev || !RacingMode() || g_oppSlotBase < 0) return;
+    uint8_t restart = 0; Mem::Read(0x91CF28, restart);
+    if (restart) return;
+    char* rs = nullptr;
+    if (!Mem::Read(0x91E000, rs) || !rs) return;
+    uint16_t remote = g_dropRemoteEvent == ev ? g_dropRemote : 0;
+    uint16_t mask = g_carlessSlots | remote;
+    static DWORD sentAt = 0;
+    if (connected && g_carlessSlots && (g_carlessSent != g_carlessSlots || GetTickCount() - sentAt > 3000)) {
+        if (g_carlessSent != g_carlessSlots) LOG("Race: telling the other players: AI racer slots %04X have no car here", (unsigned)g_carlessSlots);
+        g_carlessSent = g_carlessSlots; sentAt = GetTickCount();
+        Net::SendRacerDrop(ev, g_carlessSlots);   // again every 3 s (a game still loading the race resets what it got)
+    }
+    if (!mask) return;
+    int cnt = 0; Mem::Read((uintptr_t)rs + 0x1958, cnt);
+    bool did = false;
+    for (int s = g_oppSlotBase; s < 16 && s < cnt; ++s) {
+        if (!(mask & (1u << s)) || !IsAiOpponent(s - g_oppSlotBase)) continue;
+        uint8_t* ri = (uint8_t*)rs + 0x18 + s * 0x194;
+        if (ri[0x1C] || ri[0x21]) continue;
+        // a car for it here (another game had none): the game's own knockout, the car leaves the race (a client's
+        // copy of a host racer is no longer bound, as HostOpponentOutTick does); no car: the K.O. mark
+        void* sim = SimOfRacerInfo(ri);
+        if (sim) {
+            for (auto& m : g_mirrors)
+                if (m.used && m.racer && m.iv && VCall<void* (__thiscall*)(void*)>(m.iv, IV_GetSimable)(m.iv) == sim) { m.outHere = true; m.iv = nullptr; m.wid = 0; }
+            KnockoutRacerOrig(sim);
+        } else { ri[0x1C] = 1; SetTimeLast(ri); }
+        did = true;
+        const char* nm = *(const char**)(ri + 8);
+        LOG("Race: AI racer slot %d (%s) has no car %s - knocked out (last place)", s, nm && Mem::IsReadable(nm, 1) ? nm : "?",
+            (g_carlessSlots & (1u << s)) ? "here" : "on another player's game");
+    }
+    if (did) ((void(__thiscall*)(void*))0x5FDE80)(rs);   // SortRacers
+}
+
 static void HostOpponentOutTick();   // below: the host's opponents finished / knocked out (client)
 static void DroppedRacerTick();      // game.cpp: the dropped player's racer stays out after a restart
 static void GoneExtraRacersTick();   // game.cpp: the same for each extra player's racer
@@ -890,6 +944,7 @@ void Game::CoopWinTick(bool connected, const Net::Snapshot& peer) {
     __try { CoopWinTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { ExtraFinishTick(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { if (connected) HostOpponentOutTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { CarlessRacerTick(connected); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { DroppedRacerTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { GoneExtraRacersTick(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     __try { OutNoticeTickImpl(connected, peer); } __except (EXCEPTION_EXECUTE_HANDLER) {}

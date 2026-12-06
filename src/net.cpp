@@ -37,6 +37,7 @@ namespace {
     uint32_t    g_becamePrimaryAt[MAX_PLAYERS] = {};   // host: when that extra player took the primary's place
     bool        g_becamePrimary[MAX_PLAYERS] = {};
     NetUtil::EventPlayers g_eventPlayers;   // the other players the current event's AI make room for
+    NetUtil::EventPlayers g_eventMoreAi;    // 1: the current event's races get more AI racers (16 skin slots everywhere)
     SOCKET      g_sock = INVALID_SOCKET;
     sockaddr_in g_peer{};
     bool        g_havePeer = false;     // host: learned from first packet; client: from config
@@ -101,7 +102,7 @@ namespace {
         g_selfSlot = 0; g_hostMaxPlayers = MAX_PLAYERS;
         for (auto& t : g_bubbleAckTick) t = 0;
         for (auto& m : g_becamePrimary) m = false;
-        g_eventPlayers = NetUtil::EventPlayers{};
+        g_eventPlayers = NetUtil::EventPlayers{}; g_eventMoreAi = NetUtil::EventPlayers{};
         g_bubbleSrc = -1; g_bubbleMembers = 0; g_bubbleTick = 0;
     }
     // what we kept from the last peer: a new connection (or another peer) starts without it
@@ -116,7 +117,7 @@ namespace {
     // what the players' games share with the whole group through the host
     bool Grouped(uint8_t type) {
         switch (type) {
-        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER:
+        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER: case PKT_RACERDROP:
         case PKT_RESTART: case PKT_NISSKIP: return true;
         default: return false;
         }
@@ -311,7 +312,7 @@ namespace {
         if (len < (int)sizeof(PacketHeader)) return true;
         switch (((const PacketHeader*)data)->type) {
         case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
-        case PKT_WEATHER: case PKT_BREAKER:
+        case PKT_WEATHER: case PKT_BREAKER: case PKT_RACERDROP:
         case PKT_EVENT: case PKT_ROSTER: case PKT_RACERNAME: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACEPROG:
         case PKT_FOLLOW: case PKT_ROADBLOCK: return false;
         default: return true;
@@ -708,6 +709,8 @@ namespace {
             g_lastEventContext = JoinUtil::ContextFromWire((uint8_t)p->eventId[39]);
             int players = NetUtil::EventPlayersFromWire((uint8_t)p->eventId[38]);
             if (players >= 0) g_eventPlayers.Take(p->eventHash, players, Tick32(), !g_cfg.isHost);
+            int moreAi = NetUtil::EventPlayersFromWire((uint8_t)p->eventId[37]);
+            if (moreAi >= 0) g_eventMoreAi.Take(p->eventHash, moreAi, Tick32(), !g_cfg.isHost);
             g_qr.Received(p->eventHash, p->quickRace[0] == 1 ? p->quickRace + 1 : nullptr);   // passed on with our own invitation too
             g_qrCars.Received(p->eventHash, p->qrCarFor);
             g_lastEventFrom = g_cfg.isHost ? (g_extraFrom ? g_extraFrom : 1) : 0;
@@ -794,6 +797,12 @@ namespace {
             if (p->hitSeq == seen.carHitSeq) return;
             seen.carHitSeq = p->hitSeq;
             if (std::isfinite(p->dv[0]) && std::isfinite(p->dv[1]) && std::isfinite(p->dv[2]) && Net::OnCarHit) Net::OnCarHit(p->id, p->dv);
+            break;
+        }
+        case PKT_RACERDROP: {
+            if (len < (int)sizeof(RacerDropPacket)) return;
+            const RacerDropPacket* p = (const RacerDropPacket*)buf;
+            if (p->eventHash && p->slots && Net::OnRacerDrop) Net::OnRacerDrop(p->eventHash, p->slots);
             break;
         }
         case PKT_BREAKER: {
@@ -1027,7 +1036,7 @@ namespace {
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
         case PKT_EVENT: case PKT_ROSTER:        // host: an event this player started (we join it and invite the rest)
         case PKT_FOLLOW: case PKT_ROADBLOCK:    // host: the group's (relayed above)
-        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP:
+        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACERDROP:
             if (g_cfg.isHost) { g_extraFrom = k; Dispatch(buf, len, from); g_extraFrom = 0; }
             break;
         default: break;   // the extra players don't run traffic for the others
@@ -1408,11 +1417,12 @@ void Net::SendEvent(uint32_t eventHash, const char* eventId, int context) {
     EventPacket p{};
     FillHeader(p.h, PKT_EVENT);
     p.eventHash = eventHash;
-    strncpy_s(p.eventId, sizeof(p.eventId) - 2, eventId ? eventId : "", _TRUNCATE);   // [38] and [39] stay free
+    strncpy_s(p.eventId, sizeof(p.eventId) - 3, eventId ? eventId : "", _TRUNCATE);   // [37], [38] and [39] stay free
     p.eventId[39] = (char)JoinUtil::ContextToWire(context);
     int players = g_eventPlayers.Get(eventHash, Tick32());
     if (players < 0) { players = PlayerCount() - 1; g_eventPlayers.Set(eventHash, players, Tick32()); }
     p.eventId[38] = (char)NetUtil::EventPlayersToWire(players);
+    p.eventId[37] = (char)NetUtil::EventPlayersToWire(g_eventMoreAi.Get(eventHash, Tick32()));   // (0: not decided)
     if (g_qr.ForSend(eventHash, context, p.quickRace + 1)) p.quickRace[0] = 1;
     // our car first, then its name in the invitation: the other game builds our racer only once it has this car
     // (it had built it from the last car it saw - a quick race pick made in the menu came too late)
@@ -1433,6 +1443,8 @@ void Net::SetOwnQuickRace(uint32_t eventHash, const uint8_t* settings) { if (set
 bool Net::ReceivedQuickRace(uint32_t eventHash, uint8_t* out) { return g_qr.ForJoin(eventHash, out); }
 int Net::EventPlayers(uint32_t eventHash) { return g_eventPlayers.Get(eventHash, Tick32()); }
 void Net::SetEventPlayers(uint32_t eventHash, int n) { g_eventPlayers.Set(eventHash, n, Tick32()); }
+int Net::EventMoreAi(uint32_t eventHash) { return g_eventMoreAi.Get(eventHash, Tick32()); }
+void Net::SetEventMoreAi(uint32_t eventHash, int on) { g_eventMoreAi.Set(eventHash, on, Tick32()); }
 int Net::LastEventContext() { return g_lastEventContext; }
 int Net::LastEventFrom() { return g_lastEventFrom; }
 int Net::LastRosterFrom() { return g_lastRosterFrom; }
@@ -1773,7 +1785,7 @@ void Net::Test_Reset() {
     ResetRemotes();
     Net::OnTraffic = nullptr; Net::OnTrailers = nullptr; Net::OnEvent = nullptr; Net::OnRoster = nullptr;
     Net::OnRacerName = nullptr; Net::OnRestart = nullptr; Net::OnNisSkip = nullptr; Net::OnRoadblock = nullptr;
-    Net::OnFollow = nullptr; Net::OnBreaker = nullptr;
+    Net::OnFollow = nullptr; Net::OnBreaker = nullptr; Net::OnRacerDrop = nullptr;
     g_extraFrom = g_relayFrom = 0;
     g_gridSlotEvent = g_gridSlotTick = 0; memset(g_gridSlot, 0, sizeof(g_gridSlot)); g_gridSlotRacer = false;
     Net::LocalClockMs = &Net::NowMs;
@@ -1900,6 +1912,14 @@ void Net::SendCarHold(uint16_t id, bool last, const float* pos, const float* rot
     SendToCarOwner(owner, &p, sizeof(p), last ? 2 : 1);
 }
 
+void (*Net::OnRacerDrop)(uint32_t, uint16_t) = nullptr;
+void Net::SendRacerDrop(uint32_t eventHash, uint16_t slots) {
+    if (!g_stats.connected) return;
+    RacerDropPacket p{};
+    FillHeader(p.h, PKT_RACERDROP);
+    p.eventHash = eventHash; p.slots = slots;
+    for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));
+}
 void (*Net::OnBreaker)(const float*, float) = nullptr;
 void Net::SendBreaker(const float* pos, float radius) {
     if (!g_stats.connected) return;

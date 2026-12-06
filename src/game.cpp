@@ -291,8 +291,9 @@ namespace {
     // the opponents it built (model + tuning, in construction order) and the other game builds the same.
     // role: CoopRace::RacerRole (rival / helper / normal) the sender marked (kRoleUnknown from 1.7.9 and older)
     struct RosterEntry { uint32_t key; bool hasCustom; char name[24]; uint8_t custom[0x198]; int role; };
-    RosterEntry g_localRoster[8];  int g_localRosterN = 0;     // AI racers built here since the last event
-    RosterEntry g_peerRoster[8];   int g_peerRosterN = 0;      // received from the peer
+    constexpr int kMaxRoster = 16;
+    RosterEntry g_localRoster[kMaxRoster];  int g_localRosterN = 0;     // AI racers built here since the last event
+    RosterEntry g_peerRoster[kMaxRoster];   int g_peerRosterN = 0;      // received from the peer
     DWORD    g_peerRosterAt = 0;
     bool     g_usePeerRoster = false;  int g_peerRosterNext = 0;
     bool     PeerRosterFresh() { return g_peerRosterN > 0 && GetTickCount() - g_peerRosterAt < 5000; }
@@ -1059,6 +1060,27 @@ namespace {
     int      g_racerBuilds = 0;         // AI racer cars built since the racer list was made
     int      g_xOppFirst = -1, g_xOppN = 0;   // the other players' opponent indexes
     int      g_peerOpp = -1;                  // the partner's racer (not a rival race): added after the event's opponents
+    int      g_xAiFirst = -1, g_xAiN = 0;     // more AI racers than the event's (as many AI as players): their opponent indexes
+    int      g_xAiSrcN = 0;                   // ... built as the models of the event's first g_xAiSrcN AI racers
+    // AI racers that got no car here (the car memory full): knocked out on every game (CarlessRacerTick)
+    int      g_oppSlotBase = -1;              // GRacerInfo slot of opponent 0 (the humans come first)
+    int      g_replacedOpp = -1;              // the opponent built as the other player's car (no racer list of its own: opponent 0)
+    uint16_t g_carlessSlots = 0, g_carlessSent = 0;   // by GRacerInfo slot: no car here / told the others
+    uint32_t g_carlessEvent = 0;                      // ... in this event
+    uint16_t g_dropRemote = 0; uint32_t g_dropRemoteEvent = 0;   // the other games' carless AI racers
+    int      g_skinSlots = Opponents::kGameSkinSlots;   // car skin slots: 16 once InstallSkinSlots raised them, else the game's 12
+    // the racer cars our car-model pool holds (*0x9B2C64, set at boot; budget.inl), 0 before the game made it
+    int RacerCarsHere() {
+        uint32_t pool = 0;
+        if (!Mem::Read(0x9B2C64, pool) || pool < 1024 * 1024) return 0;
+        return Opponents::RacerCarsFit(pool);
+    }
+    // test switch (dev builds, env MWT_TEST_MIN_AI=N, the same on every game): at least N AI racers
+    int TestMinAi() {
+        static int n = -1;
+        if (n < 0) { char b[8] = {}; n = DEV_ON(true) && GetEnvironmentVariableA("MWT_TEST_MIN_AI", b, sizeof b) ? atoi(b) : 0; if (n > 0) LOG("TEST: at least %d AI racers (MWT_TEST_MIN_AI)", n); }
+        return n;
+    }
     int      g_xOppPlayer[MAX_PLAYERS] = {};  // ... and whose each one is (Net slot)
     int      g_xRacerSlot[MAX_PLAYERS] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // GRacerInfo slot by Net slot
     void*    g_xRacerIv[MAX_PLAYERS] = {};    // their racer cars by Net slot
@@ -1068,6 +1090,7 @@ namespace {
     bool     g_bossRivalHasRec = false;
     uint8_t  g_bossRivalRec[0x198];
     uint8_t  g_helperRec[0x198];        // the helper's record (the game copies it while building the car)
+    uint8_t  g_twinRec[0x198];          // a more AI racer's record (a copy of an event AI racer's)
     // GRacerInfo slot of a racer info (GRaceStatus+0x18 + n*0x194), -1 = none
     int RacerSlotOfInfo(void* ri) {
         char* rs = nullptr;
@@ -1075,6 +1098,16 @@ namespace {
         intptr_t off = (char*)ri - (rs + 0x18);
         if (off < 0 || off % 0x194 || off / 0x194 > 15) return -1;
         return (int)(off / 0x194);
+    }
+    // an AI racer's opponent index (not a player's racer slot, not a rival race's rival)
+    bool IsAiOpponent(int i) {
+        if (i < 0) return false;
+        if (g_peerOpp >= 0 && i == g_peerOpp) return false;
+        if (g_replacedOpp >= 0 && i == g_replacedOpp) return false;
+        if (g_partnerOn && i == g_partnerOpp) return false;
+        if (g_xOppN > 0 && i >= g_xOppFirst && i < g_xOppFirst + g_xOppN) return false;
+        if (g_bossRaceOn && !(g_helperOn && i >= g_helperOpp && i < g_helperOpp + g_helperN)) return false;
+        return true;
     }
     int RacerRoleOfSlot(int slot) {
         if (g_helperOn && slot >= 0)
@@ -1191,6 +1224,12 @@ namespace {
         if (seeded) { uint32_t s = Opponents::NameSeed(hash, slot); Mem::Write(RandomSeed, s); }
         ((void(__thiscall*)(void*))ChooseNameFn)(ri);
         if (seeded) Mem::Write(RandomSeed, saved);
+        if (DEV_ON(true)) {
+            const char* nm = nullptr; int cnt = -1; char* rs = nullptr;
+            Mem::Read((uintptr_t)ri + 8, nm);
+            if (Mem::Read(0x91E000, rs) && rs) Mem::Read((uintptr_t)rs + 0x1958, cnt);
+            LOG("Race: racer slot %d named %s (seed %s, %d racers listed)", slot, nm && Mem::IsReadable(nm, 1) ? nm : "?", seeded ? "event + slot" : "the game's", cnt);
+        }
     }
 }
 
@@ -1281,6 +1320,34 @@ static void InstallStandingsRows() {
     if (!done) LOG("Race: standings rows code isn't the expected one - the list shows places 1-4");
 }
 
+// a racer's car built or not (racerIdx = its opponent index): an AI racer without one is knocked out (CarlessRacerTick)
+static void NoteRacerCar(int racerIdx, bool built) {
+    if (racerIdx < 0 || g_oppSlotBase < 0) return;
+    int slot = g_oppSlotBase + racerIdx;
+    if (slot >= 16) return;
+    if (built) {   // built (again): it has a car now
+        g_carlessSlots &= (uint16_t)~(1u << slot);
+        if (DEV_ON(true)) __try {
+            uint32_t pool = 0; Mem::Read(0x9B2C64, pool);
+            LOG("Race: racer slot %d's car built - car models %u KB of %u KB", slot, ((uint32_t(__cdecl*)())0x683C80)() / 1024, pool / 1024);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return;
+    }
+    if (IsAiOpponent(racerIdx)) {
+        g_carlessSlots |= (uint16_t)(1u << slot);
+        if (g_localRosterN < kMaxRoster) {   // its place in the roster (key 0: the game that joins keeps its own pick there)
+            RosterEntry& r = g_localRoster[g_localRosterN++];
+            r = RosterEntry{}; r.role = RacerRoleOfSlot(slot);
+        }
+        LOG("Race: AI racer (opponent %d, racer slot %d) got no car here - it is knocked out at the start, on every game", racerIdx, slot);
+    } else LOG("Race: a player's racer (opponent %d) got no car here", racerIdx);
+}
+// test switch (dev builds, env MWT_TEST_NOCAR=N on one game): opponent N gets no car there, as if the budget refused it
+static int TestNoCar() {
+    static int n = -2;
+    if (n == -2) { char b[8] = {}; n = DEV_ON(true) && GetEnvironmentVariableA("MWT_TEST_NOCAR", b, sizeof b) ? atoi(b) : -1; }
+    return n;
+}
 static void* __cdecl hk_VehicleConstruct(SimParam p) {
     using Fn = void* (__cdecl*)(SimParam);
     VehicleParams* vp = (VehicleParams*)p.mData;
@@ -1292,6 +1359,11 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
             if (BossRaceStarting()) ++g_bossRacerBuilds;    // (the helper and partner indexes count every racer)
             return BuildExtraRacer(p, vp, g_xOppPlayer[idx - g_xOppFirst]);
         }
+    }
+    if (DEV_ON(true) && vp && vp->carClass == DRV_RACER && racerIdx >= 0 && racerIdx == TestNoCar()) {
+        LOG("TEST: opponent %d gets no car here (MWT_TEST_NOCAR)", racerIdx);
+        NoteRacerCar(racerIdx, false);
+        return nullptr;
     }
     if (vp && vp->carClass == DRV_NIS && vp->carType) { LOG("Race: cutscene car built, model %08X", vp->carType); LogCarBody("cutscene car", vp->carType, vp->customization); }
     // the partner's racer: the opponent added for them (hk_NumOpponents), else (a race built without that
@@ -1305,6 +1377,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
             vp->matched = nullptr;
             replaced = true;
             g_racerReplacedThisLoad = true;
+            g_replacedOpp = racerIdx;   // a player's racer: never knocked out as a carless AI racer
         }
     }
 
@@ -1345,7 +1418,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
         // in for this event since (the rival's next race starts by itself, the roster may come late)
         const RosterEntry* pe = nullptr;
         if (g_helperPeerRoster || (g_joiningEvent && PeerRosterFresh())) {
-            int roles[8]; int n = g_peerRosterN < 8 ? g_peerRosterN : 8;
+            int roles[kMaxRoster]; int n = g_peerRosterN < kMaxRoster ? g_peerRosterN : kMaxRoster;
             for (int i = 0; i < n; ++i) roles[i] = g_peerRoster[i].role;
             int k = CoopRace::RosterHelperEntry(roles, n, g_helperOpp, helperNth);
             if (k >= 0) pe = &g_peerRoster[k];
@@ -1381,11 +1454,28 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
         }
     }
 
+    // the more AI racers (as many AI as players): the model and parts of one of the event's own AI racers
+    // built just before (already loaded: the car models' memory holds ~12 different models, and a 13th
+    // was refused - the other player's racer among them). The game that joins gets them in the roster.
+    bool extraAi = vp && vp->carClass == DRV_RACER && !replaced && !boss && g_xAiN > 0 && racerIdx >= g_xAiFirst && racerIdx < g_xAiFirst + g_xAiN;
+    bool fromTwin = false; int twinOf = -1;
+    uint32_t tKey = 0; void* tCustom = nullptr; void* tMatched = nullptr;
+    if (extraAi && !fromRoster) {
+        int built = g_localRosterN < g_xAiSrcN ? g_localRosterN : g_xAiSrcN;
+        twinOf = built > 0 ? (racerIdx - g_xAiFirst) % built : -1;
+        if (twinOf >= 0 && g_localRoster[twinOf].hasCustom) {
+            tKey = vp->carType; tCustom = vp->customization; tMatched = vp->matched;
+            memcpy(g_twinRec, g_localRoster[twinOf].custom, sizeof(g_twinRec));
+            vp->carType = g_localRoster[twinOf].key; vp->customization = g_twinRec; vp->matched = nullptr;
+            fromTwin = true;
+        }
+    }
+
     // fixed opponents: the ones this event was first built with here (not over the other player's roster,
-    // their car, or a rival race's own racers)
+    // their car, a rival race's own racers, or the more AI racers)
     bool fromBook = false; int oppIdx = -1; uint32_t oppHash = 0;
     uint32_t bKey = 0; void* bCustom = nullptr; void* bMatched = nullptr;
-    if (vp && vp->carClass == DRV_RACER && !replaced && !boss && g_cfg.fixedOpponents) {
+    if (vp && vp->carClass == DRV_RACER && !replaced && !boss && !extraAi && g_cfg.fixedOpponents) {
         __try {
             OppBookLoad();
             oppHash = OppEventNow();
@@ -1404,6 +1494,11 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
     }
 
     void* simable = ((Fn)Addr::PVehicleConstruct)(p);
+    if (fromTwin && !simable) {
+        LOG("Race: more AI racer (opponent %d) as opponent %d's model %08X not built - the game's pick instead", racerIdx, twinOf, vp->carType);
+        vp->carType = tKey; vp->customization = tCustom; vp->matched = tMatched; fromTwin = false;
+        simable = ((Fn)Addr::PVehicleConstruct)(p);
+    } else if (fromTwin) LOG("Race: more AI racer (opponent %d) built as opponent %d's model %08X", racerIdx, twinOf, vp->carType);
     if (fromBook && !simable) {
         LOG("Race: fixed opponent %d (model %08X) not loaded here - the game's pick instead", oppIdx, vp->carType);
         vp->carType = bKey; vp->customization = bCustom; vp->matched = bMatched; fromBook = false;
@@ -1443,7 +1538,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
         }
     }
     // remember what we built, to send it when this game starts the event
-    if (simable && vp && vp->carClass == DRV_RACER && !replaced && g_localRosterN < 8) {
+    if (simable && vp && vp->carClass == DRV_RACER && !replaced && g_localRosterN < kMaxRoster) {
         RosterEntry& r = g_localRoster[g_localRosterN++];
         r.key = vp->carType;
         r.hasCustom = vp->customization != nullptr;
@@ -1479,6 +1574,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
                           (fabsf(g_peerSlot[0]) + fabsf(g_peerSlot[1]) + fabsf(g_peerSlot[2])) > 1.f;   // 0,0,0: not placed yet (read later)
         if (g_peerSlotValid) LOG("Race: the other player's grid slot %.1f %.1f %.1f", g_peerSlot[0], g_peerSlot[1], g_peerSlot[2]);
     }
+    if (vp && vp->carClass == DRV_RACER) NoteRacerCar(racerIdx, simable != nullptr);
     return simable;
 }
 
@@ -2658,7 +2754,8 @@ std::string Game::DebugRacers() {
     char* rs = nullptr;
     if (!Mem::Read(0x91E000, rs) || !rs) return "racers: no race";
     std::string r = "racers:";
-    for (int i = 0; i < 8; ++i) {
+    int cnt = 16; Mem::Read((uintptr_t)rs + 0x1958, cnt);
+    for (int i = 0; i < cnt && i < 16; ++i) {
         uintptr_t ri = (uintptr_t)rs + 0x18 + i * 0x194;
         const char* nm = nullptr; int rank = 0; float pct = 0; uint8_t fin = 0; uint32_t outs = 0;
         if (!Mem::Read(ri + 8, nm) || !nm || !Mem::IsReadable(nm, 1)) break;

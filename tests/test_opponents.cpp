@@ -63,13 +63,60 @@ TEST(opponents_new_build) {
 }
 
 TEST(opponents_ai_dropped_for_players_that_dont_fit) {
+    CHECK_EQ(kSkinSlots, 16);
     CHECK_EQ(AiOpponentsToDrop(1, 3, 7), 0);        // 3 AI + 8 players: 11 skins, fits
-    CHECK_EQ(AiOpponentsToDrop(1, 5, 7), 1);        // 5 AI: 6 skins free, one AI makes room
-    CHECK_EQ(AiOpponentsToDrop(1, 7, 7), 3);
-    CHECK_EQ(AiOpponentsToDrop(1, 10, 7), 6);
+    CHECK_EQ(AiOpponentsToDrop(1, 7, 7), 0);        // 7 AI + 8 players: 15, fits
+    CHECK_EQ(AiOpponentsToDrop(1, 8, 7), 0);        // 8 AI + 8 players: 16 skins, fits (no AI dropped any more)
+    CHECK_EQ(AiOpponentsToDrop(1, 9, 7), 1);        // 9 AI: one makes room
+    CHECK_EQ(AiOpponentsToDrop(1, 12, 7), 4);
     CHECK_EQ(AiOpponentsToDrop(10, 6, 7), 5);       // one AI always stays
     CHECK_EQ(AiOpponentsToDrop(1, 1, 7), 0);
     CHECK_EQ(AiOpponentsToDrop(1, 0, 7), 0);
     CHECK_EQ(AiOpponentsToDrop(1, 6, 0), 0);
     CHECK_EQ(AiOpponentsToDrop(10, 5, 3), 2);       // racer room (16) is the limit here
+    // the game's 12 slots (not raised): as before
+    CHECK_EQ(AiOpponentsToDrop(1, 3, 7, kGameSkinSlots), 0);
+    CHECK_EQ(AiOpponentsToDrop(1, 5, 7, kGameSkinSlots), 1);
+    CHECK_EQ(AiOpponentsToDrop(1, 10, 7, kGameSkinSlots), 6);
+}
+
+TEST(opponents_pool_caps_more_ai) {
+    // the car model pool: 82768 KB (MWT's +32 MB) holds 12 racer cars, the game's 50000 KB 7
+    CHECK_EQ(RacerCarsFit(82768u * 1024), 12);
+    CHECK_EQ(RacerCarsFit(50000u * 1024), 7);
+    CHECK_EQ(RacerCarsFit(0), 1);
+    CHECK_EQ(RacerCarsFit(0xFFFFFFFFu), kMaxRacers);
+    CHECK_EQ(ExtraAiOpponents(1, 3, 7, 0, kSkinSlots, 12), 1);    // 8 players + 3 AI = 11: 1 more -> 12 cars
+    CHECK_EQ(ExtraAiOpponents(1, 3, 1, 14, kSkinSlots, 12), 7);   // a test's 14 AI, 2 players: 12 cars
+    CHECK_EQ(ExtraAiOpponents(1, 3, 8, 0, kSkinSlots, 12), 0);    // the players fill it: none
+    CHECK_EQ(ExtraAiOpponents(1, 3, 7, 0, kSkinSlots, 20), 5);    // past 16: 16 still the limit
+    for (int cars = 1; cars <= 16; ++cars)
+        for (int others = 0; others < 8; ++others)
+            for (int ai = 1; ai <= 8; ++ai) {
+                int x = ExtraAiOpponents(1, ai, others, 14, kSkinSlots, cars);
+                CHECK(x == 0 || 1 + ai + others + x <= cars);
+            }
+}
+
+TEST(opponents_as_many_ai_as_players) {
+    // (have = 1: us; others = the other players)
+    CHECK_EQ(ExtraAiOpponents(1, 3, 7), 5);         // 8 players, 3 AI: 5 more -> 8 AI, 16 racers
+    CHECK_EQ(ExtraAiOpponents(1, 1, 7), 7);         // a 1-opponent event too
+    CHECK_EQ(ExtraAiOpponents(1, 8, 7), 0);         // the event has 8 already
+    CHECK_EQ(ExtraAiOpponents(1, 9, 7), 0);         // more AI than players: none added
+    CHECK_EQ(ExtraAiOpponents(1, 3, 1), 0);         // 2 players, 3 AI
+    CHECK_EQ(ExtraAiOpponents(1, 1, 1), 1);         // 2 players, 1 AI: 2 AI
+    CHECK_EQ(ExtraAiOpponents(1, 3, 4), 2);         // 5 players: 5 AI
+    CHECK_EQ(ExtraAiOpponents(1, 3, 0), 0);         // alone
+    CHECK_EQ(ExtraAiOpponents(1, 0, 7), 0);         // an event without AI racers stays without
+    for (int others = 0; others < 8; ++others)      // never past 16 racers
+        for (int ai = 1; ai <= 8; ++ai)
+            CHECK(1 + ai + ExtraAiOpponents(1, ai, others) + others <= kMaxRacers);
+    CHECK_EQ(ExtraAiOpponents(5, 3, 7), 1);         // racer room is the limit
+    CHECK_EQ(ExtraAiOpponents(1, 3, 1, 14), 11);    // a test's minimum: 2 players + 14 AI = 16
+    CHECK_EQ(ExtraAiOpponents(1, 3, 1, 20), 11);    // ... never past 16
+    CHECK_EQ(ExtraAiOpponents(1, 3, 7, 2), 5);      // the players' count wins over a smaller minimum
+    CHECK_EQ(ExtraAiOpponents(1, 3, -1), 0);
+    CHECK_EQ(ExtraAiOpponents(1, 3, 7, 0, kGameSkinSlots), 0);   // skin slots not raised: no more AI
+    CHECK_EQ(ExtraAiOpponents(1, 1, 1, 14, kGameSkinSlots), 0);
 }

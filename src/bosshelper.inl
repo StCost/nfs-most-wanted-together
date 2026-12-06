@@ -58,6 +58,37 @@ namespace {
         const char* id = ((const char*(__thiscall*)(void*))0x5FBA70)(parms);
         return id && Mem::IsReadable(id, 4) && Prologue::IsPrologueEvent(id);
     }
+    // The car skin slots a race of this event may fill: 16 only when every game has them (each sends its
+    // count with its car state); the game that starts the event decides and the others follow (it comes with
+    // the event), so every game builds the same racer list. Else the game's 12, as before. With them comes
+    // how many racer cars the smallest car-model pool of all games holds (each sends it too), so the more AI
+    // racers stop there: no AI racer is added that a pool would refuse.
+    int EventMoreAiDecide(uint32_t hash) {
+        int more = hash ? Net::EventMoreAi(hash) : -1;
+        if (more >= 0) return more;
+        bool all = g_skinSlots >= Opponents::kSkinSlots;
+        int cars = RacerCarsHere();
+        if (cars < 1) all = false;
+        auto take = [&](const Net::Snapshot& s) {
+            if (!(s.valid && s.s.skinSlots >= Opponents::kSkinSlots && s.s.racerCars > 0)) all = false;
+            else if (s.s.racerCars < cars) cars = s.s.racerCars;
+        };
+        if (all && Net::Stats().connected) take(Net::Latest());
+        for (int k = 1; all && k < MAX_PLAYERS; ++k) if (Net::ExtraConnected(k)) take(Net::ExtraLatest(k));
+        more = all ? cars : 0;
+        if (hash) Net::SetEventMoreAi(hash, more);
+        if (all) LOG("Race: car skin slots for this event: 16 (every game has 16), up to %d racer cars (the smallest car model pool)", cars);
+        else LOG("Race: car skin slots for this event: 12 (not every game has 16 and a car pool count)");
+        return more;
+    }
+    int SharedSkinSlots(uint32_t hash) {
+        return EventMoreAiDecide(hash) && g_skinSlots >= Opponents::kSkinSlots ? Opponents::kSkinSlots : Opponents::kGameSkinSlots;
+    }
+    // the racer cars a race of this event may have (more AI racers stop there; 16 without more AI racers)
+    int SharedRacerCars(uint32_t hash) {
+        int more = EventMoreAiDecide(hash);
+        return more > 0 ? more : Opponents::kMaxRacers;
+    }
     int BossNumOpponents(void* parms, int n) {
         g_helperOn = false; g_helperOpp = -1; g_helperSlot = -1; g_helperN = 0; g_bossRacerBuilds = 0; g_helperPeerRoster = false;
         for (int h = 0; h < MAX_PLAYERS; ++h) g_helperSlots[h] = -1;
@@ -73,10 +104,12 @@ namespace {
             char* rs = RaceStatusPtr();
             int have = 0;
             // one helper for each player but one, so the rival's side has as many cars as the players
-            // (the players come first: a rival race composites 10 car skins, us, the rival and every player included)
+            // (the players come first: a rival race composites 14 car skins, us, the rival and every player
+            // included - its intro shows 2 more cars)
             int players = linked ? Net::PlayerCount() : 1;
             int helpers = helper ? (players > 2 ? players - 1 : 1) : 0;
-            if (helpers > 10 - n - players) helpers = 10 - n - players;
+            int ss = SharedSkinSlots(EventHashOf(parms));
+            if (helpers > ss - 2 - n - players) helpers = ss - 2 - n - players;
             if (helpers < 0) helpers = 0;
             if (helper && helpers < 1) helpers = 1;
             if (!rs || !Mem::Read((uintptr_t)rs + 0x1958, have) || have < 0) return n;
@@ -93,17 +126,33 @@ namespace {
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_helperOn = false; return n; }
     }
     // The event's AI opponents stay (3+ players that don't fit: the last ones make room, the same in every
-    // game): the players' racers are added after them (and after a rival race's helper / partner slots),
+    // game). The players' racers are added after them (and after a rival race's helper / partner slots),
+    // and with more players than AI opponents more AI racers come last (as many AI as players: 8 players
+    // race 8 AI; built as models the event's AI already loaded, hk_VehicleConstruct; the game that joins
+    // builds the starter's from its roster) - the players' racers first, should the car memory run out.
     // so every game keeps the same AI racers on the same slots. First the
     // partner's (2+ players; built as their car by hk_VehicleConstruct), then one for each other player in
     // Net slot order (3+; every game gives the same opponent indexes to the same number of players).
-    // At most 16 racers and 12 composited car skins (us included; a rival race's intro shows 2 more cars).
+    // At most 16 racers and 16 composited car skins (us included; a rival race's intro shows 2 more cars).
     // Any player may start the race: the host passes it on to everyone (event.inl), and every game adds the
     // same players' slots.
     int __fastcall hk_NumOpponents(void* parms, void*) {
         int n = ((int(__thiscall*)(void*))NumOppFn)(parms);
         int total = BossNumOpponents(parms, n);
-        g_racerBuilds = 0; g_xOppFirst = -1; g_xOppN = 0; g_peerOpp = -1;
+        g_racerBuilds = 0; g_xOppFirst = -1; g_xOppN = 0; g_peerOpp = -1; g_xAiFirst = -1; g_xAiN = 0; g_xAiSrcN = 0;
+        {   // the cars without a car stay known for the event (a restart may build no cars), until it changes
+            uint32_t evh = parms ? EventHashOf(parms) : 0;
+            if (evh != g_carlessEvent) { g_carlessEvent = evh; g_carlessSlots = 0; }
+            g_carlessSent = 0; g_dropRemote = 0;   // the others tell theirs again for this build (every 3 s while racing)
+            g_replacedOpp = -1;
+        }
+        g_oppSlotBase = -1;
+        auto withMoreAi = [](int end) {   // the more AI racers after everyone else
+            if (g_xAiN <= 0) return end;
+            g_xAiFirst = end;
+            LOG("Race: %d more AI racer(s) as many AI as players (opponents %d..%d, after the players' racers)", g_xAiN, end, end + g_xAiN - 1);
+            return end + g_xAiN;
+        };
         for (int k = 0; k < MAX_PLAYERS; ++k) { g_xRacerSlot[k] = -1; if (g_xRacerIv[k]) ForgetCar(g_xRacerIv[k]); g_xRacerIv[k] = nullptr; }
         __try {
             bool linked = Net::Stats().connected && g_coopLinked;
@@ -111,7 +160,9 @@ namespace {
             char* rs = RaceStatusPtr();
             int have = 0;
             if (!rs || !Mem::Read((uintptr_t)rs + 0x1958, have) || have < 0) return total;
-            int room = 16 - have - total, skins = (g_bossRaceOn ? 12 - 2 : 12) - 1 - total;
+            g_oppSlotBase = have;
+            int ss = SharedSkinSlots(EventHashOf(parms));
+            int room = Opponents::kMaxRacers - have - total, skins = (g_bossRaceOn ? ss - 2 : ss) - 1 - total;
             if (room > skins) room = skins;
             int added = 0;
             bool partnerWants = !g_partnerOn && g_cfg.ghostEnabled && Net::PeerCar() && !BossRaceStarting() && !PrologueRaceStarting();
@@ -122,37 +173,51 @@ namespace {
                 int players = Net::EventPlayers(hash);
                 if (players < 0) players = Net::PlayerCount() - 1;
                 Net::SetEventPlayers(hash, players);     // (a restart of it leaves out the same)
-                int drop = players >= 2 ? Opponents::AiOpponentsToDrop(have, n, players) : 0;
+                int drop = players >= 2 ? Opponents::AiOpponentsToDrop(have, n, players, ss) : 0;
                 if (drop) {
                     total -= drop; room += drop;
                     LOG("Race: %d of the event's %d AI opponent(s) left out to make room for the players", drop, n);
                 }
+                int cars = SharedRacerCars(hash);
+                int extra = (drop || players < 1) ? 0 : Opponents::ExtraAiOpponents(have, n, players, TestMinAi(), ss, cars);
+                if (extra) {
+                    g_xAiN = extra; g_xAiSrcN = total; room -= extra;
+                    LOG("Race: %d more AI racer(s) for %d players, after the event's %d and the players' racers (%d racer cars at most: car model pool)", extra, players + 1, n, cars);
+                } else if (!drop && players >= 1 && Opponents::ExtraAiOpponents(have, n, players, TestMinAi(), ss) > 0)
+                    LOG("Race: no more AI racers - the car model pool holds %d racer cars", cars);
             }
             // the partner's racer (a rival race has its own slot for them: BossNumOpponents)
             if (room > 0 && partnerWants) {
                 g_peerOpp = total; ++added;
                 LOG("Race: the other player's racer = opponent %d, after the event's %d", g_peerOpp, total);
             }
-            if (Net::PlayerCount() < 3) return total + added;
+            if (Net::PlayerCount() < 3) return withMoreAi(total + added);
             int m = 0, want = 0;
             for (int k = 1; k < MAX_PLAYERS; ++k) {
                 if (!Net::ExtraConnected(k) || !Net::ExtraCar(k)) continue;
                 ++want;
                 if (m < room - added) g_xOppPlayer[m++] = k;
             }
-            if (!m) { if (want) LOG("Race: no racer slot free for the %d other player(s)", want); return total + added; }
+            if (!m) { if (want) LOG("Race: no racer slot free for the %d other player(s)", want); return withMoreAi(total + added); }
             g_xOppFirst = total + added; g_xOppN = m;
             LOG("Race: %d racer slot(s) for the other players (opponents %d..%d%s)", m, g_xOppFirst,
                 g_xOppFirst + m - 1, want > m ? ", the rest don't fit" : "");
             if (have + g_xOppFirst + m > 4)   // the HUD's standings list has 4 rows (InstallStandingsRows)
                 LOG("Race: %d racers - the standings list shows %s", have + g_xOppFirst + m,
                     g_standingsRows ? "the leader and the places around ours" : "places 1-4");
-            return total + added + m;
-        } __except (EXCEPTION_EXECUTE_HANDLER) { g_xOppN = 0; g_peerOpp = -1; return total; }
+            return withMoreAi(total + added + m);
+        } __except (EXCEPTION_EXECUTE_HANDLER) { g_xOppN = 0; g_peerOpp = -1; g_xAiN = 0; g_xAiFirst = -1; return total; }
     }
     void* __fastcall hk_GetOpponent(void* parms, void*, int i) {
         bool isHelper = g_helperOn && i >= g_helperOpp && i < g_helperOpp + g_helperN, isPartner = (g_partnerOn && i == g_partnerOpp) || (g_peerOpp >= 0 && i == g_peerOpp);
         int xk = (g_xOppN > 0 && i >= g_xOppFirst && i < g_xOppFirst + g_xOppN) ? g_xOppPlayer[i - g_xOppFirst] : -1;
+        if (g_xAiN > 0 && i >= g_xAiFirst && i < g_xAiFirst + g_xAiN) {   // one more AI racer (none in the event's list)
+            int slot = -1; char* rs = RaceStatusPtr();
+            if (rs) Mem::Read((uintptr_t)rs + 0x1958, slot);
+            uint32_t ph = ((uint32_t(__cdecl*)(const char*))0x4549B0)("character_smart");
+            LOG("Race: more AI racer %d = opponent %d, racer slot %d", i - g_xAiFirst + 1, i, slot);
+            return ((void*(__cdecl*)(uint32_t))0x5E1880)(ph);
+        }
         if (!isHelper && !isPartner && xk < 0) return ((void*(__thiscall*)(void*, int))GetOppFn)(parms, i);
         char* rs = RaceStatusPtr();
         int slot = -1;
@@ -262,7 +327,9 @@ namespace {
 
 // The game composites a racer's paint and vinyls into one of 4 skin slots (DUMMY_SKIN1..4, picked from a
 // bit mask at 0x75D2A0; slots 5..12 are only used in its pre-composited mode). A race with every AI racer
-// and every player needs more, so all 12 are used. Slots 5+ hold smaller textures: the compositor
+// and every player needs more: 16 (8 players + 8 AI). The free-slot mask (0x903690, starts 0xFFF) gets
+// bits 13..16 too; the game ships DUMMY_SKIN1..12 only, so 13..16 are copies made at run time (below).
+// Slots 5..12 hold smaller textures: the compositor
 // (0x73B010) caches the pixel indexes of the paint regions from the first texture it saw (table 0x9AF288,
 // counts 0x9B0A1C, flag 0x9B0A18) and writing them into a smaller one went past it (crash). A texture of
 // other dimensions gets its own indexes for that one composite; the cached ones are put back after.
@@ -292,11 +359,12 @@ namespace {
         return r;
     }
 }
-// Rim paint of the racers in skin slots 5..12. CompositeRim 0x7535E0 paints a racer's rim into DUMMY_WHEEL<slot>,
-// but the game ships only DUMMY_WHEEL1..4 (CARS\TEXTURES.BIN): a car in slots 5..12 (raised above) had no rim
+// Rim paint of the racers in skin slots 5..16. CompositeRim 0x7535E0 paints a racer's rim into DUMMY_WHEEL<slot>,
+// but the game ships only DUMMY_WHEEL1..4 (CARS\TEXTURES.BIN): a car in slots 5..16 (raised above) had no rim
 // texture to paint and drew the raw rim template - bare discs (with 3 AI racers the partner's racer got slot 5).
+// Likewise DUMMY_SKIN13..16 (the game ships 1..12): a copy of DUMMY_SKIN1 (the size of slots 1..4).
 // GetTextureInfo 0x503400 asks an empty stub 0x6CB320 (called at 0x503498) for a name no loaded pack has; we
-// answer there with a copy of DUMMY_WHEEL1 under the missing name, made once per slot and kept for the game:
+// answer there with a copy of DUMMY_WHEEL1 / DUMMY_SKIN1 under the missing name, made once per slot and kept:
 //  TextureInfo (0x7C; +0 PlatInfo*, +0x0C name[24], +0x24 hash, +0x44/+0x46 w/h, +0x4A bits) and its own
 //  PlatInfo (+0/+4 list node, +0x14 D3DFORMAT, +0x18 IDirect3DTexture9*; see CreateD3DTexture 0x6DDD90) with
 //  its own managed D3D texture of the same size, format and levels, pixels copied. The compositor writes the
@@ -305,9 +373,10 @@ namespace {
     constexpr uintptr_t TexStubCall = 0x503498, TexStubFn = 0x6CB320, GetTextureInfoFn = 0x503400;
     constexpr size_t kTexInfoSize = 0x7C, kPlatInfoCopy = 0x20, kPlatInfoSize = 0x40;
     // GetTextureInfo runs on the game's main thread only (car loads and the render), so no lock here.
-    void* g_extraWheel[13] = {};
-    int g_extraWheelTries[13] = {};
-    DWORD g_extraWheelNext[13] = {};   // a failed copy is tried again 2 s later (e.g. DUMMY_WHEEL1 not loaded yet)
+    // [0] rims (DUMMY_WHEEL5..16), [1] skins (DUMMY_SKIN13..16), by slot
+    void* g_extraTex[2][Paint::kSkinSlots + 1] = {};
+    int g_extraTexTries[2][Paint::kSkinSlots + 1] = {};
+    DWORD g_extraTexNext[2][Paint::kSkinSlots + 1] = {};   // a failed copy is tried again 2 s later (e.g. the source not loaded yet)
 
     bool IsBlockFormat(D3DFORMAT f) {
         return f == D3DFMT_DXT1 || f == D3DFMT_DXT2 || f == D3DFMT_DXT3 || f == D3DFMT_DXT4 || f == D3DFMT_DXT5;
@@ -333,10 +402,10 @@ namespace {
         }
         return t;
     }
-    void* MakeWheelCopy(int n) {
+    void* MakeTexCopy(uint32_t srcHash, const char* name, uint32_t hash) {
         auto get = (char*(__cdecl*)(uint32_t, int, int))GetTextureInfoFn;
-        char* src = get(Paint::WheelHash(1), 0, 0);
-        if (!src || *(uint32_t*)(src + 0x24) != Paint::WheelHash(1)) return nullptr;
+        char* src = get(srcHash, 0, 0);
+        if (!src || *(uint32_t*)(src + 0x24) != srcHash) return nullptr;
         char* srcPlat = *(char**)src;
         IDirect3DTexture9* srcTex = srcPlat ? *(IDirect3DTexture9**)(srcPlat + 0x18) : nullptr;
         IDirect3DTexture9* t = CopyD3DTexture(srcTex);
@@ -351,39 +420,52 @@ namespace {
         *(char**)ti = plat;
         *(char**)(ti + 4) = ti + 4; *(char**)(ti + 8) = ti + 4;            // likewise for its pack-list node
         memset(ti + 0x0C, 0, 24);
-        snprintf(ti + 0x0C, 24, "DUMMY_WHEEL%d", n);
-        *(uint32_t*)(ti + 0x24) = Paint::WheelHash(n);
+        snprintf(ti + 0x0C, 24, "%s", name);
+        *(uint32_t*)(ti + 0x24) = hash;
         return ti;
     }
     void* __cdecl hk_TexStub(uint32_t hash) {
-        int n = Paint::ExtraWheelSlot(hash);
+        int k = 0, n = Paint::ExtraWheelSlot(hash);
+        if (!n) { k = 1; n = Paint::ExtraSkinSlot(hash); }
         if (!n) return ((void*(__cdecl*)(uint32_t))TexStubFn)(hash);
-        if (g_extraWheel[n]) return g_extraWheel[n];
+        if (g_extraTex[k][n]) return g_extraTex[k][n];
         DWORD now = GetTickCount();
-        if (g_extraWheelTries[n] && (int)(now - g_extraWheelNext[n]) < 0) return nullptr;
-        ++g_extraWheelTries[n]; g_extraWheelNext[n] = now + 2000;
+        if (g_extraTexTries[k][n] && (int)(now - g_extraTexNext[k][n]) < 0) return nullptr;
+        ++g_extraTexTries[k][n]; g_extraTexNext[k][n] = now + 2000;
+        const char* kind = k ? "DUMMY_SKIN" : "DUMMY_WHEEL";
+        char name[24]; snprintf(name, sizeof(name), "%s%d", kind, n);
         void* ti = nullptr;
-        __try { ti = MakeWheelCopy(n); } __except (EXCEPTION_EXECUTE_HANDLER) { ti = nullptr; }
-        g_extraWheel[n] = ti;
-        if (ti) LOG("Race: rim texture DUMMY_WHEEL%d made (a copy of DUMMY_WHEEL1)", n);
-        else if (g_extraWheelTries[n] % 30 == 1) LOG("Race: rim texture DUMMY_WHEEL%d NOT made (try %d)", n, g_extraWheelTries[n]);
+        __try { ti = MakeTexCopy(k ? Paint::SkinHash(1) : Paint::WheelHash(1), name, hash); } __except (EXCEPTION_EXECUTE_HANDLER) { ti = nullptr; }
+        g_extraTex[k][n] = ti;
+        if (ti) LOG("Race: %s texture %s made (a copy of %s1)", k ? "skin" : "rim", name, kind);
+        else if (g_extraTexTries[k][n] % 30 == 1) LOG("Race: %s texture %s NOT made (try %d)", k ? "skin" : "rim", name, g_extraTexTries[k][n]);
         return ti;
     }
 }
-static void InstallExtraWheels() {
-    Paint::ExtraWheelSlot(0);   // works out the name hashes now, not inside a texture lookup
+static bool InstallExtraTextures() {
+    Paint::ExtraWheelSlot(0); Paint::ExtraSkinSlot(0);   // works out the name hashes now, not inside a texture lookup
     bool ok = PatchCallChecked(TexStubCall, TexStubFn, (void*)&hk_TexStub);
-    LOG("Race: rim textures for skin slots 5..12 %s", ok ? "hooked" : "NOT hooked (texture lookup differs)");
+    LOG("Race: rim textures for skin slots 5..16 and skins 13..16 %s", ok ? "hooked" : "NOT hooked (texture lookup differs)");
+    return ok;
 }
 static void InstallSkinSlots() {
     if (!PatchCallChecked(CompositeCall, CompositeFn, (void*)&hk_CompositeSkin)) {
         LOG("Race: car skin slots NOT raised (compositor call differs)"); return;   // 5+ would crash without it
     }
-    static const uint8_t pick[3] = {0x83, 0xFA, 0x04}, pickNew[3] = {0x83, 0xFA, 0x0C};   // cmp edx,4 -> 12
-    static const uint8_t kind[3] = {0x83, 0xFF, 0x04}, kindNew[3] = {0x83, 0xFF, 0x0C};   // slot 5..12: composited kind
+    // 16 slots: the pick loop goes to 16, slots 5..16 get the composited kind, and the free-slot mask
+    // (0x903690, 0xFFF at start: no car has a slot before the first world load) gets bits 13..16. Those
+    // slots need their skin and rim textures first (copies, InstallExtraTextures): without the hook, 12.
+    static const uint8_t pick[3] = {0x83, 0xFA, 0x04}, kind[3] = {0x83, 0xFF, 0x04};   // cmp edx,4 / cmp edi,4
+    constexpr uintptr_t SkinFreeMask = 0x903690;
+    uint32_t mask = 0;
+    bool more = InstallExtraTextures() && Mem::Read(SkinFreeMask, mask) && mask == 0xFFF;
+    uint8_t n = more ? 0x10 : 0x0C;
+    const uint8_t pickNew[3] = {0x83, 0xFA, n}, kindNew[3] = {0x83, 0xFF, n};
     bool ok = Mem::PatchBytes(0x747F20, kind, kindNew, 3) && Mem::PatchBytes(0x75D2B4, pick, pickNew, 3);   // kind first: alone it is harmless
-    LOG("Race: car skin slots %s", ok ? "12" : "NOT raised (code differs)");
-    if (ok) InstallExtraWheels();
+    if (ok && more) { uint32_t m16 = 0xFFFF; if (Mem::Write(SkinFreeMask, m16)) g_skinSlots = Opponents::kSkinSlots; }
+    if (!ok) LOG("Race: car skin slots NOT raised (code differs)");
+    else if (g_skinSlots == Opponents::kSkinSlots) LOG("Race: car skin slots 16");
+    else LOG("Race: car skin slots 12 (no 13..16: texture copies not hooked, or the free-slot mask is %08X)", mask);
 }
 static void InstallBossHelper() {
     InstallSkinSlots();   // needed with or without the helper: the other player's racer takes a slot too

@@ -166,14 +166,17 @@ TEST(packets_event_round_trip) {
 
 TEST(packets_event_id_limits) {
     Datagrams d = SerializeOnHost([] {
+        Net::SetEventMoreAi(1, 1);
         Net::SendEvent(1, "0123456789012345678901234567890123456789012345678901234567890123456789");
         Net::SendEvent(2, nullptr);
     });
     REQUIRE(d.size() == 6);
     const EventPacket* p = (const EventPacket*)d[0].data();
     CHECK_EQ(p->eventId[39], 0);                     // no race context given
-    CHECK_EQ(strnlen(p->eventId, 40), 37);           // truncated; the last two bytes carry the player count and race context
+    CHECK_EQ(strnlen(p->eventId, 40), 36);           // truncated; the last three bytes carry the more-AI flag, player count and race context
     CHECK_EQ(((const EventPacket*)d[3].data())->eventId[0], 0);
+    CHECK_EQ((uint8_t)p->eventId[37], 0x81);         // event 1: more AI racers (decided by the sender)
+    CHECK_EQ((uint8_t)((const EventPacket*)d[3].data())->eventId[37], 0);   // event 2: not decided
 
     // an id that fills the field without a terminator must still reach the callback terminated
     NetFixture client(false);

@@ -1045,6 +1045,8 @@ static void SharedPursuitCopHit(uint16_t mirrorId, void* mirrorIv, int owner) {
 }
 
 void Game::FillSharedPursuit(CarState& s) {
+    s.skinSlots = (uint8_t)g_skinSlots;   // (bosshelper.inl: whether races may get more AI racers)
+    s.racerCars = (uint16_t)RacerCarsHere();   // (and how many: the car-model pool's room)
     s.pursuitFlags = g_sp.flags;
     s.pursuitBar = g_sp.bar;
     s.pursuitBarKind = g_sp.barKind;

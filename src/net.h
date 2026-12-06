@@ -39,6 +39,7 @@ enum PacketType : uint8_t {
     PKT_XHIT    = 30,   // a player hit (HitPacket + target slot) between players other than host + partner, relayed by the host
     PKT_BUBBLE  = 31,   // host -> client: whose traffic it shows (BubblePacket); client -> host: "I do traffic bubbles"
     PKT_XFWD    = 32,   // client -> host: a traffic / trailer packet for another client (FwdPacket + the packet)
+    PKT_RACERDROP = 33, // "these AI racer slots got no car here (car memory full)": every game knocks them out
 };
 
 struct PacketHeader {
@@ -105,8 +106,8 @@ struct CarState {
     // the sender's own pursuit (each player has their own: it is only shown to the others)
     uint16_t unused116;     // (shared heat before COOP_VERSION 30) 0
     uint8_t  pursuitFlags;  // PURSUIT_* bits below
-    uint8_t  unused119;     // (shared busts before 30) 0
-    uint16_t unused120;     // (shared cooldown before 30) 0
+    uint8_t  skinSlots;     // the sender's car skin slots (16 raised, 12 the game's; 0 from older builds)
+    uint16_t racerCars;     // the racer cars the sender's car-model pool holds (Opponents::RacerCarsFit); 0 from older builds
     uint16_t prologue;      // co-op in the prologue: Prologue::Encode (prologueutil.h); 0 from older builds
     // the sender's pursuit bar, drawn under ours (SharedPursuit::BarFromMeter): kind 0 none, 1 the chase bar
     // (value -100 busted .. 0 middle .. +100 evade), 2 the cooldown meter (value 0 .. 100 done)
@@ -221,7 +222,9 @@ struct EventPacket {
     PacketHeader h;
     uint32_t eventHash;   // Attrib::StringHash32 of the event ID
     char     eventId[40]; // e.g. "1.2.3"; [39] = 0x80 | race context (JoinUtil::ContextToWire), 0 from older builds;
-                          // [38] = 0x80 | the other players its AI make room for (NetUtil::EventPlayersToWire), 0 = not sent
+                          // [38] = 0x80 | the other players its AI make room for (NetUtil::EventPlayersToWire), 0 = not sent;
+                          // [37] = 0x80 | n: its races get more AI racers, up to n racer cars (Net::EventMoreAi;
+                          //        0x80 = none), 0 = not sent
     uint8_t  quickRace[20];   // [0] = 1: [1..16] the quick race settings (quickraceutil.h), 0 = none; [17..19] spare
     uint32_t carKey, carHash; // PKT_EVENT: the sender's car (CarInfo carKey / customHash), sent just before; 0 = none
     uint32_t qrCarFor[MAX_PLAYERS];   // a quick race: the car (model key) the starter picked for each net slot, 0 = their own (qrcarutil.h)
@@ -290,6 +293,12 @@ struct CarHoldPacket {
     uint8_t  last;         // 1: the sender lets it go - the owner drives on from here
     uint8_t  pad;
     float    pos[3], rot[4], linVel[3], angVel[3];
+};
+struct RacerDropPacket {
+    PacketHeader h;
+    uint32_t eventHash;    // the race's event
+    uint16_t slots;        // bit n: GRacerInfo slot n
+    uint16_t spare;
 };
 struct BreakerPacket {
     PacketHeader h;
@@ -429,6 +438,8 @@ namespace Net {
     int  LastRosterFrom();     // ... and the last roster packet
     int  LastEventContext();   // race context of the last event invitation received (-1 = an older build)
     int  EventPlayers(uint32_t eventHash);              // the other players that event's AI make room for (-1 = not decided)
+    int  EventMoreAi(uint32_t eventHash);               // n > 0: more AI racers, up to n racer cars (16 skin slots everywhere, the smallest car pool's count), 0 no, -1 not decided
+    void SetEventMoreAi(uint32_t eventHash, int on);    // (the game that starts it decides; it comes with the event)
     void SetEventPlayers(uint32_t eventHash, int n);    // (the game that starts it decides; the host passes it on)
     extern void (*OnEvent)(uint32_t eventHash, const char* eventId);
     void SendRoster(const RosterPacket& p);                 // header is filled in here; sent 3x
@@ -456,6 +467,8 @@ namespace Net {
     extern void (*OnCarHold)(const CarHoldPacket& p);
     void SendBreaker(const float* pos, float radius);          // sent 3 times (hiding an icon twice is harmless)
     extern void (*OnBreaker)(const float* pos, float radius);
+    void SendRacerDrop(uint32_t eventHash, uint16_t slots);    // sent 3 times (knocking out twice is harmless)
+    extern void (*OnRacerDrop)(uint32_t eventHash, uint16_t slots);
     extern void (*OnFollow)(const float* pos, const float* fwd, const float* right, const float* quat);
     extern void (*OnRaceProg)(const RaceProgEntry* e, int count);
     void SendRaceProg(const RaceProgEntry* e, int count);

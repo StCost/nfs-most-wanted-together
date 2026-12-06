@@ -94,18 +94,39 @@ TEST(paint_slot_color_fallback_farthest) {
 TEST(paint_extra_wheel_slot) {
     CHECK_EQ(Paint::TexHash("DUMMY_WHEEL1"), 0xBD97DD90u);   // the hash in CARS\TEXTURES.BIN
     CHECK_EQ(Paint::TexHash("DUMMY_SKIN1"), 0x530B82B0u);
-    for (int n = 5; n <= 12; ++n) {
+    for (int n = 5; n <= 16; ++n) {
         char name[16]; snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
         CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash(name)), n);
+        CHECK_EQ(Paint::ExtraSkinSlot(Paint::TexHash(name)), 0);
     }
     for (int n = 1; n <= 4; ++n) {   // the game's own: never copied
         char name[16]; snprintf(name, sizeof(name), "DUMMY_WHEEL%d", n);
         CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash(name)), 0);
     }
-    CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash("DUMMY_WHEEL13")), 0);
+    CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash("DUMMY_WHEEL17")), 0);
     CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash("DUMMY_SKIN5")), 0);
     CHECK_EQ(Paint::ExtraWheelSlot(0), 0);
     CHECK_EQ(Paint::WheelHash(1), 0xBD97DD90u);
     CHECK_EQ(Paint::WheelHash(0), 0u);
-    CHECK_EQ(Paint::WheelHash(13), 0u);
+    CHECK_EQ(Paint::WheelHash(17), 0u);
+    CHECK_EQ(Paint::WheelHash(16), Paint::TexHash("DUMMY_WHEEL16"));
+}
+
+TEST(paint_extra_skin_slot) {
+    CHECK_EQ(Paint::SkinHash(1), 0x530B82B0u);               // the hash in CARS\TEXTURES.BIN
+    for (int n = 13; n <= 16; ++n) {                         // not in the game: copies of DUMMY_SKIN1
+        char name[16]; snprintf(name, sizeof(name), "DUMMY_SKIN%d", n);
+        CHECK_EQ(Paint::SkinHash(n), Paint::TexHash(name));
+        CHECK_EQ(Paint::ExtraSkinSlot(Paint::TexHash(name)), n);
+        CHECK_EQ(Paint::ExtraWheelSlot(Paint::TexHash(name)), 0);
+    }
+    for (int n = 1; n <= 12; ++n) {                          // the game's own: never copied
+        char name[16]; snprintf(name, sizeof(name), "DUMMY_SKIN%d", n);
+        CHECK_EQ(Paint::ExtraSkinSlot(Paint::TexHash(name)), 0);
+    }
+    CHECK_EQ(Paint::ExtraSkinSlot(Paint::TexHash("DUMMY_SKIN17")), 0);
+    CHECK_EQ(Paint::ExtraSkinSlot(Paint::TexHash("DUMMY_WHEEL13")), 0);
+    CHECK_EQ(Paint::ExtraSkinSlot(0), 0);
+    CHECK_EQ(Paint::SkinHash(0), 0u);
+    CHECK_EQ(Paint::SkinHash(17), 0u);
 }

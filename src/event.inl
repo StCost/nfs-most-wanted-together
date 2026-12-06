@@ -297,7 +297,8 @@ namespace {
 }
 
 namespace {
-    RosterEntry g_inviteRoster[8]; int g_inviteN = 0;
+    int SharedSkinSlots(uint32_t hash);   // bosshelper.inl
+    RosterEntry g_inviteRoster[kMaxRoster]; int g_inviteN = 0;
     uint32_t g_inviteHash = 0; char g_inviteId[40] = ""; DWORD g_inviteUntil = 0, g_inviteNext = 0;
     int      g_inviteCtx = -1;
     uint32_t g_inviteBusy = 0, g_inviteBusyHash = 0;   // players busy in another event when we invited them (bit = slot)
@@ -392,6 +393,7 @@ static void EventTickImpl(bool connected) {
                 g_inviteBusy = 0; g_inviteBusyHash = h;
                 g_ownStartHash = h; g_ownStartAt = GetTickCount();
                 g_inviteUntil = GetTickCount() + 12000; g_inviteNext = GetTickCount() + 1500;   // long enough for a partner to leave a results screen
+                SharedSkinSlots(h);   // decided now (if its racers didn't yet), so it comes with the invitation
                 SendInvite();
                 LOG("Event: sent %d opponent(s) to peer", g_inviteN);
                 sprintf_s(g_eventStatus, "started %s - inviting peer", id);
@@ -645,7 +647,7 @@ static void JoinPeerEvent(uint32_t hash, const char* id, int ctx, int from);
 bool Game::InstallEventSync() {
     InstallQuickRaceSettings();
     Net::OnRoster = [](const RosterPacket& p) {
-        if (!g_coopLinked || p.index >= 8 || p.count > 8) return;
+        if (!g_coopLinked || p.index >= kMaxRoster || p.count > kMaxRoster) return;
         // a new roster only after a pause: repeats of the same invitation must not reset it mid-build
         // (and a roster from another player than the last one: two players starting at once never mix)
         static int rosterFrom = -1;
@@ -661,6 +663,12 @@ bool Game::InstallEventSync() {
         g_peerRosterAt = GetTickCount();
     };
     Net::OnEvent = [](uint32_t hash, const char* id) { JoinPeerEvent(hash, id, Net::LastEventContext(), Net::LastEventFrom()); };
+    Net::OnRacerDrop = [](uint32_t hash, uint16_t slots) {   // another game has no car for these AI racers (coopwin.inl)
+        if (hash != Game::CurrentEventHash()) return;   // another event's (late copies)
+        if (hash != g_dropRemoteEvent) { g_dropRemoteEvent = hash; g_dropRemote = 0; }
+        if ((g_dropRemote | slots) != g_dropRemote) LOG("Race: another player has no car for AI racer slots %04X", (unsigned)(slots & ~g_dropRemote));
+        g_dropRemote |= slots;
+    };
     return true;
 }
 
