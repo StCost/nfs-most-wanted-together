@@ -44,7 +44,10 @@ namespace LbRows {
         void* pending = nullptr;                            // a copy being added (hidden if that throws)
         void* seenGrp = nullptr;                            // the list's group this frame (the failure's group)
         bool validNow = false;                              // our copies checked valid this frame (else a fault only forgets them)
+        char pkgName[64] = "";                              // the list's package (Tick: still loaded?)
+        DWORD updFrame = 0, updAt = 0;                      // the game's last Update of the list (Tick's frame count)
     } g;
+    DWORD g_frame = 0;                                      // Tick's frames
     int& g_racers = g_lbRacers; int& g_localPlace = g_lbLocalPlace; int& g_rows = g_lbRows;   // game.cpp (hk_LbRowPlace)
     int g_force = 0;                                        // test: 'lbrows <n>' - racers shown as if n
 
@@ -87,6 +90,7 @@ namespace LbRows {
         const char* name = nullptr; void* fe = nullptr;
         if (!Mem::Read((uintptr_t)w + 0x10, name) || !name || !Mem::IsReadable(name, 4)) return "no package name";
         if (!Mem::Read(0x91CADC, fe) || !fe) return "no FE";
+        strncpy_s(g.pkgName, name, _TRUNCATE);
         g.pkg = FECopy::FindPackage(fe, name);
         if (!g.pkg || !Sane(g.pkg, 0x54)) return "the package is not loaded";
         if (Find(g.pkg, kGroup) != grp || Type(grp) != 5) return "the list's group is not LeaderBoardGroup";
@@ -279,6 +283,30 @@ namespace LbRows {
         ((void(__thiscall*)(void*, void*))g_updateOrig)(w, player);
         if (held) Mem::Write((uintptr_t)w + 0x40, was);
         ApplyGuarded(w);
+        g.updFrame = g_frame; g.updAt = GetTickCount();   // (after: a new list's Setup clears the state)
+    }
+
+    // every frame: the game stops updating the list when the HUD goes (post-race photo, results, ...) and hides
+    // its own 4 rows; ours are not in its row arrays, so they'd stay on screen. No Update for 3 frames and
+    // 100 ms: ours hidden too (the next Update shows them again).
+    void TickImpl() {
+        ++g_frame;
+        if (g.shown <= 0 || !g.ready || g_frame - g.updFrame < 3 || GetTickCount() - g.updAt < 100) return;
+        void* fe = nullptr;
+        bool loaded = g.pkgName[0] && Mem::Read(0x91CADC, fe) && fe && FECopy::FindPackage(fe, g.pkgName) == g.pkg;
+        bool ours = loaded;
+        for (int i = 0; ours && i < g.nc; ++i) ours = FECopy::IsChild(g.pkg, g.parent, g.copy[i]) && Hash(g.copy[i]) == 0;
+        if (ours) {
+            for (Row& r : g.row) if (r.back) SetShown(r, false);
+            MovePanels(0.f);
+        }
+        LOG("Race: standings - list not updated (%s): extra rows %s", loaded ? "HUD gone" : "package unloaded", ours ? "hidden" : "forgotten");
+        if (!ours) Forget();
+        g.shown = 0; g_rows = Standings::kRows;
+    }
+    void Tick() {
+        __try { TickImpl(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { Forget(); g_rows = Standings::kRows; LOG("Race: standings - exception in the frame check, extra rows forgotten"); }
     }
 }
 }
@@ -295,6 +323,7 @@ static void InstallLeaderBoardRows() {
 }
 
 namespace Game {
+    void LbRowsTick() { LbRows::Tick(); }
     // test: 'lbrows <n>' - the list as if n racers (the extra ones 'RACER n') | 'lbrows off'
     std::string DebugLbRows(const char* args) {
         int n = 0;

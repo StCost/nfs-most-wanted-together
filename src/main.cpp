@@ -496,6 +496,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         }
         { Perf::Scope p(Perf::Traffic); if (netTicks && g_gameOk) Game::TrafficTick(linked, Net::Latest()); }
         { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::PursuitTick(linked, Net::Latest()); }
+        if (g_gameOk) Game::LbRowsTick();
         { Perf::Scope p(Perf::Marker); if (g_gameOk) Game::MarkerTick(g_netOk && linked && Net::Stats().connected); }
         { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::RoadblockTick(linked && Net::Stats().connected); }
         { Perf::Scope perfRules(Perf::Rules);
