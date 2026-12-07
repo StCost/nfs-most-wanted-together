@@ -152,9 +152,41 @@ namespace LbRows {
         }
         return nullptr;
     }
-    void Fill(Row& r, void* rs, int place, bool ours) {
+    // The game's second mode (+0x22C, every 90 frames: Update 0x58C2AB..0x58C446) for one row: BUSTED / KO, "-----"
+    // on our racer's row, else how far the racer is ahead (+) or behind (-) ours, in metres (feet without the
+    // metric setting). False: the row keeps its name (a speed trap race: its value isn't in the racer's info).
+    bool GapText(void* obj, void* rs, void* ri, void* ourRi) {
+        if (!obj || !rs || !ri) return false;
+        auto FEPrintf = (int(__cdecl*)(void*, const char*, ...))0x515D70;
+        auto Str = (const char*(__cdecl*)(uint32_t))0x56BC60;            // GetTranslatedString
+        uint8_t ko = 0, busted = 0;
+        Mem::Read((uintptr_t)ri + 0x1C, ko); Mem::Read((uintptr_t)ri + 0x1F, busted);
+        if (busted || ko) {
+            const char* s = Str(busted ? 0x532B5186 : 0x5D82DBA2);
+            if (!s) return false;
+            FECopy::PrintfString(obj, s); return true;
+        }
+        void* parms = nullptr;
+        if (!Mem::Read((uintptr_t)rs + 0x1968, parms) || !parms || ((int(__thiscall*)(void*))0x5FAA20)(parms) == 5) return false;
+        if (ri == ourRi) { FEPrintf(obj, (const char*)0x8A15B4); return true; }        // "-----"
+        void* opts = nullptr; void* o2 = nullptr; uint8_t metric = 0;
+        float pct = 0.f, our = 0.f, len = 0.f;
+        if (!ourRi || !Mem::Read(0x91CF90, opts) || !opts || !Mem::Read((uintptr_t)opts + 0x10, o2) || !o2 || !Mem::Read((uintptr_t)o2 + 0x3B, metric)) return false;
+        if (!Mem::Read((uintptr_t)ri + 0x18, pct) || !Mem::Read((uintptr_t)ourRi + 0x18, our) || !Mem::Read((uintptr_t)rs + 0x4484, len)) return false;
+        float m = Standings::GapMetres(pct, our, len);
+        if (!metric) m *= 3.2808f;
+        const char* unit = Str(metric ? 0xE2078322 : 0x2E8496B1);
+        FEPrintf(obj, (const char*)(m >= 0.f ? 0x8A15A8 : 0x8A159C), (double)(m >= 0.f ? m : -m), unit ? unit : "");   // "+%$0.0f %s" / "-%$0.0f %s"
+        return true;
+    }
+    void Fill(Row& r, void* rs, int place, bool ours, bool gap, void* ourRi) {
         char name[48] = "";
         void* ri = place <= g_racers ? RacerAt(rs, place) : nullptr;
+        if (gap && ri && GapText(r.data, rs, ri, ourRi)) {
+            ((int(__cdecl*)(void*, const char*, ...))0x515D70)(r.place, (const char*)0x89C2D0, place);
+            Want(r.back, ours ? sLit : sInit);
+            return;
+        }
         if (ri) {
             uint8_t ko = 0, busted = 0; const char* nm = nullptr;
             Mem::Read((uintptr_t)ri + 0x1C, ko); Mem::Read((uintptr_t)ri + 0x1F, busted);
@@ -231,13 +263,15 @@ namespace LbRows {
         if (fit < want) fit = Standings::ExtraRowsFit(kListBottom, panels, 3, kFloor, kRowH, kMargin, fit, &shift);
         MovePanels(shift);
         int rows = Standings::kRows + fit;
+        uint8_t gap = 0; Mem::Read((uintptr_t)w + 0x22C, gap);      // the game's rows show the gaps now (every 90 frames)
+        void* ourRi = g_localPlace > 0 ? RacerAt(rs, g_localPlace) : nullptr;
         for (int i = 0; i < g.nc * Standings::kRows; ++i) {
             Row& r = g.row[i];
             bool on = i < fit;
             SetShown(r, on);
             if (!on) continue;
             int place = Standings::RowPlace(Standings::kRows + i, racers, g_localPlace, rows);
-            Fill(r, rs, place, place == g_localPlace);
+            Fill(r, rs, place, place == g_localPlace, gap != 0, ourRi);
         }
         if (fit != g.shown) LOG("Race: standings - %d racers, %d rows (panels down %.1f)", racers, rows, shift);
         g.shown = fit; g_rows = rows;
@@ -260,28 +294,41 @@ namespace LbRows {
     }
 
     uintptr_t g_updateOrig = 0;
-    // our racer in one of our rows: the game's rows light none (it keeps the last row it lit otherwise), and
-    // they show the names only (the gaps are measured from our row, +0x40: none then)
+    // our racer in one of our rows: the game's rows light none (it keeps the last row it lit otherwise).
     // True: +0x40 holds -1 for this update only (`was`: the game's own value, put back right after).
     bool BeforeUpdate(void* w, int& was) {
         if (g_rows <= Standings::kRows || g_localPlace <= 0) return false;
         for (int row = 0; row < Standings::kRows; ++row)
             if (Standings::RowPlace(row, g_racers, g_localPlace, g_rows) == g_localPlace) return false;
-        // -1 = no row is ours. 0x58C160 only compares +0x40 with the row number (0..3) in names mode; in gap
-        // mode (+0x22C set) it reads row +0x40's time (+0x58 + 0x78 * it) with no bounds check, so keep names
-        // mode: hold the 90-frame names/gap toggle counter (+0x228) above 1 so the toggle never fires. The -1
-        // stands only during that call: the game's own value is back before anything else reads it.
+        // -1 = no row is ours. In gap mode (+0x22C set) 0x58C160 then measures the gaps from row -1's percent
+        // (+0x58 - 0x78: the 0x78 bytes before the rows, inside the widget) - wrong numbers, written over right
+        // after the call (GameRowsGap) before anything draws them. The -1 stands only during that call: the
+        // game's own value is back before anything else reads it.
         if (!Mem::Read((uintptr_t)w + 0x40, was)) return false;
-        Mem::Write((uintptr_t)w + 0x22C, (uint8_t)0);
-        Mem::Write((uintptr_t)w + 0x228, 0x5A);
         Mem::Write((uintptr_t)w + 0x40, -1);
         return true;
+    }
+    // gap mode with our racer in one of our rows: the game's 4 rows get the gaps to our racer (its own numbers
+    // were measured from no row)
+    void GameRowsGap(void* w) {
+        uint8_t gap = 0; int count = 0; void* rs = nullptr;
+        if (!Mem::Read((uintptr_t)w + 0x22C, gap) || !gap || !Mem::Read((uintptr_t)w + 0x38, count) || !Mem::Read(0x91E000, rs) || !rs) return;
+        void* ourRi = RacerAt(rs, g_localPlace);
+        for (int row = 0; row < Standings::kRows && row < count; ++row) {
+            void* obj = nullptr;
+            if (!Mem::Read((uintptr_t)w + 0x234 + 4 * row, obj) || !obj || !Sane(obj)) continue;
+            int place = Standings::RowPlace(row, g_racers, g_localPlace, g_rows);
+            GapText(obj, rs, RacerAt(rs, place), ourRi);
+        }
     }
     void __fastcall hk_Update(void* w, void*, void* player) {
         int was = 0; bool held = false;
         __try { held = BeforeUpdate(w, was); } __except (EXCEPTION_EXECUTE_HANDLER) {}
         ((void(__thiscall*)(void*, void*))g_updateOrig)(w, player);
-        if (held) Mem::Write((uintptr_t)w + 0x40, was);
+        if (held) {
+            Mem::Write((uintptr_t)w + 0x40, was);
+            __try { GameRowsGap(w); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         ApplyGuarded(w);
         g.updFrame = g_frame; g.updAt = GetTickCount();   // (after: a new list's Setup clears the state)
     }

@@ -17,6 +17,13 @@ namespace Standings {
         return first + row - 1;
     }
 
+    // The gap the game's rows show in their second mode (every 90 frames, LeaderBoard Update 0x58C160): how far a
+    // racer is ahead (+) or behind (-) our racer, in metres - the difference of the two racers' race percent of the
+    // race's length (0x58C3A2). The sign: ahead or level is '+'.
+    inline float GapMetres(float pct, float ourPct, float raceLength) {
+        return (pct - ourPct) * 0.01f * raceLength;
+    }
+
     // Room for more rows under the game's 4 (race HUD, 640x480 units, +y down): the list ends at listBottom,
     // then the info panels (lap / time) sit under it, above the tach (floorY). Each extra row is rowH high.
     // The panels may move down together (a hidden one doesn't count). How many of `want` extra rows fit,

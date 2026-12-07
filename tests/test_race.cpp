@@ -825,6 +825,14 @@ TEST(race_standings_more_rows) {
             }
 }
 
+TEST(race_standings_gap_metres) {
+    using Standings::GapMetres;
+    // 50 % vs our 40 % of a 5000 m race: 500 m ahead; behind is negative; level is 0 (the game shows "+0")
+    CHECK(GapMetres(50.f, 40.f, 5000.f) > 499.9f && GapMetres(50.f, 40.f, 5000.f) < 500.1f);
+    CHECK(GapMetres(30.f, 40.f, 5000.f) < -499.9f && GapMetres(30.f, 40.f, 5000.f) > -500.1f);
+    CHECK(GapMetres(40.f, 40.f, 5000.f) == 0.f);
+}
+
 TEST(race_standings_rows_fit) {
     using Standings::Panel; using Standings::ExtraRowsFit;
     // the race HUD: list bottom -80.2, three panels, the tach at 71
