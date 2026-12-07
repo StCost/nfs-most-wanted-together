@@ -338,9 +338,6 @@ namespace CoopRace {
         bool JustRan(int from, uint32_t now) const { return ranFrom >= 0 && ranFrom != from && now - ranAt < kRestartSameMs; }
         void Ran(int from, uint32_t now) { ranFrom = from; ranAt = now; }
     };
-    // A restart from a player who is out of this run, while we still race it: not followed (their loss must not
-    // end the run for the ones still in it). We join their new run after our finish (PeerRestartByState).
-    inline bool IgnoreRestartFromOut(bool senderOutThisRun, bool weStillRace) { return senderOutThisRun && weStillRace; }
 
     // Our finish as told to the other player: knocked out / busted / wrecked (GRacerInfo +0x1C) is never a win
     // of ours, whatever rank the race status gives the car afterwards (seen: "finished, rank 1" right after a

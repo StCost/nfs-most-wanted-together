@@ -1317,12 +1317,6 @@ bool Game::TakeRestartIgnoredNotice(std::string* who) {
 static bool LocalBustedThisRun();   // pursuit.inl
 static bool PeerOutOfThisRun(int slot);   // coopwin.inl
 static bool WeStillRace();                 // coopwin.inl
-static void OutPlayerRestartedNotice(int from) {   // (outside the restart handler's __try: it builds strings)
-    LOG("Race: %s restarted, but they are out of this run and we still race it - we race on (we join their new run after our finish)",
-        from == Net::PrimarySlot() ? "the other player" : Net::SlotName(from));
-    std::string who = Net::PlayerCount() < 3 ? std::string("Your partner") : std::string(Net::SlotName(from));
-    Game::QueueNotice(who + " restarted - you race on, then join them", false);
-}
 static bool PressRestartOnResults() {
     void* fe = nullptr;
     if (!Mem::Read(0x91CADC, fe) || !fe) return false;
@@ -1419,12 +1413,9 @@ bool Game::InstallRestartSync() {
                     return;
                 }
             }
-            // a player out of this run restarted while we still race it: their loss doesn't end our run (we join
-            // their new run after our finish: PeerRestartByState presses Restart on our results screen then)
-            if (CoopRace::IgnoreRestartFromOut(PeerOutOfThisRun(from), WeStillRace())) {
-                OutPlayerRestartedNotice(from);
-                return;
-            }
+            // a player out of this run restarted (their losing screen's Restart): we restart with them, also while
+            // we still race it
+            if (PeerOutOfThisRun(from) && WeStillRace()) LOG("Race: %s restarted from their losing screen - we restart with them", from == Net::PrimarySlot() ? "the other player" : Net::SlotName(from));
             // the start hold freezes our grid (or the intro runs): an ERestartRace queued then crashed both
             // games (0x4E7D40, the intro's sound stream) - the peer is on its own new grid, our hold waits for it
             if (g_holding || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }

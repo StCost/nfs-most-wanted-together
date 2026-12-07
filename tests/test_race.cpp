@@ -661,10 +661,6 @@ TEST(race_out_alone_others_race_on) {
     CHECK(!PeerStillRacing(false, true, true, 0, 2));        // another event
     CHECK(!PeerStillRacing(true, false, true, 0, 2));        // not in this run with us
     CHECK(!PeerStillRacing(true, true, true, 0, 1));         // loading
-    // a restart from one who is out doesn't end the run for the ones still racing
-    CHECK(IgnoreRestartFromOut(true, true));
-    CHECK(!IgnoreRestartFromOut(true, false));               // we are done too: we restart with them
-    CHECK(!IgnoreRestartFromOut(false, true));               // a racer's own restart: followed as before
 }
 
 TEST(race_out_news_once_after_racing) {
