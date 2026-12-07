@@ -349,7 +349,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 30;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 31;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -365,6 +365,7 @@ constexpr uint16_t COOP_VERSION = 30;   // 18: shared pursuits (CarState heat100
                                         // 30: own pursuits - no shared heat / bust / cooldown / safehouse / credit (CarState
                                         //     fields unused, pursuit flags 16..128 gone, no PKT_PSTATS), no shared milestones
                                         //     (no PKT_MILESTONE), a race loss is no longer shared
+                                        // 31: up to 16 racers - CarState racerCars / skinSlots, EventPacket more-AI count, PKT_RACERDROP
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
