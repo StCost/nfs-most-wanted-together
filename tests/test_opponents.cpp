@@ -81,7 +81,8 @@ TEST(opponents_ai_dropped_for_players_that_dont_fit) {
 }
 
 TEST(opponents_pool_caps_more_ai) {
-    // the car model pool: 82768 KB (MWT's +32 MB) holds 12 racer cars, the game's 50000 KB 7
+    // the car model pool: 115536 KB (MWT's +64 MB) holds all 16 racer cars, 82768 KB (+32 MB) 12, the game's 50000 KB 7
+    CHECK_EQ(RacerCarsFit(115536u * 1024), 16);
     CHECK_EQ(RacerCarsFit(82768u * 1024), 12);
     CHECK_EQ(RacerCarsFit(50000u * 1024), 7);
     CHECK_EQ(RacerCarsFit(0), 1);

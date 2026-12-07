@@ -590,13 +590,16 @@ std::string Game::DebugFixedLists() { int n = FixedListsScan(); return n < 0 ? "
 //  for 20 cars. A second reader (0x666EC1, SetMemoryPoolSize at 0x666EEA) takes *0x8F7EF4 instead in one
 //  mode (split screen); that one is left alone. With more cars - the
 //  partner's traffic adds its own models - a new model often didn't fit and the budget evicted cars that
-//  were in use (cops vanished and came back). Set before the game reads it (DllMain): +32 MB with MaxCars > 20.
+//  were in use (cops vanished and came back). Set before the game reads it (DllMain): +64 MB, whatever
+//  MaxCars is (+32 MB with MaxCars > 20 before: 12 racer cars, each takes ~6.4 MB there; now 16 racers - 8
+//  players and 8 AI - fit on every game, with room for a race's traffic and cops - Opponents::RacerCarsFit;
+//  the smallest pool of all games caps every game's racers). The address space (not Large Address Aware,
+//  2 GB) took ~800 MB with 16 racers, far below kVaWarn.
 void Game::InstallCarPoolSize() {
     constexpr uintptr_t kCarsPoolKB = 0x8F7EF0;
-    constexpr int32_t kStock = 50000, kExtraKB = 32 * 1024;
+    constexpr int32_t kStock = 50000, kExtraKB = 64 * 1024;
     int32_t kb = 0;
     if (!Mem::Read(kCarsPoolKB, kb) || kb != kStock) { LOG("Budget: car model pool not resized (%d KB, not the 1.3 default)", kb); return; }
-    if (g_cfg.maxCars <= 20) return;
     int32_t want = kStock + kExtraKB;
     LOG("Budget: car model pool %d KB -> %d KB %s", kStock, want, Mem::Write(kCarsPoolKB, want) ? "" : "(write FAILED)");
 }
