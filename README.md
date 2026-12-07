@@ -13,8 +13,6 @@ The mod aims for the best vanilla experience in co-op: the game's own menus, scr
 
 **Tested by the developers:** the Blacklist up to #8 and the Challenge Series up to #21, all in co-op. Playable and fun, 9/10. Minor sync issues remain on the joining player's side only: physics, traffic and police movement can be slightly off compared to the host. Playtesting and fixes continue until the whole game is completed together.
 
-**Known issues:** the race standings show 4 rows, so with 5 or more racers some are not listed. The partner's car sometimes shows without tyres in races.
-
 <table>
 <tr><td><img src="docs/screenshots/01_race_start_side_by_side.jpg" alt="Race start together"></td><td><img src="docs/screenshots/02_start_grid_together.jpg" alt="On the grid together"></td></tr>
 <tr><td><img src="docs/screenshots/04_chase_partner_and_cop.jpg" alt="Chased together"></td><td><img src="docs/screenshots/08_race_both_names.jpg" alt="Both names in the standings"></td></tr>
