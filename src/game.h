@@ -153,6 +153,7 @@ namespace Game {
     void LbRowsTick();              // the race standings' extra rows hidden when the game stops updating the list (lbrows.inl)
     void MarkerTick(bool linked);   // the partner marker over their car / at the screen edge (marker.inl)
     void InstallCarPoolSize();      // DllMain: a bigger car model pool with MaxCars > 20 (budget.inl)
+    void InstallFastMemSize();      // DllMain: a bigger small-object arena (FastMem ran out: crash, budget.inl)
     void RoadblockTick(bool linked);   // police roadblocks the same in both games (roadblock.inl)
     int16_t LocalPursuitHeat();
     bool InstallPursuitHooks();                 // own pursuits: their cops on minimap / radar, their bust time

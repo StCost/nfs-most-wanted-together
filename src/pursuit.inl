@@ -821,8 +821,7 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
                     : FEScreens::InGameMenuOpen() ? "a menu is open"
                     : nullptr;
     if (why && strcmp(why, lastWhy)) { lastWhy = why; if (n) LOG("Pursuit: the other players' bars not shown - %s", why); }
-    if (!why) lastWhy = "";
-    else n = 0;
+    if (why) n = 0;
     int own = 0;                         // our own meter on screen: 1 the chase, 2 the cooldown, 3 the chase + backup timer
     if (void* mp = n ? PursuitOf(LocalVehicle()) : nullptr) {
         int st = PRead<int>(mp, P_Status);
@@ -831,7 +830,7 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
     if (n && !forced && !SharedPursuit::PeerBarsShown(own)) {   // only while we are chased too
         if (strcmp(lastWhy, "we are not chased")) { lastWhy = "we are not chased"; LOG("Pursuit: the other players' bars not shown - we are not chased"); }
         n = 0;
-    }
+    } else if (!why) lastWhy = "";   // (1.12.0 cleared it before this check: the line above was logged every frame)
     // in an event with no pursuit of ours the game shows no police HUD (a race): theirs neither
     if (n && !forced && own == 0 && SharedPursuit::EventHidesPeerBars(Game::CurrentEventHash() != 0, g_sp.pursuitChallenge)) n = 0;
     int shown = PeerBarNativeSet(w, n, own);   // (no copy of the meter: said in the log once, nothing shown)

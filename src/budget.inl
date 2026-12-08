@@ -399,6 +399,9 @@ std::string Game::DebugDrawWatch(bool enable) {
 }
 
 static void FvGrowLog();
+constexpr uintptr_t kFastMem = 0x925B30, kFastMemSizeImm = 0x64A56E;
+constexpr uint32_t kFastMemStock = 0x21F400, kFastMemWant = 0x87D000;
+static uint32_t FastMemUsedKB(uint32_t* sizeKB);   // (below, with the FastMem size)
 void Game::BudgetTick() {
     if (DEV_ON(DrawWatch::on)) {
         if (GameFlowState() == 6) DrawWatch::TickSafe();
@@ -407,6 +410,14 @@ void Game::BudgetTick() {
     GrowCarTables();
     RidePoolTick();
     FvGrowLog();   // every frame: a few reads (a table set back by its own code is grown again at once)
+    {   // FastMem high-water: logged at each new 10% step (the stock 2.2 MB arena's share too), warned at 85%
+        uint32_t fmSize = 0, fmUsed = FastMemUsedKB(&fmSize); static uint32_t fmStep = 0; static bool fmWarned = false;
+        if (fmSize && fmUsed * 10 / fmSize > fmStep) {
+            fmStep = fmUsed * 10 / fmSize;
+            LOG("Budget: FastMem high-water %u of %u KB (%u%%; %u%% of the stock %u KB)", fmUsed, fmSize, fmUsed * 100 / fmSize, fmUsed * 100 / (kFastMemStock / 1024), kFastMemStock / 1024);
+        }
+        if (fmSize && fmUsed * 100 >= fmSize * 85 && !fmWarned) { fmWarned = true; LOG("Budget: FastMem %u of %u KB used - getting full", fmUsed, fmSize); }
+    }
     DWORD now = GetTickCount();
     if (!g_budgetSince) g_budgetSince = now;
     if (now - g_budgetSince < 30000) return;
@@ -602,6 +613,28 @@ void Game::InstallCarPoolSize() {
     if (!Mem::Read(kCarsPoolKB, kb) || kb != kStock) { LOG("Budget: car model pool not resized (%d KB, not the 1.3 default)", kb); return; }
     int32_t want = kStock + kExtraKB;
     LOG("Budget: car model pool %d KB -> %d KB %s", kStock, want, Mem::Write(kCarsPoolKB, want) ? "" : "(write FAILED)");
+}
+
+// ---- FastMem (the game's small-object arena) ----
+//  FastMem (0x925B30) carves every small game object (<= 1 KB) from one arena of a fixed 0x21F400 bytes
+//  (2.2 MB, set at 0x64A56C, allocated once on first use). When it is used up, FastMem::Alloc logs
+//  "Out of Fastmem memory" and hits an int3 (0x45CD20): the game crashes. Made for vanilla's car counts;
+//  with more cars, cop copies and roadblocks it ran out on a world section load (user's PC, 1.12.0,
+//  free roam, heat 4, crash 0x80000003 at 0x45CD20 from TrackStreamer -> chunk loader 0x681540). 4x the size.
+void Game::InstallFastMemSize() {
+    uint8_t inited = 1;
+    if (!Mem::Read(kFastMem + 0x10C, inited) || inited) { LOG("Budget: FastMem not resized - already in use"); return; }
+    const uint8_t expect[] = { 0xC7, 0x00, 0x00, 0xF4, 0x21, 0x00 };
+    uint8_t want[6] = { 0xC7, 0x00 }; memcpy(want + 2, &kFastMemWant, 4);
+    bool ok = Mem::PatchBytes(kFastMemSizeImm - 2, expect, want, sizeof(want));
+    LOG("Budget: FastMem %u KB -> %u KB%s", kFastMemStock / 1024, kFastMemWant / 1024, ok ? "" : " - NOT patched (bytes differ)");
+}
+// high-water mark of the arena (blocks freed go to free lists, the carved part never shrinks)
+static uint32_t FastMemUsedKB(uint32_t* sizeKB) {
+    uint32_t size = 0, used = 0;
+    if (!Mem::Read(kFastMem + 0x114, size) || !Mem::Read(kFastMem + 0x118, used)) return 0;
+    if (sizeKB) *sizeKB = size / 1024;
+    return used / 1024;
 }
 
 std::string Game::DebugCarBase(const char* args) {
