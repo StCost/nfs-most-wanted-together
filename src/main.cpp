@@ -12,6 +12,7 @@
 #include "net.h"
 #include "prologueutil.h"
 #include "rivalgateutil.h"
+#include "hornutil.h"
 #include "modeutil.h"
 #include "noticeutil.h"
 #include "exitutil.h"
@@ -263,6 +264,8 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "event") r = Game::DebugStartEvent(g_cfg.testEvent.c_str());
                     else if (c == "events") r = Game::DebugListEvents();
                     else if (c == "restart") r = Game::DebugRestart();
+                    else if (c == "horn" || c.rfind("horn ", 0) == 0) r = Game::DebugHorn(c.size() > 5 ? c.c_str() + 5 : "");
+                    else if (c == "horns") r = Game::DebugHorns();
                     else if (c == "autopilot") r = Game::ToggleAutopilot();
                     else if (c == "cop") r = Game::DebugSpawnCop();
                     else if (c == "uncop") r = Game::DebugKillCops();
@@ -364,6 +367,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
             local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
             local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
+            local.pad2[1] = (g_gameOk && Game::HornOn()) ? Horn::STATE_BIT : 0;   // our horn sounds (hornutil.h)
             if (g_gameOk) Game::FillSharedPursuit(local);          // our own pursuit flags + bar for the others
 
             static double nextSend = 0;
@@ -502,6 +506,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         { Perf::Scope perfRules(Perf::Rules);
         if (netTicks && g_gameOk) Game::EventTick(linked);
         if (netTicks && g_gameOk) Game::CoopRulesTick(linked);
+        if (netTicks && g_gameOk) Game::HornTick(linked);
         if (netTicks && g_gameOk) Game::WeatherTick(linked);
         if (netTicks && g_gameOk) Game::FollowTick(linked);
         if (netTicks && g_gameOk) Game::PauseRuleTick(linked);

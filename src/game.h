@@ -57,6 +57,11 @@ namespace Game {
     PrologueState PrologueNow();        // the prologue: in it?, prologue events done (cached, event.inl)
     bool InstallNoSlowMotion();
     bool InstallWeatherSync();
+    bool InstallHorn();                 // [Coop] Horn (horn.inl)
+    void HornTick(bool linked);         // our horn from the speedbreaker bind, the other players' from their states
+    bool HornOn();                      // our horn sounds now (CarState::pad2[1])
+    std::string DebugHorn(const char* args);   // test: `horn [seconds] [sample]`
+    std::string DebugHorns();           // test: sound cars' horn samples, bind state
     void InstallFollow();               // [Coop] FollowToPursuits: come along to a Blacklist pursuit
     void FollowTick(bool linked);          // [Coop] SyncWeather: the client shows the host's rain
     void WeatherTick(bool connected);         // [Coop] NoSlowMotion: everything in real time while connected                 // this profile may play co-op (career started, prologue done)

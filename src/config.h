@@ -23,6 +23,8 @@ struct Config {
     bool        testPressStart = false;  // [Debug] TestPressStart - press START on the title screen
 #endif
     bool        noSpeedbreaker = true;   // [Coop] NoSpeedbreaker
+    bool        horn = true;             // [Coop] Horn - in co-op the speedbreaker bind sounds the horn, heard by the others
+    int         hornSound = -1;          // [Coop] HornSound - the horn sample 0..50; -1 = a traffic car's horn
     bool        noPause = true;          // [Coop] NoPause - the world keeps running while a pause menu / map is open (connected only)
     bool        streamAroundPeer = true; // [Coop] StreamAroundPeer - load the world around the other player (full physics there)
     bool        skipLoadComplete = false; // [Start] SkipLoadComplete - dev only: confirm the profile load screen

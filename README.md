@@ -115,7 +115,7 @@ The full list, with the setting for each feature: [docs/FEATURES.md](docs/FEATUR
 - Shared traffic near each other, also in races.
 - The same weather on all PCs.
 - No traffic or cops popping up right in front of you.
-- No speedbreaker in co-op. The pause menu and the map don't stop time.
+- No speedbreaker in co-op: its key sounds your horn, which the others hear. The pause menu and the map don't stop time.
 
 **Events and races**
 - Starting any event takes your partner along: career races, Blacklist races, milestones, pursuit events, quick races and the Challenge Series.

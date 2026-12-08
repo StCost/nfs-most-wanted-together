@@ -18,6 +18,7 @@
 #include "togetherutil.h"
 #include "opponentsutil.h"
 #include "standingsutil.h"
+#include "hornutil.h"
 #include "mem.h"
 #include "log.h"
 #include "config.h"
@@ -1640,6 +1641,7 @@ bool Game::InstallVehicleFactoryHook() {
     InstallCatchUp();
     InstallNoSlowMotion();
     InstallWeatherSync();
+    InstallHorn();
     InstallFollow();
     InstallMinimapHook();
     InstallWorldMapHook();
@@ -1725,6 +1727,7 @@ void Game::SetDataDir(const char* dir) { strncpy_s(g_dataDir, dir, _TRUNCATE); }
 #include "bosshelper.inl"
 #include "rivalgate.inl"
 #include "roadblock.inl"
+#include "horn.inl"
 
 // A racer still in the race here (not finished, not out) is knocked out. False: nothing done.
 static bool KnockOutRacingRacer(void* iv) {

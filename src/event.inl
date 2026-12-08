@@ -782,13 +782,14 @@ std::string Game::DebugStartEvent(const char* eventId) {
 //  is 0x8B0B10: slot 16 InGameBreaker (byte +0x34), 18 ResetGameBreaker(bool full) (false -> meter
 //  [+0x38] = 0.0), 20 ToggleGameBreaker.
 // ---------------------------------------------------------------------------
+static bool g_rulesToggling = false;   // CoopRulesImpl switches the speedbreaker off itself (not a horn press, horn.inl)
 static void CoopRulesImpl() {
     void** begin = nullptr;
     if (!Mem::Read(0x92D87C, begin) || !begin) return;
     void* pl = nullptr;
     if (!Mem::Read((uintptr_t)begin, pl) || !pl || VTable(pl) != 0x8B0B10) return;
     bool active = VCall<bool(__thiscall*)(void*)>(pl, 16)(pl);
-    if (active) { VCall<void(__thiscall*)(void*)>(pl, 20)(pl); LOG("Co-op: speedbreaker switched off"); }
+    if (active) { g_rulesToggling = true; VCall<void(__thiscall*)(void*)>(pl, 20)(pl); g_rulesToggling = false; LOG("Co-op: speedbreaker switched off"); }
     float meter = 0;
     if (Mem::Read((uintptr_t)pl + 0x38, meter) && meter > 0.f)
         VCall<void(__thiscall*)(void*, bool)>(pl, 18)(pl, false);

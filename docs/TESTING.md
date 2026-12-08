@@ -174,6 +174,7 @@ chased, both logs print a status line every 5 s: `Pursuit: here <state>, <s> s c
 | Drop and rejoin at 16 | 16 cars racing, kill the client's `speed2.exe`, start it again | Host keeps racing (the dropped player's racer goes out), client rejoins (`Ghost acquired`), no crash on either game |
 | Partner marker | both in free roam: C `autopilot`, H watches; then H drives ahead | A see-through chevron in C's paint colour over C's car; when C is off screen or behind, the chevron at the screen edge pointing at C, up to the very edges. None when the cars are on top of each other, in menus, cutscenes, F1, or while busted. Log: `Marker: shown (chevron texture found)` / `Marker: hidden - <why>`. `FriendMarker=0`: none. |
 | Name tags | 3 copies in free roam, then `peerbar chase 50 7` | Over each other player's chevron, over their minimap blip and beside their pursuit strip: the first 3 letters of their name in upper case, in their colour (two players named alike: `MWT`, `MW2`). None on our own meter. `NameTags=0`: none anywhere. |
+| Horn | 2 copies in free roam, `horns` then `horn 3` on one copy | `horns` logs the sound cars and the horn sample (a traffic one). `horn 3`: this copy logs `Horn: our horn on (sample s, instance h)` then `our horn off` 3 s later; the other logs `Horn: <name>'s horn on (d m away, volume v ...)` and `off` (volume 32767 within 10 m, none past 150 m). With the game in front, holding the speedbreaker key does the same. `Horn=0`: neither. |
 ## Notices and game controllers
 
 One PC is enough. Keep the log open (`scripts\MWTogether.log`).

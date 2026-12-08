@@ -43,6 +43,9 @@ void Config::Load(const char* ini) {
     testPressStart = ReadInt(ini, "Debug", "TestPressStart", 0) != 0;
 #endif
     noSpeedbreaker = ReadInt(ini, "Coop", "NoSpeedbreaker", 1) != 0;
+    horn = ReadInt(ini, "Coop", "Horn", 1) != 0;
+    hornSound = ReadInt(ini, "Coop", "HornSound", -1);
+    if (hornSound < -1 || hornSound > 50) hornSound = -1;
     noPause = ReadInt(ini, "Coop", "NoPause", 1) != 0;
     runInBackground = ReadInt(ini, "Coop", "RunInBackground", 1) != 0;
 #ifdef MWT_DEVTOOLS

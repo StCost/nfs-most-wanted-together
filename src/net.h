@@ -116,6 +116,7 @@ struct CarState {
     uint8_t  unused2[2];    // (summed cop counts on the pursuit board before 30) 0
     uint8_t  feMode;        // the part of the game the sender is in: ModeUtil::Mode (modeutil.h), 0 = main menu / unknown
     uint8_t  pad2[3];       // [0] bit 0: on the Quick Race car screen (the car sent now is our pick, qrcarutil.h)
+                            // [1] bit 0: the sender's horn sounds (hornutil.h)
 };
 enum : uint8_t {
     PURSUIT_ACTIVE   = 1,   // in a pursuit that is still running (not busted / escaped)
@@ -349,7 +350,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 31;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 32;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -366,6 +367,7 @@ constexpr uint16_t COOP_VERSION = 31;   // 18: shared pursuits (CarState heat100
                                         //     fields unused, pursuit flags 16..128 gone, no PKT_PSTATS), no shared milestones
                                         //     (no PKT_MILESTONE), a race loss is no longer shared
                                         // 31: up to 16 racers - CarState racerCars / skinSlots, EventPacket more-AI count, PKT_RACERDROP
+                                        // 32: CarState pad2[1] horn bit
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
