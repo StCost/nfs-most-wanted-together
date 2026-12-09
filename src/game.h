@@ -60,6 +60,7 @@ namespace Game {
     bool InstallHorn();                 // [Coop] Horn (horn.inl)
     void HornTick(bool linked);         // our horn from the speedbreaker bind, the other players' from their states
     bool HornOn();                      // our horn sounds now (CarState::pad2[1])
+    bool SpikeHeld();                   // a spike strip popped one of our tyres a moment ago (CarState::pad2[1] bit 1)
     std::string DebugHorn(const char* args);   // test: `horn [seconds] [sample]`
     std::string DebugHorns();           // test: sound cars' horn samples, bind state
     void InstallFollow();               // [Coop] FollowToPursuits: come along to a Blacklist pursuit
@@ -172,6 +173,7 @@ namespace Game {
     std::string DebugKillClone();
     std::string DebugSpawnCop();   // F12 (TestKeys=1): spawn a patrol cop
     std::string DebugForcePursuit(int heat = 1); // test command 'pursuit [N]': the cops start a pursuit on us (heat N, 1..5)
+    std::string DebugPuncture();   // test command 'puncture': pop one of our tyres like a spike strip (the spike notice)
     std::string DebugKillCops();   // test command 'uncop': remove every police car (lets a pursuit end in an escape)
     uint32_t LocalBlipColor();     // ARGB from local BASE_PAINT, or 0 to leave the game's colour
     uint32_t PeerBlipColor();      // ARGB from the friend's synced (or fake) record, or 0

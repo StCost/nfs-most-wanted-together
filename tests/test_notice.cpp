@@ -78,3 +78,30 @@ TEST(notice_join_unnamed_player) {
     Notice::JoinTick(k, true, "", 0, 1000);
     CHECK(Notice::JoinTick(k, true, "", 1000, 1000) == "The other player joined");
 }
+
+TEST(notice_about_player_events) {
+    CHECK(Notice::About("Anna", "hit spikes") == "Anna hit spikes");
+    CHECK(Notice::About("", "got busted") == "A player got busted");
+    CHECK(Notice::About("Maximilian-the-very-long", "got busted").size() <= Notice::MaxChars);
+}
+
+TEST(notice_edges_for_other_players) {
+    bool was = false;
+    CHECK(!Notice::Rose(was, false));
+    CHECK(Notice::Rose(was, true));
+    CHECK(!Notice::Rose(was, true));      // held: no second notice
+    CHECK(!Notice::Rose(was, false));
+    CHECK(Notice::Rose(was, true));       // again after it dropped
+    int before = 0;
+    CHECK(!Notice::NewPuncture(before, 0));
+    CHECK(Notice::NewPuncture(before, 1));
+    CHECK(Notice::NewPuncture(before, 3));
+    CHECK(!Notice::NewPuncture(before, 3));
+    CHECK(!Notice::NewPuncture(before, 0));   // repaired: nothing, and the next puncture counts again
+    CHECK(Notice::NewPuncture(before, 1));
+    CHECK(!Notice::SpikeHeld(1000, 0, false));
+    CHECK(Notice::SpikeHeld(1000, 0, true));
+    CHECK(!Notice::SpikeHeld(Notice::SpikeHoldMs + 1, 0, true));
+    CHECK(Notice::SpikeHeld(100, 4294967000u, true));   // the tick counter wrapping
+    CHECK_EQ(Notice::SpikeStateBit & 1, 0);              // never the horn's bit
+}

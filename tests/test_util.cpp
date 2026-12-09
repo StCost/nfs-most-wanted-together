@@ -647,7 +647,7 @@ TEST(util_validation_rejects_bad_floats) {
     b = s; b.checkpoints = 30000;          CHECK(!ValidCarState(b));
     // pursuit fields
     b = s; b.pursuitFlags = PURSUIT_KNOWN_BITS; b.pursuitBar = 100; b.pursuitBarKind = 2; CHECK(ValidCarState(b));
-    b = s; b.pursuitFlags = 16;            CHECK(!ValidCarState(b));   // a shared-cooldown bit of builds before 30
+    b = s; b.pursuitFlags = 32;            CHECK(!ValidCarState(b));   // an unknown bit
     b = s; b.pursuitFlags = 0x80;          CHECK(!ValidCarState(b));   // their safehouse bit: gone too
     b = s; b.pursuitBar = -101;            CHECK(!ValidCarState(b));
     b = s; b.pursuitBarKind = 3;           CHECK(!ValidCarState(b));

@@ -269,6 +269,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "autopilot") r = Game::ToggleAutopilot();
                     else if (c == "cop") r = Game::DebugSpawnCop();
                     else if (c == "uncop") r = Game::DebugKillCops();
+                    else if (c == "puncture") r = Game::DebugPuncture();
                     else if (c == "ram") r = Game::DebugRam();
                     else if (c == "ram cop") r = Game::DebugRam(true);
                     else if (c == "ram side") r = Game::DebugRamSide();
@@ -367,7 +368,8 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
             local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
             local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
             local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
-            local.pad2[1] = (g_gameOk && Game::HornOn()) ? Horn::STATE_BIT : 0;   // our horn sounds (hornutil.h)
+            local.pad2[1] = (uint8_t)(((g_gameOk && Game::HornOn()) ? Horn::STATE_BIT : 0) |            // our horn sounds (hornutil.h)
+                                      ((g_gameOk && Game::SpikeHeld()) ? Notice::SpikeStateBit : 0));   // a spike strip just popped our tyre (noticeutil.h)
             if (g_gameOk) Game::FillSharedPursuit(local);          // our own pursuit flags + bar for the others
 
             static double nextSend = 0;

@@ -265,7 +265,7 @@ TEST(pursuit_state_bad_fields_are_dropped) {
     good.s.pursuitFlags = PURSUIT_ACTIVE | PURSUIT_COOLDOWN;
     th::Inject(good);
     StatePacket bad = th::MakeState(6, 1.1f, 11, 0);
-    bad.s.pursuitFlags = 16;                              // a shared-cooldown flag of builds before 30: refused
+    bad.s.pursuitFlags = 32;                              // an unknown flag: refused
     th::Inject(bad);
     bad = th::MakeState(7, 1.2f, 12, 0);
     bad.s.pursuitBar = 101;                               // a bar past its end: refused too

@@ -60,6 +60,7 @@ second, deletes it and logs `Command '<text>': <result>`. This works with the ga
 | `skipnis` | press "skip" on the current cutscene |
 | `story` / `story <movie>` | log the story-scene state (movie, scene hash, the other player's scene, hold, rival number) / play a story movie over the world here as the career would, e.g. `story storyfmv_pin11`, `story blacklist_15` |
 | `pursuit` / `uncop` | start a pursuit on you / remove all police cars |
+| `puncture` | pop your first sound tyre like a spike strip does (the others get `<you> hit spikes`); `uncop` while chased ends in an escape (the others get a green `<you> escaped the cops`) |
 | `roadblock [plain\|spikes\|list]` | while chased (`pursuit`): build a roadblock for your pursuit now, plain or with spike strips (needs a straight road 250 m ahead and a few cops); `list` logs your roadblocks and the other player's |
 | `ram` | from far away: the first call loads the world next to the other car, the second (5 s later) parks 25 m from it, the third (5 s later) hits it at 90 km/h. Closer than 30 m: hit at once |
 | `ram cop` | the same against the nearest of the other player's police cars shown here |
@@ -156,6 +157,7 @@ chased, both logs print a status line every 5 s: `Pursuit: here <state>, <s> s c
 | Check | How | Pass |
 |---|---|---|
 | Own heat | H: `pursuit` | H `Pursuit: ours none -> chase`; C stays free (no `ours ... -> chase`), C gets the notice `<H> spotted by the police` and sees H's cops on the minimap. C's heat never follows H's. |
+| Who sees the notices | H: `pursuit`, then `puncture`, then get busted (park while chased) | C logs `Notice: <H> spotted ...`, `... hit spikes - shown to us`, `... got busted - shown to us`, `... escaped the cops - shown to us` (after `uncop`); H logs none of them about itself. Repeat from C's side. |
 | Their chasing cop spots us | H: `pursuit`; C drives past H's chasing cops at over ~100 km/h | C `Pursuit: <H>'s cop <id> spotted us (...)` and `ours none -> chase`. C parked at heat 1 next to them: `<H>'s chasing cop <id> passes us (...) - not noticed`, no pursuit. |
 | Busted alone (free roam) | both chased, H parks, C drives (`autopilot`) | H busted (`Pursuit: we were busted - our own pursuit; the other players' go on`); C stays chased and drives on, C's heat unchanged. |
 | Escape alone | both chased, H: `uncop` | H goes `chase -> cooldown -> escaped` on its own; C stays in its chase. |

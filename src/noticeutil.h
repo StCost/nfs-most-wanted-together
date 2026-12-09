@@ -57,5 +57,18 @@ namespace Notice {
         if (now - j.since >= waitMs) { j.pending = false; return std::string(unnamed) + " joined"; }
         return {};
     }
-}
 
+    // Player events the others see ("<name> hit spikes", "<name> got busted"): shown to every player except
+    // the one it happened to. Spikes ride in CarState::pad2[1] bit 1 (the sender holds it SpikeHoldMs after a
+    // tyre pops; the others show the notice when it comes up), busted is the pursuit flag PURSUIT_BUSTED.
+    constexpr uint8_t  SpikeStateBit = 2;
+    constexpr uint32_t SpikeHoldMs = 4000;
+    inline std::string About(const std::string& name, const char* what) {
+        return (name.empty() ? std::string("A player") : name) + " " + what;
+    }
+    // true once when `now` goes from false to true
+    inline bool Rose(bool& was, bool now) { bool r = now && !was; was = now; return r; }
+    // our tyres: how many are punctured now vs before; a new puncture (count up) is a spike hit
+    inline bool NewPuncture(int& before, int now) { bool r = now > before; before = now; return r; }
+    inline bool SpikeHeld(uint32_t nowMs, uint32_t hitMs, bool haveHit) { return haveHit && nowMs - hitMs < SpikeHoldMs; }
+}

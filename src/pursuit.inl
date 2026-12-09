@@ -134,6 +134,26 @@ int16_t Game::LocalPursuitHeat() {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// Test command 'puncture': pop our first sound tyre the way a spike strip does (DamageRacer::Puncture, 0x69C730,
+// through ISpikeable slot 3) - checks the spike notice for the other players without a roadblock
+static void PunctureImpl(char* out, size_t n) {
+    strcpy_s(out, n, "no car");
+    __try {
+        void* me = LocalVehicle();
+        void* sp = me ? Find(me, 0x68CC70) : nullptr;
+        if (!sp) strcpy_s(out, n, "no ISpikeable");
+        else {
+            int i = 0; uint8_t t = 0; while (i < 4 && (Mem::Read((uintptr_t)sp + 0x1C + i, t), t)) ++i;
+            if (i >= 4) strcpy_s(out, n, "all four tyres are already punctured");
+            else { VCall<void(__thiscall*)(void*, unsigned)>(sp, 3)(sp, (unsigned)i); sprintf_s(out, n, "punctured tyre %d", i); }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "exception"); }
+}
+std::string Game::DebugPuncture() {
+    if (!g_ok || Game::GameFlowState() != 6) return "not in game";
+    char buf[64]; PunctureImpl(buf, sizeof buf);
+    return buf;
+}
 static void PursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer);
@@ -144,6 +164,9 @@ static bool PeerBarForced(PeerBarWant* w, int* n);      // test: DebugPeerBar
 static void HidePeerBar() { PeerBarNativeSet(nullptr, 0, 0); }
 static bool g_noBust = false;   // test: 'nobust on' - the bust meter stays empty (a parked test car isn't busted)
 static void ApplyPeerBreakers();   // pursuit breakers: the partner's, on our map
+
+namespace { DWORD g_spikeHitAt = 0; bool g_spikeHave = false; DWORD g_escAt = 0; bool g_escHave = false; }
+bool Game::SpikeHeld() { return Notice::SpikeHeld(GetTickCount(), g_spikeHitAt, g_spikeHave); }
 
 void Game::PursuitTick(bool connected, const Net::Snapshot& peer) {
     if (!g_ok) return;
@@ -591,8 +614,53 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     void* me = here ? meAll : nullptr;
     void* pursuit = here ? pursuitAll : nullptr;
 
-    // "<name> spotted by the police", on every player's screen, the spotted one's too: for each player whose own
-    // pursuit starts in free roam, once in 15 s
+    // Our own spike hit: a new punctured tyre (ISpikeable 0x68CC70 holds a byte per tyre at +0x1C, set by
+    // DamageRacer::Puncture 0x69C730, which SpikeStrip::OnCollide calls). The others get it in CarState::pad2[1]
+    {
+        static void* lastCar = nullptr; static int before = 0;
+        int n = 0;
+        if (void* sp = meAll ? Find(meAll, 0x68CC70) : nullptr) {
+            for (int i = 0; i < 4; ++i) if (PRead<uint8_t>(sp, 0x1C + i)) ++n;
+        }
+        if (meAll != lastCar) { lastCar = meAll; before = n; }          // another car: not a hit
+        if (Notice::NewPuncture(before, n)) {
+            g_spikeHitAt = now; g_spikeHave = true;
+            LOG("Spikes: our tyre was punctured (%d of 4) - the others get the notice", n);
+        }
+    }
+    // "<name> got busted" / "<name> hit spikes" / "<name> escaped the cops" for every OTHER player's event (never our own: the one it
+    // happens to sees no notice)
+    static bool wasBusted[MAX_PLAYERS] = {}, wasSpike[MAX_PLAYERS] = {}, wasCool[MAX_PLAYERS] = {};
+    if (!on) { memset(wasBusted, 0, sizeof wasBusted); memset(wasSpike, 0, sizeof wasSpike); memset(wasCool, 0, sizeof wasCool); }
+    if (on) {
+        auto see = [&](int k, bool linked, const Net::Snapshot& sn, const std::string& nm) {
+            bool b = linked && sn.valid && (sn.s.pursuitFlags & PURSUIT_BUSTED) != 0;
+            bool sp = linked && sn.valid && sn.s.hasCar && (sn.s.pad2[1] & Notice::SpikeStateBit) != 0;
+            if (sp && now - sn.recvTick >= 1500) sp = wasSpike[k];       // packets stalled: keep the state, no second notice
+            bool esc = linked && sn.valid && (sn.s.pursuitFlags & PURSUIT_ESCAPED) != 0;
+            if (Notice::Rose(wasCool[k], esc)) {
+                LOG("Notice: %s escaped the cops - shown to us", nm.c_str());
+                Game::QueueNotice(Notice::About(nm, "escaped the cops"), false);
+            }
+            if (Notice::Rose(wasBusted[k], b)) {
+                LOG("Notice: %s got busted - shown to us", nm.c_str());
+                Game::QueueNotice(Notice::About(nm, "got busted"), true, Game::IconCops);
+            }
+            if (Notice::Rose(wasSpike[k], sp)) {
+                LOG("Notice: %s hit spikes - shown to us", nm.c_str());
+                Game::QueueNotice(Notice::About(nm, "hit spikes"), true);
+            }
+        };
+        int ps = Net::PrimarySlot();
+        see(ps, connected, peer, Net::Stats().peerName);
+        for (int k = 0; k < MAX_PLAYERS; ++k) {
+            if (k == ps || k == Net::SelfSlot()) continue;
+            bool c = Net::ExtraConnected(k);
+            see(k, c, c ? Net::ExtraLatest(k) : peer, c ? Net::ExtraName(k) : std::string());
+        }
+    }
+    // "<name> spotted by the police", on every OTHER player's screen (not the spotted one's own): for each player
+    // whose own pursuit starts in free roam, once in 15 s
     if (on) {
         static bool was[MAX_PLAYERS + 1] = {};      // net slots, then us
         bool act[MAX_PLAYERS + 1] = {}, free[MAX_PLAYERS + 1] = {};
@@ -608,8 +676,9 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         act[MAX_PLAYERS] = pursuit != nullptr; free[MAX_PLAYERS] = !Game::CurrentEventHash(); name[MAX_PLAYERS] = g_cfg.playerName;
         static DWORD lastSaid = 0;
         for (int i = 0; i <= MAX_PLAYERS; ++i) {
-            if (!act[i] || was[i] || !free[i] || (lastSaid && now - lastSaid <= 15000)) continue;
+            if (!act[i] || was[i] || !free[i] || i == MAX_PLAYERS || (lastSaid && now - lastSaid <= 15000)) continue;   // i == MAX_PLAYERS is us
             lastSaid = now;
+            LOG("Notice: %s spotted by the police - shown to us", name[i].c_str());
             Game::QueueNotice((name[i].empty() ? std::string("A player") : name[i]) + " spotted by the police", true, Game::IconCops);
             break;
         }
@@ -753,6 +822,12 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
         }
         if (busted) g_sp.flags |= PURSUIT_BUSTED;
     }
+    // an escape is the game's own EVADED status (not a pursuit that merely stopped being sent, e.g. leaving free roam)
+    // (the EVADED status lasts a few ms and a slow frame can skip it: a cooldown that ends with the pursuit gone while
+    // we are still in the world counts too; leaving free roam makes `here` false, so that is no escape)
+    if ((status == PS_EVADED && g_sp.lastStatus != PS_EVADED) ||
+        (here && status < 0 && (g_sp.lastStatus == PS_COOLDOWN || g_sp.lastStatus == PS_EVADED))) { g_escAt = now; g_escHave = true; }
+    if (Notice::SpikeHeld(now, g_escAt, g_escHave)) g_sp.flags |= PURSUIT_ESCAPED;
     if (status != g_sp.lastStatus) {
         if (on && (status >= 0 || g_sp.lastStatus >= 0))
             LOG("Pursuit: ours %s -> %s", StatusName(g_sp.lastStatus < -1 ? -1 : g_sp.lastStatus), StatusName(status));
