@@ -56,6 +56,7 @@ second, deletes it and logs `Command '<text>': <result>`. This works with the ga
 | `restart` | restart the current race |
 | `slowai` | AI opponents stop driving (so a player wins) |
 | `cash` | log career cash and whether the current event counts as won |
+| `crib stats` / `crib go` / `crib fake <n>` / `crib cash <n>` / `crib dump <package.fng>` | safe house panel: log the numbers, jump to the safe house, show n made-up players, set our cash, dump a screen's objects |
 | `autopilot` | toggle the autopilot |
 | `skipnis` | press "skip" on the current cutscene |
 | `story` / `story <movie>` | log the story-scene state (movie, scene hash, the other player's scene, hold, rival number) / play a story movie over the world here as the career would, e.g. `story storyfmv_pin11`, `story blacklist_15` |

@@ -1712,6 +1712,7 @@ bool Game::ReadLocalCarInfo(CarInfo& out) {
 #include "dragsteer.inl"
 #include "peerbar.inl"
 #include "lbrows.inl"
+#include "cribpanel.inl"
 #include "marker.inl"
 #include "stream.inl"
 static char g_dataDir[MAX_PATH] = "";

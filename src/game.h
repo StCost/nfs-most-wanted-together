@@ -84,6 +84,8 @@ namespace Game {
     std::string DebugRam(bool cop = false);   // test: hit the other player's car (cop: their nearest police car)
     std::string DebugPos();             // test: our position and speed
     std::string DebugLbRows(const char* args);     // test: 'lbrows <n>' - the race standings as if n racers | 'lbrows off'
+    void CribTick(bool connected);                 // send our career stats to the others, keep theirs (cribpanel.inl)
+    std::string DebugCrib(const char* args);       // test: 'crib stats' | 'crib dump <package.fng>' - the safehouse career panel
     std::string DebugPeerBar(const char* args);    // test: 'peerbar chase <-100..100> [players 1..7] | off | dump' - fixed strips
     std::string DebugOldRules(const char* args);   // test: 'oldrules 0|1' - 1.10.12 traffic hand-off / spawn rules
     std::string DebugTeleport(const char* args);   // test: 'tp x y z' puts our car there (2 m up, stopped)

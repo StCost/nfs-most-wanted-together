@@ -117,7 +117,7 @@ namespace {
     // what the players' games share with the whole group through the host
     bool Grouped(uint8_t type) {
         switch (type) {
-        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER: case PKT_RACERDROP:
+        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS:
         case PKT_RESTART: case PKT_NISSKIP: return true;
         default: return false;
         }
@@ -312,7 +312,7 @@ namespace {
         if (len < (int)sizeof(PacketHeader)) return true;
         switch (((const PacketHeader*)data)->type) {
         case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
-        case PKT_WEATHER: case PKT_BREAKER: case PKT_RACERDROP:
+        case PKT_WEATHER: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS:
         case PKT_EVENT: case PKT_ROSTER: case PKT_RACERNAME: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACEPROG:
         case PKT_FOLLOW: case PKT_ROADBLOCK: return false;
         default: return true;
@@ -805,6 +805,13 @@ namespace {
             if (p->eventHash && p->slots && Net::OnRacerDrop) Net::OnRacerDrop(p->eventHash, p->slots);
             break;
         }
+        case PKT_CRIBSTATS: {
+            if (len < (int)sizeof(CribStatsPacket)) return;
+            const CribStatsPacket* p = (const CribStatsPacket*)buf;
+            if (!NetUtil::ValidCribStats(p->pct, p->bounty, p->cash)) return;
+            if (Net::OnCribStats) Net::OnCribStats(PacketSlot(), p->pct, p->bounty, p->cash);
+            break;
+        }
         case PKT_BREAKER: {
             if (len < (int)sizeof(BreakerPacket)) return;
             const BreakerPacket* p = (const BreakerPacket*)buf;
@@ -1036,7 +1043,7 @@ namespace {
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
         case PKT_EVENT: case PKT_ROSTER:        // host: an event this player started (we join it and invite the rest)
         case PKT_FOLLOW: case PKT_ROADBLOCK:    // host: the group's (relayed above)
-        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACERDROP:
+        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACERDROP: case PKT_CRIBSTATS:
             if (g_cfg.isHost) { g_extraFrom = k; Dispatch(buf, len, from); g_extraFrom = 0; }
             break;
         default: break;   // the extra players don't run traffic for the others
@@ -1785,7 +1792,7 @@ void Net::Test_Reset() {
     ResetRemotes();
     Net::OnTraffic = nullptr; Net::OnTrailers = nullptr; Net::OnEvent = nullptr; Net::OnRoster = nullptr;
     Net::OnRacerName = nullptr; Net::OnRestart = nullptr; Net::OnNisSkip = nullptr; Net::OnRoadblock = nullptr;
-    Net::OnFollow = nullptr; Net::OnBreaker = nullptr; Net::OnRacerDrop = nullptr;
+    Net::OnFollow = nullptr; Net::OnBreaker = nullptr; Net::OnRacerDrop = nullptr; Net::OnCribStats = nullptr;
     g_extraFrom = g_relayFrom = 0;
     g_gridSlotEvent = g_gridSlotTick = 0; memset(g_gridSlot, 0, sizeof(g_gridSlot)); g_gridSlotRacer = false;
     Net::LocalClockMs = &Net::NowMs;
@@ -1919,6 +1926,14 @@ void Net::SendRacerDrop(uint32_t eventHash, uint16_t slots) {
     FillHeader(p.h, PKT_RACERDROP);
     p.eventHash = eventHash; p.slots = slots;
     for (int i = 0; i < 3; ++i) SendRaw(&p, sizeof(p));
+}
+void (*Net::OnCribStats)(int, int, int, int) = nullptr;
+void Net::SendCribStats(int pct, int bounty, int cash) {
+    if (!g_stats.connected || !NetUtil::ValidCribStats(pct, bounty, cash)) return;
+    CribStatsPacket p{};
+    FillHeader(p.h, PKT_CRIBSTATS);
+    p.pct = (uint8_t)pct; p.bounty = bounty; p.cash = cash;
+    SendRaw(&p, sizeof(p));
 }
 void (*Net::OnBreaker)(const float*, float) = nullptr;
 void Net::SendBreaker(const float* pos, float radius) {

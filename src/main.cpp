@@ -297,6 +297,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("together ", 0) == 0) r = Together::DebugCommand(c.substr(9));
                     else if (c.rfind("native ", 0) == 0) r = NativeUI::DebugCommand(c.substr(7));
                     else if (c.rfind("lbrows", 0) == 0) r = Game::DebugLbRows(c.size() > 7 ? c.substr(7).c_str() : "");
+                    else if (c.rfind("crib", 0) == 0) r = Game::DebugCrib(c.size() > 5 ? c.substr(5).c_str() : "");
                     else if (c.rfind("peerbar", 0) == 0) r = Game::DebugPeerBar(c.size() > 8 ? c.substr(8).c_str() : "");
                     else if (c.rfind("oldrules", 0) == 0) r = Game::DebugOldRules(c.size() > 9 ? c.c_str() + 9 : "");
                     else if (c.rfind("tp ", 0) == 0) r = Game::DebugTeleport(c.substr(3).c_str());
@@ -503,6 +504,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         { Perf::Scope p(Perf::Traffic); if (netTicks && g_gameOk) Game::TrafficTick(linked, Net::Latest()); }
         { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::PursuitTick(linked, Net::Latest()); }
         if (g_gameOk) Game::LbRowsTick();
+        if (netTicks && g_gameOk) Game::CribTick(linked && Net::Stats().connected);
         { Perf::Scope p(Perf::Marker); if (g_gameOk) Game::MarkerTick(g_netOk && linked && Net::Stats().connected); }
         { Perf::Scope p(Perf::Pursuit); if (netTicks && g_gameOk) Game::RoadblockTick(linked && Net::Stats().connected); }
         { Perf::Scope perfRules(Perf::Rules);

@@ -581,3 +581,22 @@ TEST(packets_roadblock_round_trip_and_bad_values) {
     CHECK_EQ(g_rb.calls, 3);
     Net::OnRoadblock = nullptr;
 }
+
+// ---- safehouse panel stats ---------------------------------------------------------------------
+namespace { int g_cs[5]; int g_csCalls = 0; }
+TEST(packets_cribstats_round_trip_and_validation) {
+    Datagrams d = SerializeOnHost([] { Net::SendCribStats(67, 123456, 7890000); Net::SendCribStats(101, 1, 1); Net::SendCribStats(5, -1, 0); });
+    REQUIRE(d.size() == 1);   // the two out-of-range ones are never sent
+    CHECK_EQ(d[0].size(), sizeof(CribStatsPacket));
+    NetFixture client(false);
+    Connect("Host");
+    g_csCalls = 0;
+    Net::OnCribStats = [](int s, int pct, int b, int c) { ++g_csCalls; g_cs[0] = s; g_cs[1] = pct; g_cs[2] = b; g_cs[3] = c; };
+    DeliverToClient(d);
+    REQUIRE(g_csCalls == 1);
+    CHECK_EQ(g_cs[1], 67); CHECK_EQ(g_cs[2], 123456); CHECK_EQ(g_cs[3], 7890000);
+    // a forged packet with absurd numbers is dropped
+    CribStatsPacket bad; memcpy(&bad, d[0].data(), sizeof(bad)); bad.pct = 200;
+    InjectRaw(&bad, sizeof(bad));
+    CHECK_EQ(g_csCalls, 1);
+}

@@ -80,6 +80,7 @@ Every feature of the mod, with the `scripts\MWTogether.ini` setting that control
 ## Career
 
 - [x] Each of you keeps your own career; wins are shared, so both move forward together. Milestones, speed traps and bounty are each player's own
+- [x] The safe house shows everyone's career: each other player gets a panel like yours above it, with their name, career completion, bounty and cash
 - [x] Auto save (`[Career] AutoSave`, on by default): with the game's own autosave option off, your career saves in free roam a few seconds after a race, challenge or pursuit ends. With the game's option on, the game saves and the mod doesn't. Blacklist rival races are left to the game's own save after the marker picks
 - [x] A cutscene you both watch is skipped only when both of you press skip
 - [x] Story movies and cutscenes outside events: the other player gets a notice and waits in free roam until it's done (`SyncStoryScenes`). The next Blacklist rival's intro and the marker picks after beating a rival are each player's own: nobody waits for them. With `SyncStoryScenes=2` the movie plays on their PC too if their career is that far

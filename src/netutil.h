@@ -461,6 +461,10 @@ namespace NetUtil {
                !(s.pursuitFlags & ~PURSUIT_KNOWN_BITS) &&
                s.pursuitBar >= -100 && s.pursuitBar <= 100 && s.pursuitBarKind <= 2;
     }
+    // a safehouse panel's numbers (the game's own limits are far lower: cash is a 32-bit count, none is negative)
+    inline bool ValidCribStats(int pct, int bounty, int cash) {
+        return pct >= 0 && pct <= 100 && bounty >= 0 && cash >= 0;
+    }
     inline bool ValidTrafficEntry(const TrafficEntry& e) {
         return ValidMotion(e.pos, e.rot, e.linVel, e.angVel);
     }

@@ -1211,3 +1211,9 @@ TEST(util_qr_car_store) {
     CHECK(!OverrideEnds(0x55, 0, 0, true));               // nothing reported: the pick stays
     CHECK(!OverrideEnds(0, 0));
 }
+
+TEST(util_valid_cribstats) {
+    CHECK(NetUtil::ValidCribStats(0, 0, 0)); CHECK(NetUtil::ValidCribStats(100, 5000000, 99999999));
+    CHECK(!NetUtil::ValidCribStats(-1, 0, 0)); CHECK(!NetUtil::ValidCribStats(101, 0, 0));
+    CHECK(!NetUtil::ValidCribStats(50, -1, 0)); CHECK(!NetUtil::ValidCribStats(50, 0, -1));
+}

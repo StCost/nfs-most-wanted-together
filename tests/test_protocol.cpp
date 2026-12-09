@@ -23,6 +23,8 @@ static_assert(sizeof(BreakerPacket) == sizeof(PacketHeader) + 16, "BreakerPacket
 static_assert(PKT_BREAKER == 29, "packet ids are fixed");
 static_assert(sizeof(RacerDropPacket) == sizeof(PacketHeader) + 8, "RacerDropPacket layout changed");
 static_assert(PKT_RACERDROP == 33, "packet ids are fixed");
+static_assert(sizeof(CribStatsPacket) == sizeof(PacketHeader) + 12, "CribStatsPacket layout changed");
+static_assert(PKT_CRIBSTATS == 34, "packet ids are fixed");
 static_assert(sizeof(StatePacket) == 148, "StatePacket layout changed");
 static_assert(CUSTOM_RECORD_SIZE == 0x198, "FECustomizationRecord size changed");
 static_assert(sizeof(CarInfo) == 12 + CUSTOM_RECORD_SIZE, "CarInfo layout changed");
@@ -103,7 +105,7 @@ TEST(protocol_magic_and_version) {
     PacketHeader h = th::Hdr(PKT_PING, 1);
     CHECK(memcmp(&h, "MWCO", 4) == 0);              // little-endian bytes on the wire
     // Pinned on purpose: if you changed a packet layout, bump COOP_VERSION and this number together.
-    CHECK_EQ(COOP_VERSION, 33);
+    CHECK_EQ(COOP_VERSION, 34);
     CHECK_EQ(offsetof(HelloPacket, modVersion), 44);   // fixed for good: other versions read the version here
     CHECK(WIRE_VERSION & 0x8000);                       // never equal to the plain numbers older builds sent
     CHECK(MakeWireVersion("1.10.2", COOP_VERSION) != MakeWireVersion("1.10.3", COOP_VERSION));
