@@ -64,7 +64,10 @@ namespace Game {
     std::string DebugHorn(const char* args);   // test: `horn [seconds] [sample]`
     std::string DebugHornTrace();       // test: `horntrace` toggles a log line per horn volume change
     std::string DebugHorns();           // test: sound cars' horn samples, bind state
-    void InstallFollow();               // [Coop] FollowToPursuits: come along to a Blacklist pursuit
+#ifdef MWT_DEVTOOLS
+    std::string DebugFollowSend();      // test 'followtest': send a Blacklist-pursuit follow from our spot
+#endif
+    void InstallFollow();               // [Coop] JoinBlacklistPursuits: come along to a Blacklist pursuit (off by default)
     void FollowTick(bool linked);          // [Coop] SyncWeather: the client shows the host's rain
     void WeatherTick(bool connected);         // [Coop] NoSlowMotion: everything in real time while connected                 // this profile may play co-op (career started, prologue done)
     void SetCoopLinked(bool linked);    // co-op features on/off this frame (connected and both allowed)

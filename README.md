@@ -133,7 +133,7 @@ The full list, with the setting for each feature: [docs/FEATURES.md](docs/FEATUR
 - Your partner's cops chase you too and show on your minimap and radar.
 - The same roadblocks and spike strips on both screens.
 - Cost to State, bounty and milestones are your own.
-- Blacklist pursuits take your partner along to the start.
+- Blacklist pursuits (milestones, bounty) take only the player who starts them; JoinBlacklistPursuits=1 takes your partner along.
 
 **Career**
 - Each of you keeps your own career and save.

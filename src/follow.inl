@@ -5,7 +5,7 @@
 // started it sends where they were moved; the other player's game loads the world there and puts their car
 // behind them, a little to the left, facing the same way, and a pursuit starts on them there too (each
 // player's own: the sender's Blacklist pursuit, a plain one for the one who came along).
-// ([Coop] FollowToPursuits)
+// ([Coop] JoinBlacklistPursuits, off by default since 12 Dec: only the player who starts it goes)
 // ---------------------------------------------------------------------------
 namespace {
     struct FollowTarget { bool pending = false; float pos[3], fwd[3], right[3], quat[4]; DWORD loadAt = 0, moveAt = 0; };
@@ -86,17 +86,39 @@ namespace {
         __try {
             void* me = LocalVehicle();
             if (!me || Game::GameFlowState() != 6) return;
-            if (linked && g_cfg.followToPursuits) FollowSenderTick(me);
+            if (linked) FollowSenderTick(me);   // always told: each receiver decides (JoinBlacklistPursuits)
             if (linked) FollowReceiverTick(me);
             if (linked) FollowChaseTick(GetTickCount()); else g_followChaseAt = 0;
         } __except (EXCEPTION_EXECUTE_HANDLER) { g_follow.pending = false; g_followChaseAt = 0; }
     }
 }
 
+#ifdef MWT_DEVTOOLS
+// test 'followtest': send the other players "I was moved to a Blacklist pursuit here" from where our car is
+// (the packet a real Blacklist pursuit start sends), so the receiving side can be checked without the menus
+static const char* DebugFollowSendRaw() {
+    __try {
+        void* rb = RigidBodyOf(LocalVehicle());
+        if (!rb || !g_coopLinked) return "not linked / no car";
+        float f[3], r[3];
+        VCall<void(__thiscall*)(void*, float*)>(rb, 13)(rb, f);
+        VCall<void(__thiscall*)(void*, float*)>(rb, 14)(rb, r);
+        Net::SendFollow(RB_GetVec(rb, RB_GetPosition), f, r, RB_GetVec(rb, RB_GetOrientation));
+        return "follow sent";
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return "exception"; }
+}
+std::string Game::DebugFollowSend() { return DebugFollowSendRaw(); }
+#endif
 void Game::FollowTick(bool linked) { if (g_ok) FollowTickSafe(linked); }
 void Game::InstallFollow() {
     Net::OnFollow = [](const float* pos, const float* fwd, const float* right, const float* quat) {
-        if (!g_cfg.followToPursuits || !g_coopLinked || Game::GameFlowState() != 6 || Game::CurrentEventHash()) return;
+        if (!g_coopLinked || Game::GameFlowState() != 6 || Game::CurrentEventHash()) return;
+        if (!g_cfg.followToPursuits) {   // only they go: we stay and keep playing (and see them there as usual)
+            LOG("Follow: %s went to a Blacklist pursuit - we stay here (JoinBlacklistPursuits=0)", SenderName().c_str());
+            const char* who = Net::SlotName(Net::PacketFrom());
+            Game::QueueNotice((who[0] ? std::string(who) : std::string("The other player")) + " started a Blacklist pursuit", false, Game::IconCops);
+            return;
+        }
         memcpy(g_follow.pos, pos, 12); memcpy(g_follow.fwd, fwd, 12); memcpy(g_follow.right, right, 12); memcpy(g_follow.quat, quat, 16);
         g_follow.loadAt = GetTickCount(); g_follow.moveAt = g_follow.loadAt + 4000; g_follow.pending = true;
         StreamHoldAt(pos, 20000);                                            // load the world there first

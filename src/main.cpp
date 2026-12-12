@@ -267,6 +267,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c == "horn" || c.rfind("horn ", 0) == 0) r = Game::DebugHorn(c.size() > 5 ? c.c_str() + 5 : "");
                     else if (c == "horns") r = Game::DebugHorns();
                     else if (c == "horntrace") r = Game::DebugHornTrace();
+                    else if (c == "followtest") r = Game::DebugFollowSend();
                     else if (c == "autopilot") r = Game::ToggleAutopilot();
                     else if (c == "cop") r = Game::DebugSpawnCop();
                     else if (c == "uncop") r = Game::DebugKillCops();

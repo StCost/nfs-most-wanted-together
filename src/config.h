@@ -44,7 +44,7 @@ struct Config {
     bool        keepPadBindings = true;   // [Input] KeepPadBindings - starting without the pad keeps its bindings
     bool        startInBackground = false; // [Window] StartInBackground - dev only: return focus, boot muted in the background
     bool        syncWeather = true;
-    bool        followToPursuits = true; // [Coop] FollowToPursuits - come along when the other player starts a Blacklist pursuit      // [Coop] SyncWeather - the client shows the host's rain
+    bool        followToPursuits = false; // [Coop] JoinBlacklistPursuits - come along when the other player starts a Blacklist pursuit (off: only they go)      // [Coop] SyncWeather - the client shows the host's rain
     bool        noSlowMotion = false;    // [Coop] NoSlowMotion - 1: no slow-motion moments while connected (speed traps, finish, crash cams); 0 (default): as in the plain game
     bool        coopPrologue = true;     // [Coop] Prologue - co-op already in the prologue (both games run its chain, kept together at each start)
     bool        catchUpLeader = true;    // [Coop] CatchUpLeader - AI catch-up follows whichever player is ahead

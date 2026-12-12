@@ -84,7 +84,9 @@ void Config::Load(const char* ini) {
     noSlowMotion = ReadInt(ini, "Coop", "NoSlowMotion", 0) != 0;
     partnerInRivalRaces = ReadInt(ini, "Coop", "PartnerInRivalRaces", 1) != 0;
     syncWeather = ReadInt(ini, "Coop", "SyncWeather", 1) != 0;
-    followToPursuits = ReadInt(ini, "Coop", "FollowToPursuits", 1) != 0;
+    // (12 Dec, the user: a Blacklist pursuit takes only the player who starts it. Was FollowToPursuits, default 1:
+    //  that key is ignored now, so installs whose ini still has it =1 don't keep being pulled along)
+    followToPursuits = ReadInt(ini, "Coop", "JoinBlacklistPursuits", 0) != 0;
     syncStoryScenes = ReadInt(ini, "Coop", "SyncStoryScenes", 1);
     if (syncStoryScenes < 0 || syncStoryScenes > 2) syncStoryScenes = 1;
 #ifdef MWT_DEVTOOLS
