@@ -34,6 +34,8 @@ namespace {
         int      sample = 0;
         float    gain = 0.f;           // the attack / release envelope, 0..1 (hornutil.h EnvelopeStep)
         int      target = 0;           // the volume at full gain (kept through the release)
+        int      azimuth = 0;          // where it sounds from (block +0x10, hornutil.h Azimuth); 0 = ahead / our own
+        float    bearing = 0.f;        // (log) the same in degrees, + = right
         bool     retryPending = false;   // the sound system gave no instance: not asked again before retryAt
         DWORD    retryAt = 0;
     };
@@ -59,14 +61,16 @@ namespace {
     const char* HornVoiceName(const void* v);
     void HornTraceVol(const void* v, const char* what, int volume) {
         if (!g_hornTrace) return;
+        const HornVoice* hv = (const HornVoice*)v;
         static LARGE_INTEGER f = {}; if (!f.QuadPart) QueryPerformanceFrequency(&f);
         LARGE_INTEGER c; QueryPerformanceCounter(&c);
-        LOG("Horn trace: %s %s volume %d at %.1f ms", HornVoiceName(v), what, volume, c.QuadPart * 1000.0 / f.QuadPart);
+        LOG("Horn trace: %s %s volume %d azimuth %d (they are at %.0f deg, + = right) at %.1f ms", HornVoiceName(v), what, volume,
+            hv->blk ? hv->blk[4] : hv->azimuth, hv->bearing, c.QuadPart * 1000.0 / f.QuadPart);
     }
 
     // ---- Csis (raw: call inside __try) ----
     // *out gets the block as soon as an instance exists, so a fault after that can still stop it
-    int32_t* HornStartRaw(int sample, int volume, int32_t** out) {
+    int32_t* HornStartRaw(int sample, int volume, int azimuth, int32_t** out) {
         int32_t* blk = ((int32_t*(__cdecl*)(uint32_t))CsisNew)(0x28);
         if (!blk) return nullptr;
         memset(blk, 0, 0x28);
@@ -85,13 +89,13 @@ namespace {
             return nullptr;
         }
         *out = blk;
-        blk[2] = volume; blk[3] = HU::PITCH_1; blk[4] = 0;
+        blk[2] = volume; blk[3] = HU::PITCH_1; blk[4] = azimuth & 0xFFFF;
         ((int(__thiscall*)(void*, void*))CsisSetData)((void*)blk[0], blk + 1);
         return blk;
     }
-    void HornSetVolumeRaw(int32_t* blk, int volume) {
-        if (!blk || !blk[0] || blk[2] == volume) return;
-        blk[2] = volume;
+    void HornSetVolumeRaw(int32_t* blk, int volume, int azimuth) {
+        if (!blk || !blk[0] || (blk[2] == volume && blk[4] == (azimuth & 0xFFFF))) return;
+        blk[2] = volume; blk[4] = azimuth & 0xFFFF;
         ((int(__thiscall*)(void*, void*))CsisSetData)((void*)blk[0], blk + 1);
     }
     void HornStopRaw(int32_t* blk) {
@@ -112,11 +116,14 @@ namespace {
                 if (HU::Pending(v.retryPending, now, v.retryAt)) return true;   // last create failed: wait
                 v.retryPending = false;
                 v.sample = sample;
-                HornStartRaw(sample, volume, &v.blk);
+                HornStartRaw(sample, volume, v.azimuth, &v.blk);
                 if (!v.blk) { v.retryPending = true; v.retryAt = now + 1000; return true; }
                 HornTraceVol(&v, "start", volume);
             }
-            else { if (v.blk[2] != volume) HornTraceVol(&v, "set", volume); HornSetVolumeRaw(v.blk, volume); }
+            else {
+                if (v.blk[2] != volume || (g_hornTrace && abs(v.blk[4] - (v.azimuth & 0xFFFF)) > 1024)) HornTraceVol(&v, "set", volume);
+                HornSetVolumeRaw(v.blk, volume, v.azimuth);
+            }
             v.volume = volume;
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -233,6 +240,18 @@ namespace {
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
+    // The listener the game's own car sounds use (SFXCTL_3D*Pos, azimuth 0x4B5D70): player 0's camera, filled
+    // by 0x4D5D40 every frame - world position (x, y) at 0x9144A0 and its view direction (x, y, unit) at 0x9144C0.
+    // The game's world is Z up; car physics positions (ours, the snapshots) are Y up: world (x, y) = (phys z, -phys x).
+    constexpr uintptr_t ListenerPos = 0x9144A0, ListenerDir = 0x9144C0;
+    bool ListenerFrame(float* pos2, float* dir2) {
+        __try {
+            memcpy(pos2, (const void*)ListenerPos, 8); memcpy(dir2, (const void*)ListenerDir, 8);
+            float l = dir2[0] * dir2[0] + dir2[1] * dir2[1];
+            return l > 0.5f && l < 1.5f && pos2[0] == pos2[0] && pos2[1] == pos2[1];
+        } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+    inline void PhysToWorld2(const float* p, float* w) { w[0] = p[2]; w[1] = -p[0]; }
     void HornStopAll() {   // co-op / car gone: silent at once, no fade
         HornVoiceCut(g_ownHorn);
         for (auto& v : g_slotHorn) HornVoiceCut(v);
@@ -293,7 +312,19 @@ void Game::HornTick(bool linked) {
         } else if (g_hornPresses <= 10) LOG("Horn: our horn off (fading out over %d ms)", g_cfg.hornReleaseMs);
     }
 
-    // theirs
+    // theirs: from their car (HornPositional: the direction too, not only the distance)
+    float lp[2] = {}, ld[2] = { 1, 0 };
+    bool frame = ListenerFrame(lp, ld);
+    // ahead / right of the listener in the world plane (the game's azimuth: +0x4000 = the view turned -90 deg)
+    const float lf[3] = { ld[0], ld[1], 0 }, lr[3] = { ld[1], -ld[0], 0 };
+    if (g_hornTrace) {   // once in a while: is the conversion right? (the camera should sit near our car)
+        static DWORD lastCheck = 0;
+        if (now - lastCheck > 3000) {
+            lastCheck = now; float mw[2]; PhysToWorld2(me, mw);
+            LOG("Horn trace: listener %s at %.1f %.1f looking %.2f %.2f, our car (world) %.1f %.1f - %.1f m apart",
+                frame ? "ok" : "NOT READ", lp[0], lp[1], ld[0], ld[1], mw[0], mw[1], sqrtf((mw[0] - lp[0]) * (mw[0] - lp[0]) + (mw[1] - lp[1]) * (mw[1] - lp[1])));
+        }
+    }
     int self = Net::SelfSlot(), prim = Net::PrimarySlot();
     for (int k = 0; k < MAX_PLAYERS; ++k) {
         HornVoice& v = g_slotHorn[k];
@@ -306,6 +337,10 @@ void Game::HornTick(bool linked) {
             float dx = snap->s.pos[0] - me[0], dy = snap->s.pos[1] - me[1], dz = snap->s.pos[2] - me[2];
             d = sqrtf(dx * dx + dy * dy + dz * dz);
             vol = HU::Volume(d);
+            float sw[2]; PhysToWorld2(snap->s.pos, sw);
+            const float to[3] = { sw[0] - lp[0], sw[1] - lp[1], 0 };
+            v.azimuth = frame && g_cfg.hornPositional ? HU::Azimuth(lf, lr, to) : 0;
+            v.bearing = frame ? HU::BearingDeg(lf, lr, to) : 0.f;
         }
         bool was = v.blk != nullptr;
         HornVoiceDrive(v, on && vol > 0, HornSample(), vol, dtMs);

@@ -49,6 +49,7 @@ void Config::Load(const char* ini) {
     if (hornSound < -1 || hornSound > 50) hornSound = -1;
     hornAttackMs = Horn::ClampEnvelopeMs(ReadInt(ini, "Coop", "HornAttackMs", Horn::ATTACK_MS), Horn::ATTACK_MS);
     hornReleaseMs = Horn::ClampEnvelopeMs(ReadInt(ini, "Coop", "HornReleaseMs", Horn::RELEASE_MS), Horn::RELEASE_MS);
+    hornPositional = ReadInt(ini, "Coop", "HornPositional", 1) != 0;
     noPause = ReadInt(ini, "Coop", "NoPause", 1) != 0;
     runInBackground = ReadInt(ini, "Coop", "RunInBackground", 1) != 0;
 #ifdef MWT_DEVTOOLS

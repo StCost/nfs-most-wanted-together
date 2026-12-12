@@ -4,6 +4,8 @@
 // (tests\test_horn.cpp); the game side is horn.inl.
 #include <cstdint>
 
+#include <cmath>
+
 namespace Horn {
     constexpr int GAMEBREAKER_ACTION = 8;      // the game's action id of the speedbreaker bind
     constexpr float HELD_THRESHOLD = 0.5f;     // a button binding reads 1 held / 0 released
@@ -72,5 +74,25 @@ namespace Horn {
     // another player's horn: their state says so and it is fresh
     inline bool RemoteSounds(uint8_t pad2_1, uint32_t nowMs, uint32_t recvMs) {
         return (pad2_1 & STATE_BIT) != 0 && nowMs - recvMs < STALE_MS;
+    }
+
+    // Where another player's horn sounds from: the Csis horn block's azimuth (+0x10), 0..0xFFFF for a full
+    // circle around the listener. `fwd` / `right` are the listener's ahead / right directions, `to` points from
+    // the listener to the horn (all in world space, any length). The angle is measured from straight ahead;
+    // AZIMUTH_RIGHT_SIGN says which way it grows (+1: towards the right, -1: towards the left).
+    constexpr int AZIMUTH_RIGHT_SIGN = 1;
+    inline int Azimuth(const float* fwd, const float* right, const float* to, int rightSign = AZIMUTH_RIGHT_SIGN) {
+        float a = fwd[0] * to[0] + fwd[1] * to[1] + fwd[2] * to[2];
+        float r = right[0] * to[0] + right[1] * to[1] + right[2] * to[2];
+        if (!(a == a) || !(r == r) || (a == 0.f && r == 0.f)) return 0;    // on top of us / NaN: ahead
+        float ang = atan2f(r * (float)rightSign, a);                         // -pi..pi, 0 = ahead
+        int u = (int)lroundf(ang * (65536.f / 6.28318530718f));
+        return u & 0xFFFF;
+    }
+    // the bearing in degrees (-180..180, + = right) of `to` from the listener, for the log
+    inline float BearingDeg(const float* fwd, const float* right, const float* to) {
+        float a = fwd[0] * to[0] + fwd[1] * to[1] + fwd[2] * to[2];
+        float r = right[0] * to[0] + right[1] * to[1] + right[2] * to[2];
+        return (a == 0.f && r == 0.f) ? 0.f : atan2f(r, a) * 57.2957795f;
     }
 }

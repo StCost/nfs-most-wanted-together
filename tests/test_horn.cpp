@@ -91,3 +91,21 @@ TEST(horn_envelope_starts_near_silence) {
     CHECK_EQ(EnvelopeStart(0.f, false, false), -1.f);                             // not wanted: nothing starts
     CHECK_EQ(EnvelopeStart(0.6f, false, true), -1.f);                             // (a failed start keeps its gain)
 }
+
+TEST(horn_azimuth_direction) {
+    using namespace Horn;
+    const float f[3] = { 0, 0, 1 }, r[3] = { 1, 0, 0 };
+    const float ahead[3] = { 0, 0, 20 }, right[3] = { 30, 0, 0 }, left[3] = { -30, 0, 0 }, behind[3] = { 0, 0, -40 };
+    const float above[3] = { 0, 5, 0 }, none[3] = { 0, 0, 0 };
+    CHECK_EQ(Azimuth(f, r, ahead), 0);
+    CHECK_EQ(Azimuth(f, r, right), 0x4000);            // a quarter turn
+    CHECK_EQ(Azimuth(f, r, left), 0xC000);
+    CHECK_EQ(Azimuth(f, r, behind), 0x8000);
+    CHECK_EQ(Azimuth(f, r, right, -1), 0xC000);        // the other way round
+    CHECK_EQ(Azimuth(f, r, above), 0);                 // straight above / on us: ahead
+    CHECK_EQ(Azimuth(f, r, none), 0);
+    float diag[3] = { 10, 0, 10 };
+    CHECK_EQ(Azimuth(f, r, diag), 0x2000);
+    CHECK(BearingDeg(f, r, right) > 89.f && BearingDeg(f, r, right) < 91.f);
+    CHECK(BearingDeg(f, r, left) < -89.f);
+}
