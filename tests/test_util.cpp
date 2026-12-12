@@ -550,6 +550,22 @@ TEST(util_nospawn_unknown_heading_or_bad_input) {
     CHECK(!SpawnSpotBlocked(behind, bad, nullptr, 0));
 }
 
+TEST(util_nospawn_chasing_cop_copy) {
+    // the user's logs (12 Dec): we drive ahead, the other player ~80 m behind; their chasing cops popped up in view
+    CamView c = Cam(0, 2, -5, 0, 0, 1);
+    const float car[3] = { 0, 0, 0 }, peer[3] = { 0, 0, -80 }, peerAhead[3] = { 0, 0, 100 };
+    const float ahead45[3] = { 0, 0, 45 }, ahead82[3] = { 2, 0, 82 }, ahead20[3] = { 0, 0, 20 }, ahead10[3] = { 0, 0, 10 };
+    const float withPeer[3] = { 3, 0, 108 }, ahead160[3] = { 0, 0, 160 }, behind40[3] = { 0, 0, -40 };
+    CHECK(!ChasingCopCopyMayAppear(c, ahead45, car, peer));       // in view, away from both: waits (was: popped up)
+    CHECK(!ChasingCopCopyMayAppear(c, ahead82, car, peer));
+    CHECK(!ChasingCopCopyMayAppear(c, ahead20, car, peer));       // close in front of us: waits too (popped up 16-19 m ahead)
+    CHECK(!ChasingCopCopyMayAppear(c, ahead10, car, peer));       // never on top of us
+    CHECK(ChasingCopCopyMayAppear(c, withPeer, car, peerAhead));  // next to the other player (in view): comes with them
+    CHECK(ChasingCopCopyMayAppear(c, ahead160, car, peer));       // far
+    CHECK(ChasingCopCopyMayAppear(c, behind40, car, peer));       // out of view
+    CHECK(!ChasingCopCopyMayAppear(c, ahead45, car, nullptr));    // no other player known: the plain rule
+}
+
 TEST(util_nospawn_mirror_may_appear) {
     CamView c = Cam(0, 2, -5, 0, 0, 1);                       // chase camera 5 m behind the player
     const float ahead40[3] = { 0, 0, 40 }, ahead90[3] = { 0, 0, 90 }, behind30[3] = { 0, 0, -30 }, side50[3] = { 50, 0, 0 };

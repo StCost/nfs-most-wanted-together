@@ -1035,7 +1035,9 @@ static void StartSyncTickImpl(bool connected) {
             else if (firstChain >= 0) sprintf_s(g_startStatus, "waiting for %s to catch up", HoldName(firstChain));
             else g_startStatus[0] = 0;
             LOG("Start: on the grid first - waiting for %s", who);
-        }
+        } else if (!g_holding)   // (12 Dec: in Challenge Series pursuits the host drove off before the client was there)
+            LOG("Start: on the grid - no wait (the other player: event %08X, stage %d, coming %d, ready %d, invite %08X, linked %d)",
+                pr.valid ? pr.s.eventHash : 0, pr.valid ? (int)pr.s.pad[0] : -1, (int)peerComing, (int)peerReady, g_inviteHash, (int)connected);
     }
     if (g_holding) {
         { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { req = 1; Mem::Write(0x91CAE4, req); } }   // a closed menu took ours (as the story hold)
@@ -1208,6 +1210,7 @@ uint8_t Game::RaceStage() {
     if (g_stage == 2) { __try { if (LocalRacerOut() || LocalBustedThisRun()) return 3; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
     return g_stage;
 }
+bool Game::StartedNow() { return g_curEventHash && g_stageEvent == g_curEventHash && g_stage >= 2 && !g_holding; }
 bool Game::GridReadyNow() { return g_curEventHash && g_stageEvent == g_curEventHash && g_readyAt != 0; }
 const char* Game::StartStatus() { return g_startStatus; }
 

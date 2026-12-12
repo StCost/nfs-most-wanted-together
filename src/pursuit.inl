@@ -354,6 +354,7 @@ namespace {
     // other game removed, e.g. a wreck left from an older pursuit, is no longer sent) and not a wreck here either
     // (reported: wrecked cops on the road still saw us and started a pursuit)
     // the cops of the player who owns this copy may start a pursuit on us now (where we are with that player)
+    bool PursuitChallengeShared() { return g_sp.pursuitChallenge; }
     bool OwnerCopsEngage(int owner) { return owner >= 0 && owner < MAX_PLAYERS && g_sp.copsEngage[owner]; }
     bool PeerCopCanSee(const Mirror& m) {
         if (!IsPeerCop(m, false) || !VehActive(m.iv) || !OwnerCopsEngage(m.owner)) return false;

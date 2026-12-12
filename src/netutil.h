@@ -353,6 +353,19 @@ namespace NetUtil {
         }
         return false;
     }
+    // A copy of a cop chasing the other player: it must be here where someone can hit it (else a player hits a car
+    // they can't see), but it popped up in plain view 45-115 m ahead of a player driving in front of the other one
+    // and 16-19 m ahead (12 Dec logs, both players). So in view it appears only next to the other player's car (it comes
+    // with them); anywhere else it waits like every other copy (out of view, or farther than 150 m). Never on top of us.
+    constexpr float CHASE_COP_WITH_PEER_M = 30.f;    // this close to the other player's car: it appears with them
+    inline bool ChasingCopCopyMayAppear(const CamView& c, const float* p, const float* car, const float* peer) {
+        if (car && !(fabsf(car[0]) < 1.0e6f && fabsf(car[1]) < 1.0e6f && fabsf(car[2]) < 1.0e6f)) car = nullptr;
+        if (peer && !(fabsf(peer[0]) < 1.0e6f && fabsf(peer[1]) < 1.0e6f && fabsf(peer[2]) < 1.0e6f)) peer = nullptr;
+        float dUs = car ? Dist3(car, p) : 1e9f;
+        if (!(dUs >= NOSPAWN_ANY_M)) return false;            // on top of us (or NaN)
+        if (peer && Dist3(peer, p) <= CHASE_COP_WITH_PEER_M) return true;
+        return MirrorMayAppear(c, p, car);
+    }
     // The owner's game re-uses its car objects under the same id. Our copy of such a car (a wreck or dented here)
     // is made new when the owner's car is a new one: it was a wreck there and no longer is (cars don't come back
     // from a wreck), or it moved between two packets faster than any car drives (far away: re-used elsewhere).

@@ -1496,6 +1496,7 @@ static bool RaceMayOwnCars() {
         type = ((int(__thiscall*)(void*))0x5FAA20)(parms);
     return CoopRace::ClientTrafficAsRace(mode, type) || g_clientRacing || (g_raceEndedTick && GetTickCount() - g_raceEndedTick < 8000);
 }
+namespace { bool PursuitChallengeShared(); }   // pursuit.inl: a Challenge Series pursuit we are in with another player
 static void MakeRoomForRoadblockCop() {
     static DWORD last = 0;
     if (GetTickCount() - last < 500) return;
@@ -1562,26 +1563,34 @@ static int MaintainMirrors(double now) {
     // The other player's own car comes first: no mirror spawns until it exists, and when its spawn
     // failed (vehicle budget full) give back a couple of mirror cars.
     bool mayspawn = g_ghost && !g_ghostStarved;
+    bool mayspawnChaseOnly = false;   // the event's first 15 s, a pursuit challenge past its start: only chasing cops' copies
     // No new copies while an event loads (its first 15 s, and during cutscenes): the race start deletes
     // them again a moment later, and a start camera that picked one of them crashed (0x44E9FD). A restart
     // (same event) is a race start too: the copies built during the race go first, and the 15 s start over.
     {
-        static uint32_t lastEv = 0; static DWORD evAt = 0; static bool lastRestart = false, lastNis = false;
+        static uint32_t lastEv = 0; static DWORD evAt = 0; static bool lastRestart = false, lastNis = false, saidEarly = false;
         uint32_t ev = Game::CurrentEventHash();
         uint8_t rs = 0; Mem::Read(0x91CF28, rs);
         bool restart = ev && rs, nis = ev && NisActive();
-        if (ev != lastEv) { lastEv = ev; evAt = GetTickCount(); }
+        if (ev != lastEv) { lastEv = ev; evAt = GetTickCount(); saidEarly = false; }
         if ((restart && !lastRestart) || (nis && !lastNis)) {
             evAt = GetTickCount();
             int gone = 0;
             if (restart && !lastRestart)
                 for (auto& m : g_mirrors)
                     if (m.used && !m.racer && !m.bound && m.iv) { RemoveMirror(m); ++gone; }
-            if (restart && !lastRestart) LOG("Traffic: race restart - %d copy car(s) removed, no new ones for 15 s", gone);
+            if (restart && !lastRestart) { saidEarly = false; LOG("Traffic: race restart - %d copy car(s) removed, no new ones for 15 s", gone); }
             // (a cutscene only re-arms the 15 s: a copy removed while one plays is deleted after it, RemoveMirror)
         }
         lastRestart = restart; lastNis = nis;
-        if ((ev && GetTickCount() - evAt < 15000) || NisActive()) mayspawn = false;
+        // (12 Dec, the user: in a Challenge Series pursuit the other player's chasing cops came ~15 s after the start -
+        //  past the start hold, with no cutscene, copies of chasing cops come at once: the start camera is gone)
+        bool early = ev && GetTickCount() - evAt < 15000;
+        if (early && !NisActive() && PursuitChallengeShared() && Game::StartedNow()) {
+            early = false; mayspawnChaseOnly = true;
+            if (!saidEarly) { saidEarly = true; LOG("Traffic: Challenge Series pursuit started - the other player's chasing cops shown at once (no 15 s wait)"); }
+        }
+        if (early || NisActive()) mayspawn = false;
     }
     // SmoothHandover (client, free roam, near the host): host cars appear only where it can't be seen
     bool smooth = SmoothHandover() && !g_clientRacing && g_trafficNear;
@@ -1730,7 +1739,7 @@ static int MaintainMirrors(double now) {
             continue;
         }
         if (g_ghostStarved && m.iv && freed < 2 && !NisActive()) { ++g_cc.starved; KillVehicle(m.iv); m.iv = nullptr; m.localSince = m.localUntil = 0; m.localTouched = false; ++freed; continue; }   // (room for the ghost: after a cutscene)
-        if (!m.iv && m.n && mayspawn && spawned < 2) {
+        if (!m.iv && m.n && mayspawn && spawned < 2 && (!mayspawnChaseOnly || NetUtil::CopCopyMayAppearInView(m.s[m.n - 1].e.flags))) {
             const TrafficEntry& e = m.s[m.n - 1].e;
             // never create a car inside a player (it would fling them): wait until it has moved on
             void* lrb = RigidBodyOf(LocalVehicle());
@@ -1765,8 +1774,16 @@ static int MaintainMirrors(double now) {
             if (!placed && g_cfg.trafficNoSpawnNearPlayers) {
                 if (!viewCamRead) { viewCamRead = true; viewCam = ReadCamera(lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr); }
                 const float* myp = lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr;
-                // a chasing cop's copy may appear in view, but never on top of us either
-                if (NetUtil::CopCopyMayAppearInView(e.flags) ? (!g_oldRules && myp && NetUtil::Dist3(myp, e.pos) < NetUtil::NOSPAWN_ANY_M)
+                // a chasing cop's copy may appear in view next to the other player's car or close to ours, never on top of us
+                // (the car of the player whose cop it is: the partner's copy, or a 3rd+ player's latest state)
+                const float* peerp = nullptr; float peerBuf[3];
+                if (m.owner == Net::PrimarySlot()) { if (void* grb = RigidBodyOf(g_ghost)) { memcpy(peerBuf, RB_GetVec(grb, RB_GetPosition), 12); peerp = peerBuf; } }
+                else if (m.owner < MAX_PLAYERS && Net::ExtraConnected(m.owner)) {
+                    const Net::Snapshot& xs = Net::ExtraLatest(m.owner);
+                    if (xs.valid && xs.s.hasCar) { memcpy(peerBuf, xs.s.pos, 12); peerp = peerBuf; }
+                }
+                if (NetUtil::CopCopyMayAppearInView(e.flags) ? (g_oldRules ? false   // ('oldrules': as 1.10.12, a chasing cop's copy anywhere)
+                                                                           : !NetUtil::ChasingCopCopyMayAppear(viewCam, e.pos, myp, peerp))
                                                              : !MayAppear(viewCam, e.pos, myp)) {
                     ++g_viewWaiting; if (e.flags & 1) ++g_copViewWaits; continue;
                 }
