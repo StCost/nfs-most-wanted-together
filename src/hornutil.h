@@ -40,7 +40,10 @@ namespace Horn {
     // A voice starting from silence starts at this gain, not one frame into the attack: a frame is 20..35 ms,
     // as long as the whole attack, so the first volume was already ~95% (a click, 12 Dec trace)
     constexpr float START_GAIN = 0.001f;
-    inline float EnvelopeStart(float gain, bool sounding, bool on) { return (on && !sounding && gain <= 0.f) ? START_GAIN : -1.f; }
+    // (attack 0 = instant: full volume from the first frame)
+    inline float EnvelopeStart(float gain, bool sounding, bool on, int attackMs = ATTACK_MS) {
+        return (on && !sounding && gain <= 0.f) ? (attackMs <= 0 ? 1.f : START_GAIN) : -1.f;
+    }
     inline int ClampEnvelopeMs(int ms, int def) { return ms < 0 ? def : ms > MAX_ENVELOPE_MS ? MAX_ENVELOPE_MS : ms; }
 
     struct Binding { int action; float value; };

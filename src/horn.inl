@@ -138,12 +138,14 @@ namespace {
     bool HornVoiceDrive(HornVoice& v, bool on, int sample, int volume, float dtMs) {
         if (on && volume > 0) v.target = volume;
         else on = false;
-        float start = HU::EnvelopeStart(v.gain, v.blk != nullptr, on);
+        float start = HU::EnvelopeStart(v.gain, v.blk != nullptr, on, g_cfg.hornAttackMs);
         v.gain = start >= 0.f ? start : HU::EnvelopeStep(v.gain, on, dtMs, g_cfg.hornAttackMs, g_cfg.hornReleaseMs);
         int out = HU::EnvelopeVolume(v.target, v.gain);
         if (out <= 0) { v.gain = 0.f; return HornVoiceSet(v, false, 0, 0); }
         if (!on && !v.blk) { v.gain = 0.f; return true; }   // nothing sounding to fade out
-        return HornVoiceSet(v, true, v.blk ? v.sample : sample, out);
+        bool ok = HornVoiceSet(v, true, v.blk ? v.sample : sample, out);
+        if (!v.blk) v.gain = 0.f;   // no voice from the sound system (it retries in 1 s): start from silence then, not at full volume
+        return ok;
     }
     void HornVoiceCut(HornVoice& v) { v.gain = 0.f; HornVoiceSet(v, false, 0, 0); }
 
@@ -303,7 +305,7 @@ void Game::HornTick(bool linked) {
     bool key = g_cfg.noSpeedbreaker && HU::OwnSounds(HornBindHeld(iv), now, g_hornTapAt, g_hornHaveTap);
     bool want = key || g_hornTestActive;
     bool ownStarted = !g_ownHorn.blk;
-    HornVoiceDrive(g_ownHorn, want, want ? HornSample() : 0, HU::MAX_VOLUME, dtMs);
+    HornVoiceDrive(g_ownHorn, want, want && !g_ownHorn.blk ? HornSample() : g_ownHorn.sample, HU::MAX_VOLUME, dtMs);
     if (want != g_hornOwnOn) {
         g_hornOwnOn = want;
         if (want) {
@@ -343,7 +345,7 @@ void Game::HornTick(bool linked) {
             v.bearing = frame ? HU::BearingDeg(lf, lr, to) : 0.f;
         }
         bool was = v.blk != nullptr;
-        HornVoiceDrive(v, on && vol > 0, HornSample(), vol, dtMs);
+        HornVoiceDrive(v, on && vol > 0, on && vol > 0 && !v.blk ? HornSample() : v.sample, vol, dtMs);
         if (!was && v.blk && (++g_hornHeard <= 10 || g_hornHeard % 50 == 0))
             LOG("Horn: %s's horn on (%.0f m away, volume %d, sample %d, instance %08X, %d so far)",
                 Net::SlotName(k), d, vol, v.sample, (unsigned)v.blk[0], g_hornHeard);

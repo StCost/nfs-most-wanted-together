@@ -90,6 +90,7 @@ TEST(horn_envelope_starts_near_silence) {
     CHECK_EQ(EnvelopeStart(0.4f, true, true), -1.f);                              // already sounding: the attack goes on
     CHECK_EQ(EnvelopeStart(0.f, false, false), -1.f);                             // not wanted: nothing starts
     CHECK_EQ(EnvelopeStart(0.6f, false, true), -1.f);                             // (a failed start keeps its gain)
+    CHECK_EQ(EnvelopeStart(0.f, false, true, 0), 1.f);                            // HornAttackMs=0: full at once
 }
 
 TEST(horn_azimuth_direction) {

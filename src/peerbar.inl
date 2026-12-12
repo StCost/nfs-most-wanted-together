@@ -70,6 +70,8 @@ namespace PB {
         int kind = 0;                                           // shown now: 1 their chase, 2 their cooldown
         void* strip[kStripMax] = {}; int stripN = 0;            // every image of the strip (track, segments, ticks)
         float stripH[kStripMax] = {}; int stripA[kStripMax] = {};   // their own height and alpha
+        int stripRgb[kStripMax][3] = {};   // their own colour (red, green, blue at +0..+8): back after a tint
+        bool tinted = false;               // a colour of ours is on the segments now
         float thin = 0;                                         // applied now: the height scale when thinner and dimmer (0: full)
     };
     struct State {
@@ -146,7 +148,7 @@ namespace PB {
         if (Type(orig) == 1 && b.stripN < kStripMax) {
             float sx = 0, sy = 0;
             ((void(__cdecl*)(void*, float*, float*))0x515520)(orig, &sx, &sy);              // FEngGetSize
-            b.strip[b.stripN] = copy; b.stripH[b.stripN] = sy; b.stripA[b.stripN] = *(int*)(Data(orig) + 0x0C); ++b.stripN;
+            b.strip[b.stripN] = copy; b.stripH[b.stripN] = sy; b.stripA[b.stripN] = *(int*)(Data(orig) + 0x0C); memcpy(b.stripRgb[b.stripN], Data(orig), 12); ++b.stripN;
         }
     }
     // make the copy a full, silent twin of the original (SameShape checked first)
@@ -221,7 +223,7 @@ namespace PB {
         if (bad) { b = Bar{}; return bad; }
         // a later copy may be made while our own meter fades: its resting heights and alphas are the first copy's
         if (g.nb > 0 && b.stripN == g.bar[0].stripN) {
-            memcpy(b.stripH, g.bar[0].stripH, sizeof(b.stripH)); memcpy(b.stripA, g.bar[0].stripA, sizeof(b.stripA));
+            memcpy(b.stripH, g.bar[0].stripH, sizeof(b.stripH)); memcpy(b.stripA, g.bar[0].stripA, sizeof(b.stripA)); memcpy(b.stripRgb, g.bar[0].stripRgb, sizeof(b.stripRgb));
         }
         b.c = a; g.objects += count; ++g.nb;
         return nullptr;
@@ -308,9 +310,12 @@ namespace PB {
             // (our own alpha only when thin or just back: the scripts' fades and pulses are left alone otherwise)
             int a = thin ? (int)(b.stripA[i] * kDim) : b.thin ? b.stripA[i] : *(int*)(Data(o) + 0x0C);
             if (col && IsSeg(b, o)) ((void(__cdecl*)(void*, uint32_t))0x5157E0)(o, ((uint32_t)a << 24) | col);   // FEngSetColor
+            else if (!col && b.tinted && IsSeg(b, o)) {   // no colour of theirs (yet): the game's own again (not the cooldown blue)
+                memcpy(Data(o), b.stripRgb[i], 12); *(int*)(Data(o) + 0x0C) = a; Dirty(o);
+            }
             else if (*(int*)(Data(o) + 0x0C) != a) { *(int*)(Data(o) + 0x0C) = a; Dirty(o); }
         }
-        b.thin = thin;
+        b.thin = thin; b.tinted = col != 0;
     }
     void ShowGroup(void* grp, bool show) {
         if (show) { if (!ScriptIs(grp, sFadeIn)) SetScript(grp, sFadeIn); }
