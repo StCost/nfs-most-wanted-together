@@ -46,6 +46,7 @@ namespace LbRows {
         bool validNow = false;                              // our copies checked valid this frame (else a fault only forgets them)
         char pkgName[64] = "";                              // the list's package (Tick: still loaded?)
         DWORD updFrame = 0, updAt = 0;                      // the game's last Update of the list (Tick's frame count)
+        uint8_t lastGap = 0xFF;                             // the list's mode last frame (the switch is logged in dev builds)
     } g;
     DWORD g_frame = 0;                                      // Tick's frames
     int& g_racers = g_lbRacers; int& g_localPlace = g_lbLocalPlace; int& g_rows = g_lbRows;   // game.cpp (hk_LbRowPlace)
@@ -154,8 +155,10 @@ namespace LbRows {
     }
     // The game's second mode (+0x22C, every 90 frames: Update 0x58C2AB..0x58C446) for one row: BUSTED / KO, "-----"
     // on our racer's row, else how far the racer is ahead (+) or behind (-) ours, in metres (feet without the
-    // metric setting). False: the row keeps its name (a speed trap race: its value isn't in the racer's info).
-    bool GapText(void* obj, void* rs, void* ri, void* ourRi) {
+    // metric setting). A speed trap race (type 5, 0x58C32F): the racer's point total, the sum of its trap
+    // speeds (GRacerInfo +0x120, what LocalPlayer::UpdateHud 0x6F1FBC hands the game's rows), "%$0.0f %s" in
+    // km/h or mph. False: the row keeps its name. *shown (test log): the number printed.
+    bool GapText(void* obj, void* rs, void* ri, void* ourRi, float* shown = nullptr) {
         if (!obj || !rs || !ri) return false;
         auto FEPrintf = (int(__cdecl*)(void*, const char*, ...))0x515D70;
         auto Str = (const char*(__cdecl*)(uint32_t))0x56BC60;            // GetTranslatedString
@@ -166,23 +169,43 @@ namespace LbRows {
             if (!s) return false;
             FECopy::PrintfString(obj, s); return true;
         }
-        void* parms = nullptr;
-        if (!Mem::Read((uintptr_t)rs + 0x1968, parms) || !parms || ((int(__thiscall*)(void*))0x5FAA20)(parms) == 5) return false;
+        void* parms = nullptr; void* opts = nullptr; void* o2 = nullptr; uint8_t metric = 0;
+        if (!Mem::Read((uintptr_t)rs + 0x1968, parms) || !parms) return false;
+        if (!Mem::Read(0x91CF90, opts) || !opts || !Mem::Read((uintptr_t)opts + 0x10, o2) || !o2 || !Mem::Read((uintptr_t)o2 + 0x3B, metric)) return false;
+        if (((int(__thiscall*)(void*))0x5FAA20)(parms) == Standings::kTypeSpeedTrap) {
+            float pts = 0.f;
+            if (!Mem::Read((uintptr_t)ri + 0x120, pts)) return false;
+            float v = Standings::TrapSpeedShown(pts, metric != 0);
+            const char* unit = Str(metric ? 0x8569A25F : 0x8569AB44);
+            FEPrintf(obj, (const char*)0x89D890, (double)v, unit ? unit : "");        // "%$0.0f %s"
+            if (shown) *shown = v;
+            return true;
+        }
         if (ri == ourRi) { FEPrintf(obj, (const char*)0x8A15B4); return true; }        // "-----"
-        void* opts = nullptr; void* o2 = nullptr; uint8_t metric = 0;
         float pct = 0.f, our = 0.f, len = 0.f;
-        if (!ourRi || !Mem::Read(0x91CF90, opts) || !opts || !Mem::Read((uintptr_t)opts + 0x10, o2) || !o2 || !Mem::Read((uintptr_t)o2 + 0x3B, metric)) return false;
+        if (!ourRi) return false;
         if (!Mem::Read((uintptr_t)ri + 0x18, pct) || !Mem::Read((uintptr_t)ourRi + 0x18, our) || !Mem::Read((uintptr_t)rs + 0x4484, len)) return false;
         float m = Standings::GapMetres(pct, our, len);
         if (!metric) m *= 3.2808f;
         const char* unit = Str(metric ? 0xE2078322 : 0x2E8496B1);
         FEPrintf(obj, (const char*)(m >= 0.f ? 0x8A15A8 : 0x8A159C), (double)(m >= 0.f ? m : -m), unit ? unit : "");   // "+%$0.0f %s" / "-%$0.0f %s"
+        if (shown) *shown = m;
         return true;
     }
-    void Fill(Row& r, void* rs, int place, bool ours, bool gap, void* ourRi) {
+    // test aid (dev builds): what a row past the 4th shows, once per switch of the list (name <-> value)
+    void SaySwitch(int row, int place, void* ri, bool value, float shown) {
+        const char* nm = nullptr;
+        if (!ri || !Mem::Read((uintptr_t)ri + 8, nm) || !nm || !Mem::IsReadable(nm, 1)) nm = "?";
+        if (value) LOG("Race: standings - row %d (place %d, %.20s) shows its value: %.1f", row, place, nm, shown);
+        else LOG("Race: standings - row %d (place %d, %.20s) shows its name", row, place, nm);
+    }
+    void Fill(Row& r, void* rs, int place, bool ours, bool gap, void* ourRi, int say = 0) {
         char name[48] = "";
         void* ri = place <= g_racers ? RacerAt(rs, place) : nullptr;
-        if (gap && ri && GapText(r.data, rs, ri, ourRi)) {
+        float shown = 0.f;
+        bool value = gap && ri && GapText(r.data, rs, ri, ourRi, &shown);
+        if (DEV_ON(say > 0)) SaySwitch(say, place, ri, value, shown);
+        if (value) {
             ((int(__cdecl*)(void*, const char*, ...))0x515D70)(r.place, (const char*)0x89C2D0, place);
             Want(r.back, ours ? sLit : sInit);
             return;
@@ -271,8 +294,9 @@ namespace LbRows {
             SetShown(r, on);
             if (!on) continue;
             int place = Standings::RowPlace(Standings::kRows + i, racers, g_localPlace, rows);
-            Fill(r, rs, place, place == g_localPlace, gap != 0, ourRi);
+            Fill(r, rs, place, place == g_localPlace, gap != 0, ourRi, gap != g.lastGap ? Standings::kRows + i + 1 : 0);
         }
+        g.lastGap = gap;
         if (fit != g.shown) LOG("Race: standings - %d racers, %d rows (panels down %.1f)", racers, rows, shift);
         g.shown = fit; g_rows = rows;
     }

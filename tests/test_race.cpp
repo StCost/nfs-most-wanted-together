@@ -829,6 +829,15 @@ TEST(race_standings_gap_metres) {
     CHECK(GapMetres(40.f, 40.f, 5000.f) == 0.f);
 }
 
+TEST(race_standings_trap_speed) {
+    using Standings::TrapSpeedShown;
+    // a speed trap race's total is kept in km/h: shown as it is with the metric setting, else in mph
+    CHECK(TrapSpeedShown(612.4f, true) == 612.4f);
+    CHECK(TrapSpeedShown(100.f, false) > 62.1f && TrapSpeedShown(100.f, false) < 62.2f);
+    CHECK(TrapSpeedShown(0.f, false) == 0.f);
+    CHECK(Standings::kTypeSpeedTrap == CoopRace::kTypeSpeedtrap);
+}
+
 TEST(race_standings_rows_fit) {
     using Standings::Panel; using Standings::ExtraRowsFit;
     // the race HUD: list bottom -80.2, three panels, the tach at 71

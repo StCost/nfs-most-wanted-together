@@ -24,6 +24,14 @@ namespace Standings {
         return (pct - ourPct) * 0.01f * raceLength;
     }
 
+    // A speed trap race (race type 5): the rows' second mode shows the racer's point total instead - the sum of
+    // its speeds at the traps, kept in km/h. Without the metric setting the game turns it into mph in two steps
+    // (0x58C346: x 0.27778 to m/s, x 2.23699 to mph).
+    constexpr int kTypeSpeedTrap = 5;
+    inline float TrapSpeedShown(float points, bool metric) {
+        return metric ? points : points * 0.27778f * 2.23699f;
+    }
+
     // Room for more rows under the game's 4 (race HUD, 640x480 units, +y down): the list ends at listBottom,
     // then the info panels (lap / time) sit under it, above the tach (floorY). Each extra row is rowH high.
     // The panels may move down together (a hidden one doesn't count). How many of `want` extra rows fit,
