@@ -299,3 +299,16 @@ TEST(own_pursuits_bars_only_while_we_are_chased) {
     CHECK(PeerBarsShown(2));
     CHECK(PeerBarsShown(3));
 }
+
+TEST(pursuit_peer_cooldown_fill) {
+    CoolFill f = CooldownFill(0, 48.f, 54.f);
+    CHECK_EQ(f.near_, 0.f); CHECK_EQ(f.far_, 0.f);
+    f = CooldownFill(100, 48.f, 54.f);
+    CHECK_EQ(f.near_, 1.f); CHECK_EQ(f.far_, 1.f);
+    f = CooldownFill(47, 48.f, 54.f);                  // 47% of 102 = 47.9: the near segment almost full, far empty
+    CHECK(f.near_ > 0.99f && f.near_ <= 1.f); CHECK_EQ(f.far_, 0.f);
+    f = CooldownFill(75, 48.f, 54.f);                  // 76.5 of 102: near full, far half
+    CHECK_EQ(f.near_, 1.f); CHECK(f.far_ > 0.52f && f.far_ < 0.53f);
+    f = CooldownFill(-20, 48.f, 54.f); CHECK_EQ(f.near_, 0.f);   // out of range: clamped
+    f = CooldownFill(127, 48.f, 54.f); CHECK_EQ(f.far_, 1.f);
+}

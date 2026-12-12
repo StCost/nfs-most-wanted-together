@@ -154,6 +154,21 @@ namespace SharedPursuit {
     // PursuitBoard::Update's fill: each segment as a share of its full width; the far ones flash (ALERT) past
     // half, the middle mark pulses while |v| < 0.1
     struct ChaseFill { float bustFar, bustNear, evadeNear, evadeFar; bool bustAlert, evadeAlert, midPulse; };
+    // Another player's COOLDOWN on their strip (bar kind 2, value 0..100 done): the same segments, filled from
+    // the middle out to both ends (near first, then far), in the game's cooldown blue - the chase fills one side
+    // only, so the two never look alike. wNear / wFar: the segments' full widths.
+    constexpr uint32_t COOLDOWN_RGB = 0x7D7DFF;    // the game's own cooldown meter (HUD 0xCF817638: 125, 125, 255)
+    struct CoolFill { float near_, far_; };        // 0..1 of each segment, the same on both sides
+    inline CoolFill CooldownFill(int value, float wNear, float wFar) {
+        float p = Clamp((float)value, 0.f, 100.f) / 100.f;
+        float half = wNear + wFar;
+        if (!(half > 0.f)) return { p, p };
+        float len = p * half;
+        CoolFill f;
+        f.near_ = wNear > 0.f ? Clamp(len / wNear, 0.f, 1.f) : 1.f;
+        f.far_ = wFar > 0.f ? Clamp((len - wNear) / wFar, 0.f, 1.f) : 1.f;
+        return f;
+    }
     inline ChaseFill ChaseMeterFill(float v) {
         ChaseFill f;
         f.bustFar = v > 0.5f ? (v - 0.5f) * 2.f : 0.f;

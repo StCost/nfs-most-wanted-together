@@ -8,7 +8,8 @@
 //       0x30F39A6F EVADE far (54, grows right)         0x988B8325 the track (216)
 //       0x8C20A763 / 0x6A144066 the backup timer panel and text (below the strip)
 //       0xBAE10529 the label panel, 0x6BF5C681 / 0x0B3DF9DF the words BUSTED / EVADE (above the strip)
-// Only the chase meter is copied: the cooldown is shared, so our own cooldown meter is the partner's too.
+// Only the chase meter is copied. A player in their cooldown keeps their strip: the same copy, filled from the
+// middle out in the game's cooldown blue (SharedPursuit::CooldownFill) - each player has their own pursuit.
 // The fill is the WIDTH of a segment (FEngSetSize 0x5155E0), then the fixed edge is put back
 // (FEngSetBottomRight 0x524E20 / FEngSetTopLeft 0x524CC0) - the game's own steps at 0x57B2B0..0x57B612.
 //
@@ -66,6 +67,7 @@ namespace PB {
         void* lbl[3] = {}; int lblN = 0;                        // the label panel and its two words
         float down = 0;                                         // applied now: its offset (down)
         float shownV = 0; DWORD shownAt = 0;                    // the value on the strip now (follows the player's)
+        int kind = 0;                                           // shown now: 1 their chase, 2 their cooldown
         void* strip[kStripMax] = {}; int stripN = 0;            // every image of the strip (track, segments, ticks)
         float stripH[kStripMax] = {}; int stripA[kStripMax] = {};   // their own height and alpha
         float thin = 0;                                         // applied now: the height scale when thinner and dimmer (0: full)
@@ -84,7 +86,7 @@ namespace PB {
         void* deadPkg = nullptr; void* deadChase = nullptr;     // cloning failed for this package: tried again kRetryMs later
         DWORD deadAt = 0; int deadTries = 0;                    // failures in a row for this package
         void* recopiedPkg = nullptr; void* recopiedChase = nullptr;   // copied a second time here once already
-        bool forced = false; int forceValue = 0, forceCount = 1; // test: DebugPeerBar
+        bool forced = false, forceCool = false; int forceValue = 0, forceCount = 1; // test: DebugPeerBar
         bool forceBackup = false;                               // test: our backup timer shown
         float loggedBackup = 0.f;                               // the backup timer's offset last logged
     } g;
@@ -191,7 +193,7 @@ namespace PB {
 
     void Forget() {             // the package is gone: nothing of ours is left to touch
         State keep = g;
-        g = State{}; g.forced = keep.forced; g.forceValue = keep.forceValue; g.forceCount = keep.forceCount; g.forceBackup = keep.forceBackup;
+        g = State{}; g.forced = keep.forced; g.forceCool = keep.forceCool; g.forceValue = keep.forceValue; g.forceCount = keep.forceCount; g.forceBackup = keep.forceBackup;
         g.deadPkg = keep.deadPkg; g.deadChase = keep.deadChase; g.deadAt = keep.deadAt; g.deadTries = keep.deadTries;
         g.recopiedPkg = keep.recopiedPkg; g.recopiedChase = keep.recopiedChase;
     }
@@ -274,6 +276,16 @@ namespace PB {
         Want(b.seg[0], f.bustAlert ? sAlert : sInit);
         Want(b.seg[4], f.evadeAlert ? sAlert : sInit);
         Want(b.seg[2], f.midPulse ? sPulse : sShow);
+    }
+    // their cooldown (value 0..100 done): both sides from the middle out, no middle mark, no alerts
+    void FillCool(Bar& b, int value) {
+        SharedPursuit::CoolFill f = SharedPursuit::CooldownFill(value, g.wNear, g.wFar);
+        SetWidthRight(b.seg[0], f.far_ * g.wFar);
+        SetWidthRight(b.seg[1], f.near_ * g.wNear);
+        SetWidthLeft(b.seg[3], f.near_ * g.wNear);
+        SetWidthLeft(b.seg[4], f.far_ * g.wFar);
+        Want(b.seg[0], sInit); Want(b.seg[4], sInit);
+        Want(b.seg[2], sHide);
     }
     bool IsSeg(const Bar& b, void* o) { return o == b.seg[0] || o == b.seg[1] || o == b.seg[3] || o == b.seg[4]; }
     void SetHeight(void* o, float h) {          // the top edge stays: the gap under the strip above as it was (the user)
@@ -377,9 +389,9 @@ namespace PB {
         // (a Challenge Series pursuit as free roam: SharedPursuit::EventHidesPeerBars)
         bool gameHides = (own == 1 || own == 3) && meterHidden &&
                          SharedPursuit::EventHidesPeerBars(Game::CurrentEventHash() != 0, g_sp.pursuitChallenge);
-        bool ownUp = (own == 1 || own == 3) && !gameHides;     // our chase meter up: only the strips, under ours
-        // with our cooldown up: none (the cooldown is shared)
-        int shown = (own != 2 && !gameHides) ? (n < g.nb ? n : g.nb) : 0;
+        // our chase meter, or our cooldown meter (the same place, HUD group 0x84A226EC) up: only the strips, under ours
+        bool ownUp = (own == 1 || own == 2 || own == 3) && !gameHides;
+        int shown = !gameHides ? (n < g.nb ? n : g.nb) : 0;
         int first = ownUp ? 1 : 0;                  // the first copy's place in the stack
         float gap = ownUp ? OwnGap(shown) : kGap;
         float backup = ownUp ? BackupDown(shown, gap) : 0.f;             // the panel under the stack, as far as under ours
@@ -395,19 +407,24 @@ namespace PB {
             Bar& b = g.bar[i];
             bool on = i < shown;
             ShowGroup(b.c, on);
-            if (!on) { b.shownAt = 0; continue; }
+            if (!on) { b.shownAt = 0; b.kind = 0; continue; }
             float thin = ownUp || i > 0 ? kThin : 0.f;
             MoveTo(b.c, b.down, StripDown(i + first, gap));
             MakeVisible(b.c, 0);
             for (int k = 0; k < b.hideN; ++k) HideNow(b.hide[k]);   // (made visible above: the backup timer stays hidden)
             ShowLabels(b, thin == 0.f);
-            float target = SharedPursuit::MeterV(w[i].value);
-            // between packets it eases; a real step (seen / unseen, as on their own meter) is shown at once
-            bool jump = !b.shownAt || fabsf(target - b.shownV) > 0.3f;
+            bool cool = w[i].kind == 2;
+            // chase: -1 evade .. +1 busted; cooldown: 0 .. 1 done
+            float target = cool ? SharedPursuit::Clamp((float)w[i].value, 0.f, 100.f) / 100.f : SharedPursuit::MeterV(w[i].value);
+            // between packets it eases; a real step (seen / unseen, as on their own meter; chase <-> cooldown) at once
+            bool jump = !b.shownAt || b.kind != w[i].kind || fabsf(target - b.shownV) > 0.3f;
+            if (b.kind != w[i].kind && b.shownAt)
+                LOG("Pursuit: player bars - row %d now %s", i + 1, cool ? "their cooldown" : "their chase");
+            b.kind = w[i].kind;
             b.shownV = jump ? target : SharedPursuit::FollowValue(b.shownV, target, (now - b.shownAt) / 1000.f, kFollowRate);
             b.shownAt = now;
-            FillChase(b, b.shownV);
-            Tint(b, thin, w[i].color);
+            if (cool) FillCool(b, (int)(b.shownV * 100.f + 0.5f)); else FillChase(b, b.shownV);
+            Tint(b, thin, cool ? (0xFF000000u | SharedPursuit::COOLDOWN_RGB) : w[i].color);
             if (w[i].tag[0]) {   // [UI] NameTags: beside the strip, every other one on the other side (no room otherwise)
                 Overlay::HudTag& t = tags[nTags++];
                 memcpy(t.text, w[i].tag, 4); t.text[3] = 0;
@@ -505,7 +522,8 @@ static bool PeerBarForced(PeerBarWant* w, int* n) {
     *n = PB::g.forceCount;
     for (int i = 0; i < *n; ++i) {
         int v = PB::g.forceValue - i * 30;              // a different fill on each
-        while (v < -100) v += 200;
+        if (PB::g.forceCool) { while (v < 0) v += 100; w[i].kind = 2; }
+        else { while (v < -100) v += 200; w[i].kind = 1; }
         w[i].value = v;
         w[i].color = i ? ExtraColor(i + 1) : Game::PeerBlipColor();
         if (g_cfg.nameTags) sprintf_s(w[i].tag, "P%d", i + 2);
@@ -518,18 +536,19 @@ namespace Game {
     std::string DebugPeerBar(const char* args) {
         std::string a = args ? args : "";
         int v = 0, c = 1;
-        int got = sscanf_s(a.c_str(), "chase %d %d", &v, &c);
+        bool cool = a.rfind("cool ", 0) == 0;
+        int got = sscanf_s(a.c_str(), cool ? "cool %d %d" : "chase %d %d", &v, &c);
         if (got >= 1) {
-            PB::g.forced = true;
-            PB::g.forceValue = (int)SharedPursuit::Clamp((float)v, -100.f, 100.f);
+            PB::g.forced = true; PB::g.forceCool = cool;
+            PB::g.forceValue = (int)SharedPursuit::Clamp((float)v, cool ? 0.f : -100.f, 100.f);
             PB::g.forceCount = got == 2 ? (c < 1 ? 1 : c > PB::kBars ? PB::kBars : c) : 1;
         }
         else if (a == "off") { PB::g.forced = false; PB::g.forceBackup = false; return "peerbar: back to the other players' own bars"; }
         else if (a == "backup") { PB::g.forceBackup = true; return "peerbar: our backup timer shown"; }
         else if (a == "dump") { PB::DumpGuarded(); return "peerbar: dumped to the log"; }
-        else return "peerbar chase <-100..100> [players 1..7] | peerbar backup | peerbar off | peerbar dump";
+        else return "peerbar chase <-100..100> [players 1..7] | peerbar cool <0..100> [players] | peerbar backup | peerbar off | peerbar dump";
         char buf[96];
-        sprintf_s(buf, "peerbar: forced chase %d, %d players", PB::g.forceValue, PB::g.forceCount);
+        sprintf_s(buf, "peerbar: forced %s %d, %d players", cool ? "cooldown" : "chase", PB::g.forceValue, PB::g.forceCount);
         return buf;
     }
 }

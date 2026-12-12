@@ -157,7 +157,7 @@ std::string Game::DebugPuncture() {
 static void PursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer);
 static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer);
-struct PeerBarWant { int value; uint32_t color; char tag[4]; };   // one chased player's strip (value -100..100; colour 0: the game's own; tag: [UI] NameTags, "" none)
+struct PeerBarWant { int value; uint32_t color; char tag[4]; int kind; };   // one chased player's strip (kind 1 the chase: value -100..100; kind 2 their cooldown: 0..100 done; colour 0: the game's own; tag: [UI] NameTags, "" none)
 static int PeerBarNativeSet(const PeerBarWant* w, int n, int own);   // peerbar.inl: copies of the game's own meter (guards itself)
 static bool GameHudOff();                                         // peerbar.inl: the game switched its whole HUD off (look-back)
 static bool PeerBarForced(PeerBarWant* w, int* n);      // test: DebugPeerBar
@@ -874,16 +874,18 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
     int n = 0;
     bool forced = PeerBarForced(w, &n);                       // test: fixed bars, no other player needed
     if (!forced) {
+        // in a chase, or in its cooldown (12 Dec, the user: a player's strip vanished when their cooldown began)
         auto chased = [](const Net::Snapshot& p) {
-            return p.valid && p.s.pursuitBarKind == 1 && SharedPlaceNow(p) != SharedPursuit::Place::None;
+            return p.valid && (p.s.pursuitBarKind == 1 || p.s.pursuitBarKind == 2) && SharedPlaceNow(p) != SharedPursuit::Place::None;
         };
         if (connected && chased(peer)) {
-            w[n].value = peer.s.pursuitBar; w[n].color = Game::PeerBlipColor(); strncpy_s(w[n].tag, SlotTag(Net::PrimarySlot()), 3); ++n;
+            w[n].value = peer.s.pursuitBar; w[n].kind = peer.s.pursuitBarKind; w[n].color = Game::PeerBlipColor();
+            strncpy_s(w[n].tag, SlotTag(Net::PrimarySlot()), 3); ++n;
         }
         for (int k = 0; k < MAX_PLAYERS && n < MAX_PLAYERS - 1; ++k) {
             if (k == Net::SelfSlot() || k == Net::PrimarySlot() || !Net::ExtraConnected(k)) continue;
             const Net::Snapshot& xs = Net::ExtraLatest(k);
-            if (chased(xs)) { w[n].value = xs.s.pursuitBar; w[n].color = ExtraColor(k); strncpy_s(w[n].tag, SlotTag(k), 3); ++n; }
+            if (chased(xs)) { w[n].value = xs.s.pursuitBar; w[n].kind = xs.s.pursuitBarKind; w[n].color = ExtraColor(k); strncpy_s(w[n].tag, SlotTag(k), 3); ++n; }
         }
     }
     // (1.8.0 asked FEScreens::ListAll for exactly the plain HUD - never true in a pursuit, so it never showed)
