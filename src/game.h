@@ -88,6 +88,7 @@ namespace Game {
     std::string DebugSideShove(bool on);        // test: "sideshove on|off" - the side-by-side push limit
     std::string DebugRam(bool cop = false);   // test: hit the other player's car (cop: their nearest police car)
     std::string DebugPos();             // test: our position and speed
+    std::string DebugStartTrace();      // test: log our car and the start hold every 0.25 s for 60 s
     std::string DebugLbRows(const char* args);     // test: 'lbrows <n>' - the race standings as if n racers | 'lbrows off'
     void CribTick(bool connected);                 // send our career stats to the others, keep theirs (cribpanel.inl)
     std::string DebugCrib(const char* args);       // test: 'crib stats' | 'crib dump <package.fng>' - the safehouse career panel

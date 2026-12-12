@@ -287,6 +287,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     else if (c.rfind("draghandling ", 0) == 0) r = Game::DebugDragHandling(c.c_str() + 13);
                     else if (c == "neterr") { r = "neterr: error '"; r += Net::LastError(); r += "' | mismatch '"; r += Net::VersionMismatch(); r += "'"; }
                     else if (c == "pos") r = Game::DebugPos();
+                    else if (c == "starttrace") r = Game::DebugStartTrace();
                     else if (c == "icons") r = Game::DebugIcons();
                     else if (c == "key enter") { Input::TapBackground(0x1C); r = "enter pressed (background)"; }
                     else if (c == "key esc") { Input::TapBackground(0x01); r = "escape pressed (background)"; }

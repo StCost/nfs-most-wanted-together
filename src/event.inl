@@ -875,6 +875,20 @@ namespace {
     bool     g_extraChain[MAX_PLAYERS] = {};         // waited for by the prologue's rules (on the way by their chain)
     DWORD    g_extraMenuSince[MAX_PLAYERS] = {};     // ... and in the menus since
     DWORD    g_primaryMenuSince = 0;                 // the prologue hold: the first client back in the menus since
+    // A Challenge Series pursuit starts ROLLING (~40 m/s from the first frame, no intro): waiting the usual
+    // 3.8 s on the "grid" before the hold let the first player's car roll ~160 m, and the other one started
+    // later from the spot (12 Dec). There the world stops at its first frame until we are ready (then the
+    // hold takes over, or both go): both cars start from the game's one start spot.
+    bool     g_rollFreeze = false;
+    bool     g_rollFreezeUsed = false;   // once per start (the safety limit must not freeze it again)
+    DWORD    g_rollFreezeSince = 0;
+    void RollFreezeRelease(const char* why) {
+        if (!g_rollFreeze) return;
+        g_rollFreeze = false;
+        int req = 0;
+        if (Mem::Read(0x91CAE4, req) && req > 0) { --req; Mem::Write(0x91CAE4, req); }
+        LOG("Start: rolling start let go (%s, held %.1f s)", why, (GetTickCount() - g_rollFreezeSince) / 1000.f);
+    }
 
     void ReleaseHold(const char* why) {
         if (!g_holding) return;
@@ -889,7 +903,10 @@ namespace {
         LOG("Start: go (%s, waited %.1f s)", why, (GetTickCount() - g_holdSince) / 1000.f);
     }
     // a fault in the hold tick: let go of the hold all the same, its pause request too (left set, the game stayed paused)
-    void ReleaseHoldSafe() { __try { ReleaseHold("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; } }
+    void ReleaseHoldSafe() {
+        __try { ReleaseHold("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
+        __try { RollFreezeRelease("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_rollFreeze = false; }
+    }
 }
 
 // coming = already in this event, or still on the way to it (no event yet and we invited them /
@@ -961,9 +978,24 @@ namespace {
     void LearnRideHeightSafe() { __try { LearnRideHeight(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
 }
 
+#ifdef MWT_DEVTOOLS
+static void PosSafe(char* out, size_t n);   // coopwin.inl
+static DWORD g_startTraceUntil = 0;          // test "starttrace": our car, mode and hold every 0.25 s for 60 s
+std::string Game::DebugStartTrace() { g_startTraceUntil = GetTickCount() + 60000; return "start trace on for 60 s"; }
+#endif
 static void StartSyncTickImpl(bool connected) {
     LearnRideHeightSafe();
     DWORD now = GetTickCount();
+#ifdef MWT_DEVTOOLS
+    if (g_startTraceUntil && (int)(now - g_startTraceUntil) < 0 && Game::GameFlowState() == 6) {
+        static DWORD next = 0;
+        if ((int)(now - next) >= 0) {
+            next = now + 250;
+            char b[128]; PosSafe(b, sizeof(b)); int m = -1; CurrentParms(&m); int req = 0; Mem::Read(0x91CAE4, req);
+            LOG("StartTrace: %s | mode %d nis %d stage %d holding %d req %d", b, m, Game::NisSceneHash() != 0, g_stage, g_holding, req);
+        }
+    }
+#endif
     uint32_t hash = g_curEventHash;
     const Net::Snapshot& pr = Net::Latest();
     // a restart puts the cars back on the grid, again a little above the road (seen 2-2.4 m): set down too
@@ -978,9 +1010,9 @@ static void StartSyncTickImpl(bool connected) {
     }
     else if (!restart && lastRestart && g_settleUntil) g_settleUntil = now + 3000;
     lastRestart = restart;
-    if (!hash || Game::GameFlowState() != 6) { g_stage = hash ? 1 : 0; g_stageEvent = hash; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; ReleaseHold("event over"); return; }
-    if (hash != g_stageEvent) { g_stageEvent = hash; g_stage = 1; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; }
-    int mode = 0; CurrentParms(&mode);
+    if (!hash || Game::GameFlowState() != 6) { g_stage = hash ? 1 : 0; g_stageEvent = hash; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; ReleaseHold("event over"); RollFreezeRelease("event over"); g_rollFreezeUsed = false; return; }
+    if (hash != g_stageEvent) { g_stageEvent = hash; g_stage = 1; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; g_rollFreezeUsed = false; }
+    int mode = 0; void* parms = CurrentParms(&mode);
     // (the prologue's events start with a story movie over the world: not on the grid while it plays)
     bool nis = Game::NisSceneHash() != 0 || (Game::PrologueNow().inPrologue && Game::SceneHash() != 0);
     if (nis) g_sawNis = true;
@@ -996,6 +1028,20 @@ static void StartSyncTickImpl(bool connected) {
     }
     if (g_settleUntil && (int)(now - g_settleUntil) < 0 && mode == 1 && !nis) SnapToGroundSafe("settling", 0.25f);
     else if (g_settleUntil && (int)(now - g_settleUntil) >= 0) { g_settleUntil = 0; g_guessSnapped = false; }
+    // a rolling (pursuit challenge) start: stop the world at its first frame while another player is coming
+    if (g_stage != 1) g_rollFreezeUsed = false;
+    if (g_stage == 1 && mode == 1 && !nis && !g_rollFreeze && !g_rollFreezeUsed && !g_holding && connected && g_cfg.startTogether &&
+        parms && ((int(__thiscall*)(void*))0x5FAA20)(parms) == CoopRace::kTypePursuitChallenge &&
+        SlotComing(Net::PrimarySlot(), pr, hash)) {
+        int req = 0;
+        if (Mem::Read(0x91CAE4, req)) {
+            ++req; Mem::Write(0x91CAE4, req); g_rollFreeze = g_rollFreezeUsed = true; g_rollFreezeSince = now;
+            LOG("Start: rolling start - our car held at its first frame");
+        }
+    }
+    if (g_rollFreeze && (g_stage != 1 || !connected || now - g_rollFreezeSince > 15000))
+        RollFreezeRelease(g_stage != 1 ? "ready" : !connected ? "the other player is gone" : "safety limit");
+    else if (g_rollFreeze) { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { req = 1; Mem::Write(0x91CAE4, req); } }   // a closed menu took ours
     if (g_stage == 1 && ready) {
         g_stage = 2;
         SnapToGroundSafe("before the start hold");
@@ -1038,6 +1084,7 @@ static void StartSyncTickImpl(bool connected) {
         } else if (!g_holding)   // (12 Dec: in Challenge Series pursuits the host drove off before the client was there)
             LOG("Start: on the grid - no wait (the other player: event %08X, stage %d, coming %d, ready %d, invite %08X, linked %d)",
                 pr.valid ? pr.s.eventHash : 0, pr.valid ? (int)pr.s.pad[0] : -1, (int)peerComing, (int)peerReady, g_inviteHash, (int)connected);
+        RollFreezeRelease(g_holding ? "the start hold takes over" : "the others are ready");   // (after the hold's own request)
     }
     if (g_holding) {
         { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { req = 1; Mem::Write(0x91CAE4, req); } }   // a closed menu took ours (as the story hold)
@@ -1310,7 +1357,7 @@ void Game::PauseRuleTick(bool connected) {
     __try {
         StartSyncTickImpl(connected);
         // while we wait on the grid, or a story scene holds / plays over the world, the pause must bite
-        SetNoPause(connected && g_cfg.noPause && !g_holding && !Game::StoryPauseWanted());
+        SetNoPause(connected && g_cfg.noPause && !g_holding && !g_rollFreeze && !Game::StoryPauseWanted());
         RestartTickImpl(connected);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
