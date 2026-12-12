@@ -30,13 +30,21 @@ namespace {
 
     struct HornVoice {
         int32_t* blk = nullptr;   // the Csis block while it sounds
-        int      volume = 0;
+        int      volume = 0;          // what the sound system has now
         int      sample = 0;
+        float    gain = 0.f;           // the attack / release envelope, 0..1 (hornutil.h EnvelopeStep)
+        int      target = 0;           // the volume at full gain (kept through the release)
         bool     retryPending = false;   // the sound system gave no instance: not asked again before retryAt
         DWORD    retryAt = 0;
     };
     HornVoice g_ownHorn;
     HornVoice g_slotHorn[MAX_PLAYERS];
+    const char* HornVoiceName(const void* v) {
+        static const char* slot[] = { "slot0", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7" };
+        if (v == &g_ownHorn) return "own";
+        for (int k = 0; k < MAX_PLAYERS && k < 8; ++k) if (v == &g_slotHorn[k]) return slot[k];
+        return "?";
+    }
     bool      g_hornHooked = false;
     bool      g_hornOwnOn = false;          // our horn sounds now (sent in CarState::pad2[1])
     bool      g_hornHaveTap = false;
@@ -46,6 +54,15 @@ namespace {
     int       g_hornTestSample = -1;
     int       g_hornSeenSample = -1;         // the first traffic horn sample seen this session
     int       g_hornPresses = 0, g_hornHeard = 0;
+    bool      g_hornTrace = false;           // test command `horntrace`: log every volume the sound system gets
+
+    const char* HornVoiceName(const void* v);
+    void HornTraceVol(const void* v, const char* what, int volume) {
+        if (!g_hornTrace) return;
+        static LARGE_INTEGER f = {}; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+        LARGE_INTEGER c; QueryPerformanceCounter(&c);
+        LOG("Horn trace: %s %s volume %d at %.1f ms", HornVoiceName(v), what, volume, c.QuadPart * 1000.0 / f.QuadPart);
+    }
 
     // ---- Csis (raw: call inside __try) ----
     // *out gets the block as soon as an instance exists, so a fault after that can still stop it
@@ -90,15 +107,16 @@ namespace {
     bool HornVoiceSet(HornVoice& v, bool on, int sample, int volume) {
         DWORD now = GetTickCount();
         __try {
-            if (!on || volume <= 0) { if (v.blk) { int32_t* b = v.blk; v.blk = nullptr; HornStopRaw(b); } return true; }
+            if (!on || volume <= 0) { if (v.blk) { int32_t* b = v.blk; v.blk = nullptr; HornTraceVol(&v, "stop", 0); HornStopRaw(b); } return true; }
             if (!v.blk) {
                 if (HU::Pending(v.retryPending, now, v.retryAt)) return true;   // last create failed: wait
                 v.retryPending = false;
                 v.sample = sample;
                 HornStartRaw(sample, volume, &v.blk);
                 if (!v.blk) { v.retryPending = true; v.retryAt = now + 1000; return true; }
+                HornTraceVol(&v, "start", volume);
             }
-            else HornSetVolumeRaw(v.blk, volume);
+            else { if (v.blk[2] != volume) HornTraceVol(&v, "set", volume); HornSetVolumeRaw(v.blk, volume); }
             v.volume = volume;
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -107,6 +125,20 @@ namespace {
             return false;
         }
     }
+
+    // every frame: the horn wanted (on, at `volume`) or not; the envelope fades it in and out, the voice
+    // starts with the first non-zero volume and stops once the release reaches silence
+    bool HornVoiceDrive(HornVoice& v, bool on, int sample, int volume, float dtMs) {
+        if (on && volume > 0) v.target = volume;
+        else on = false;
+        float start = HU::EnvelopeStart(v.gain, v.blk != nullptr, on);
+        v.gain = start >= 0.f ? start : HU::EnvelopeStep(v.gain, on, dtMs, g_cfg.hornAttackMs, g_cfg.hornReleaseMs);
+        int out = HU::EnvelopeVolume(v.target, v.gain);
+        if (out <= 0) { v.gain = 0.f; return HornVoiceSet(v, false, 0, 0); }
+        if (!on && !v.blk) { v.gain = 0.f; return true; }   // nothing sounding to fade out
+        return HornVoiceSet(v, true, v.blk ? v.sample : sample, out);
+    }
+    void HornVoiceCut(HornVoice& v) { v.gain = 0.f; HornVoiceSet(v, false, 0, 0); }
 
     // ---- the horn sample: a traffic car's ----
     struct SoundCarInfo { int context; int sample; float pos[3]; };
@@ -201,9 +233,18 @@ namespace {
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
-    void HornStopAll() {
-        HornVoiceSet(g_ownHorn, false, 0, 0);
-        for (auto& v : g_slotHorn) HornVoiceSet(v, false, 0, 0);
+    void HornStopAll() {   // co-op / car gone: silent at once, no fade
+        HornVoiceCut(g_ownHorn);
+        for (auto& v : g_slotHorn) HornVoiceCut(v);
+    }
+    // ms since the last horn tick (0 on the first), from the performance counter
+    float HornFrameMs() {
+        static LARGE_INTEGER f = {}, last = {};
+        if (!f.QuadPart) QueryPerformanceFrequency(&f);
+        LARGE_INTEGER c; QueryPerformanceCounter(&c);
+        float ms = last.QuadPart ? (float)((c.QuadPart - last.QuadPart) * 1000.0 / f.QuadPart) : 0.f;
+        last = c;
+        return ms > 250.f ? 250.f : ms;
     }
 }
 
@@ -225,6 +266,7 @@ bool Game::HornOn() { return g_hornOwnOn; }
 void Game::HornTick(bool linked) {
     if (!g_cfg.horn) return;
     DWORD now = GetTickCount();
+    float dtMs = HornFrameMs();
     bool live = g_ok && linked && Net::Stats().connected && GameFlowState() == 6 && !NisActive();
     float me[3] = {};
     void* iv = live ? LocalVehicle() : nullptr;
@@ -241,17 +283,14 @@ void Game::HornTick(bool linked) {
     // the key sounds the horn only while the speedbreaker is off in co-op (NoSpeedbreaker=1)
     bool key = g_cfg.noSpeedbreaker && HU::OwnSounds(HornBindHeld(iv), now, g_hornTapAt, g_hornHaveTap);
     bool want = key || g_hornTestActive;
+    bool ownStarted = !g_ownHorn.blk;
+    HornVoiceDrive(g_ownHorn, want, want ? HornSample() : 0, HU::MAX_VOLUME, dtMs);
     if (want != g_hornOwnOn) {
         g_hornOwnOn = want;
         if (want) {
-            int s = HornSample();
-            HornVoiceSet(g_ownHorn, true, s, HU::MAX_VOLUME);
             if (++g_hornPresses <= 10 || g_hornPresses % 50 == 0)
-                LOG("Horn: our horn on (sample %d, instance %08X, %d so far)", s, g_ownHorn.blk ? (unsigned)g_ownHorn.blk[0] : 0u, g_hornPresses);
-        } else {
-            HornVoiceSet(g_ownHorn, false, 0, 0);
-            if (g_hornPresses <= 10) LOG("Horn: our horn off");
-        }
+                LOG("Horn: our horn on (sample %d, instance %08X, %d so far)", g_ownHorn.sample, (ownStarted && g_ownHorn.blk) ? (unsigned)g_ownHorn.blk[0] : 0u, g_hornPresses);
+        } else if (g_hornPresses <= 10) LOG("Horn: our horn off (fading out over %d ms)", g_cfg.hornReleaseMs);
     }
 
     // theirs
@@ -269,7 +308,7 @@ void Game::HornTick(bool linked) {
             vol = HU::Volume(d);
         }
         bool was = v.blk != nullptr;
-        HornVoiceSet(v, on && vol > 0, HornSample(), vol);
+        HornVoiceDrive(v, on && vol > 0, HornSample(), vol, dtMs);
         if (!was && v.blk && (++g_hornHeard <= 10 || g_hornHeard % 50 == 0))
             LOG("Horn: %s's horn on (%.0f m away, volume %d, sample %d, instance %08X, %d so far)",
                 Net::SlotName(k), d, vol, v.sample, (unsigned)v.blk[0], g_hornHeard);
@@ -283,12 +322,13 @@ std::string Game::DebugHorn(const char* args) {
     if (args && *args) sscanf_s(args, "%f %d", &sec, &sample);
     if (!(sec > 0.f) || sec > 30.f) sec = 2.f;
     g_hornTestSample = sample >= 0 ? HU::ClampSample(sample) : -1;
-    if (g_hornOwnOn) HornVoiceSet(g_ownHorn, false, 0, 0), g_hornOwnOn = false;   // restart with the new sample
+    if (g_hornOwnOn || g_ownHorn.blk) HornVoiceCut(g_ownHorn), g_hornOwnOn = false;   // restart with the new sample
     g_hornTestUntil = GetTickCount() + (DWORD)(sec * 1000.f);
     g_hornTestActive = true;
     char buf[96]; sprintf_s(buf, "horn for %.1f s (sample %d)%s", sec, HornSample(), g_coopLinked && Net::Stats().connected ? "" : " - not linked: nothing sounds");
     return buf;
 }
+std::string Game::DebugHornTrace() { g_hornTrace = !g_hornTrace; return g_hornTrace ? "horn trace on" : "horn trace off"; }
 // test: the sound cars' horn samples (traffic = context 3) and the speedbreaker bind values
 std::string Game::DebugHorns() {
     if (!g_ok) return "game not recognised";

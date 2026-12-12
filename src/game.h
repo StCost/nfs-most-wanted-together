@@ -62,6 +62,7 @@ namespace Game {
     bool HornOn();                      // our horn sounds now (CarState::pad2[1])
     bool SpikeHeld();                   // a spike strip popped one of our tyres a moment ago (CarState::pad2[1] bit 1)
     std::string DebugHorn(const char* args);   // test: `horn [seconds] [sample]`
+    std::string DebugHornTrace();       // test: `horntrace` toggles a log line per horn volume change
     std::string DebugHorns();           // test: sound cars' horn samples, bind state
     void InstallFollow();               // [Coop] FollowToPursuits: come along to a Blacklist pursuit
     void FollowTick(bool linked);          // [Coop] SyncWeather: the client shows the host's rain

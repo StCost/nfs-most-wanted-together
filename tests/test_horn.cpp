@@ -57,3 +57,37 @@ TEST(horn_pending_across_tick_wrap) {
     CHECK(Pending(true, 0xFFFFFF00u, 0xFFFFFF00u + 1000));
     CHECK(!Pending(true, 0xFFFFFF00u + 1001, 0xFFFFFF00u + 1000));
 }
+
+TEST(horn_envelope_attack_and_release) {
+    float g = 0.f;
+    g = EnvelopeStep(g, true, 16.f, 30, 150);  CHECK(g > 0.5f && g < 0.55f);   // one 60 Hz frame of a 30 ms attack
+    g = EnvelopeStep(g, true, 16.f, 30, 150);  CHECK_EQ(g, 1.f);                // full by the 2nd frame
+    g = EnvelopeStep(g, true, 16.f, 30, 150);  CHECK_EQ(g, 1.f);
+    int frames = 0;
+    while (g > 0.f && frames < 100) { g = EnvelopeStep(g, false, 16.f, 30, 150); ++frames; }
+    CHECK_EQ(frames, 10);                                                         // 150 ms = 10 frames of 16 ms
+    CHECK_EQ(EnvelopeStep(0.3f, true, 16.f, 0, 150), 1.f);                        // 0 = instant
+    CHECK_EQ(EnvelopeStep(0.7f, false, 16.f, 30, 0), 0.f);
+    CHECK_EQ(EnvelopeStep(0.5f, true, -5.f, 30, 150), 0.5f);                      // time never runs back
+    volatile float zero = 0.f;
+    CHECK_EQ(EnvelopeStep(zero / zero, false, 16.f, 30, 150), 0.f);               // NaN gain: silent
+}
+
+TEST(horn_envelope_volume) {
+    CHECK_EQ(EnvelopeVolume(MAX_VOLUME, 1.f), MAX_VOLUME);
+    CHECK_EQ(EnvelopeVolume(MAX_VOLUME, 0.f), 0);
+    CHECK_EQ(EnvelopeVolume(MAX_VOLUME, 0.5f), 16384);
+    CHECK_EQ(EnvelopeVolume(100, 0.001f), 1);                                     // still sounding: never 0
+    CHECK_EQ(EnvelopeVolume(0, 1.f), 0);
+    CHECK_EQ(ClampEnvelopeMs(-1, ATTACK_MS), ATTACK_MS);
+    CHECK_EQ(ClampEnvelopeMs(5000, ATTACK_MS), MAX_ENVELOPE_MS);
+    CHECK_EQ(ClampEnvelopeMs(0, ATTACK_MS), 0);
+}
+
+TEST(horn_envelope_starts_near_silence) {
+    CHECK_EQ(EnvelopeStart(0.f, false, true), START_GAIN);                        // a new voice: almost silent
+    CHECK(EnvelopeVolume(MAX_VOLUME, START_GAIN) < 100);
+    CHECK_EQ(EnvelopeStart(0.4f, true, true), -1.f);                              // already sounding: the attack goes on
+    CHECK_EQ(EnvelopeStart(0.f, false, false), -1.f);                             // not wanted: nothing starts
+    CHECK_EQ(EnvelopeStart(0.6f, false, true), -1.f);                             // (a failed start keeps its gain)
+}

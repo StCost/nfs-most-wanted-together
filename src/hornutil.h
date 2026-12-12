@@ -16,6 +16,31 @@ namespace Horn {
     constexpr unsigned TAP_MS = 600;           // a single press the game reports (no held value): this long
     constexpr unsigned STALE_MS = 700;         // no fresh state from that player for this long: their horn stops
 
+    constexpr int ATTACK_MS = 30;              // [Coop] HornAttackMs: silence -> full this fast (no click)
+    constexpr int RELEASE_MS = 150;            // [Coop] HornReleaseMs: full -> silence this fast after letting go
+    constexpr int MAX_ENVELOPE_MS = 2000;
+
+    // The horn's volume envelope: gain 0..1 rises by dtMs/attackMs while the horn is wanted and falls by
+    // dtMs/releaseMs after; a time of 0 (or less) means instant. The voice stops once the gain is back at 0.
+    inline float EnvelopeStep(float gain, bool on, float dtMs, int attackMs, int releaseMs) {
+        if (!(gain >= 0.f)) gain = 0.f;                 // NaN
+        if (!(dtMs > 0.f)) dtMs = 0.f;
+        if (on) gain = attackMs > 0 ? gain + dtMs / (float)attackMs : 1.f;
+        else gain = releaseMs > 0 ? gain - dtMs / (float)releaseMs : 0.f;
+        return gain < 0.f ? 0.f : gain > 1.f ? 1.f : gain;
+    }
+    // the volume handed to the sound system: the voice's volume scaled by the gain, 0 only when silent
+    inline int EnvelopeVolume(int volume, float gain) {
+        if (volume <= 0 || !(gain > 0.f)) return 0;
+        int v = (int)(volume * (gain > 1.f ? 1.f : gain) + 0.5f);
+        return v < 1 ? 1 : v;
+    }
+    // A voice starting from silence starts at this gain, not one frame into the attack: a frame is 20..35 ms,
+    // as long as the whole attack, so the first volume was already ~95% (a click, 12 Dec trace)
+    constexpr float START_GAIN = 0.001f;
+    inline float EnvelopeStart(float gain, bool sounding, bool on) { return (on && !sounding && gain <= 0.f) ? START_GAIN : -1.f; }
+    inline int ClampEnvelopeMs(int ms, int def) { return ms < 0 ? def : ms > MAX_ENVELOPE_MS ? MAX_ENVELOPE_MS : ms; }
+
     struct Binding { int action; float value; };
     inline bool BindHeld(const Binding* b, int n, int action = GAMEBREAKER_ACTION) {
         for (int i = 0; i < n; ++i)

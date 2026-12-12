@@ -1,5 +1,6 @@
 #include "config.h"
 #include "togetherutil.h"
+#include "hornutil.h"
 #include <windows.h>
 #include <cstdlib>
 
@@ -46,6 +47,8 @@ void Config::Load(const char* ini) {
     horn = ReadInt(ini, "Coop", "Horn", 1) != 0;
     hornSound = ReadInt(ini, "Coop", "HornSound", -1);
     if (hornSound < -1 || hornSound > 50) hornSound = -1;
+    hornAttackMs = Horn::ClampEnvelopeMs(ReadInt(ini, "Coop", "HornAttackMs", Horn::ATTACK_MS), Horn::ATTACK_MS);
+    hornReleaseMs = Horn::ClampEnvelopeMs(ReadInt(ini, "Coop", "HornReleaseMs", Horn::RELEASE_MS), Horn::RELEASE_MS);
     noPause = ReadInt(ini, "Coop", "NoPause", 1) != 0;
     runInBackground = ReadInt(ini, "Coop", "RunInBackground", 1) != 0;
 #ifdef MWT_DEVTOOLS
