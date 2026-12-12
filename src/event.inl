@@ -1230,13 +1230,20 @@ static void PeerRestartByState(bool connected) {
         if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { if (!h) g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
         bool peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
         bool peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
-        if (peerOut) { g_peerOutOf[k] = h; g_peerOutGen[k] = g_restartGen; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
+        // (just after a restart here their last run's "out" may still come in a packet or two: not a new one)
+        if (peerOut && g_restartHereAt && GetTickCount() - g_restartHereAt < 3000) { g_peerBackAt[k] = 0; continue; }
+        if (peerOut) {
+            if (g_peerOutOf[k] != h) LOG("Race: %s is out of this run (finished / out) - their restart is looked for", primary ? "the other player" : Net::SlotName(k));
+            g_peerOutOf[k] = h; g_peerOutGen[k] = g_restartGen; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue;
+        }
         if (g_peerOutOf[k] != h || !peerFresh || g_peerBackPressed[k]) continue;
         bool ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
         // we restarted with them already - or we still race this run (their loss doesn't end it): their new run
         // waits for our finish, then we press Restart here too
-        if (!ourOver) { if (g_restartGen != g_peerOutGen[k]) g_peerOutOf[k] = 0; continue; }
-        if (!g_peerBackAt[k]) { g_peerBackAt[k] = GetTickCount(); continue; }
+        // (12 Dec, Challenge #29: the wait below started at a restart, while our results screen was still up, and
+        //  was never cleared - our next finish pressed Restart at once, though the other player was just racing on)
+        if (!ourOver) { g_peerBackAt[k] = 0; if (g_restartGen != g_peerOutGen[k]) g_peerOutOf[k] = 0; continue; }
+        if (!g_peerBackAt[k]) { g_peerBackAt[k] = GetTickCount(); LOG("Race: our run is over and %s races this event from the start - Restart here in 1.5 s unless their message comes (out flags %d, results %d, photo %d)", primary ? "the other player" : Net::SlotName(k), (int)LocalRacerOut(), (int)FEScreens::IsPushed("PostRace_Results.fng"), (int)FEScreens::IsPushed("InGamePhotoMaster.fng")); continue; }
         if (GetTickCount() - g_peerBackAt[k] < 1500) continue;             // their message may still come
         for (bool& b : g_peerBackPressed) b = true;                         // one press for everyone
         if (PressRestartOnResults()) { g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(k, GetTickCount()); LOG("Race: %s is racing this event again (no restart message came) - pressing Restart on our results screen too", primary ? "the other player" : Net::SlotName(k)); }
