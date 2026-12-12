@@ -82,6 +82,37 @@ namespace NetUtil {
         return (id == 0 || id >= CLIENT_ID_BIT) ? (uint16_t)1 : id;
     }
 
+    // Cars the game has put away stay in its car lists: a traffic car un-spawned out of the owner's view (kept
+    // where it stood), a new one still loading (built at the world's origin and un-spawned at once), a sleeping
+    // cop. They are hidden and have no physics there, and the game uses them again for the next car elsewhere
+    // (AITrafficManager::Update 0x439BB0 -> AIVehicle::UnSpawn 0x415DB0 -> PVehicle::Deactivate 0x6693C0;
+    // GetAvailableTrafficVehicle 0x426380 picks one that is not active, or builds one at 0,0,0). Sent on, each
+    // was a solid car in the other game that the owner doesn't have, and it jumped across the map when the game
+    // used it again. So only a car in the owner's world is sent; a race opponent always is (flag 2).
+    inline bool OwnedCarSendable(uint16_t flags, bool active) { return active || (flags & 2) != 0; }
+    // The owner's ids for the cars it sends (Slot: { car iv; uint16_t id; }, iv null = free). A car keeps its id
+    // while it is in the world; a slot whose car left the world (inWorld false) is taken for the next one.
+    // 0 = no free slot.
+    template <class Slot, class Car, class InWorld>
+    uint16_t OwnedIdFor(Slot* s, int n, uint16_t& next, Car car, InWorld inWorld) {
+        for (int i = 0; i < n; ++i) if (s[i].iv == car) return s[i].id;
+        for (int i = 0; i < n; ++i) {
+            if (s[i].iv && inWorld(s[i].iv)) continue;
+            s[i].iv = car; s[i].id = next;
+            next = NextTrafficLocalId(next);
+            return s[i].id;
+        }
+        return 0;
+    }
+    // A car put away gives its id up: what the game makes of it next is another car for the other game (a new
+    // id), built there by its own rules for new cars - not the old copy jumping to the new place.
+    template <class Slot, class Car>
+    bool ReleaseOwnedId(Slot* s, int n, Car car) {
+        bool had = false;
+        for (int i = 0; i < n; ++i) if (s[i].iv == car) { s[i].iv = Car{}; had = true; }
+        return had;
+    }
+
     // CollectOwned flags: bit 0 = cop, bit 1 = racer. A racer can also still sit in the
     // traffic list; if the same car is sent twice (racer then traffic) the client used to
     // treat it as traffic, bind a traffic car to that id, and leave the real racer stacked.

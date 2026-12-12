@@ -276,6 +276,9 @@ namespace {
     void RemoveMirror(Mirror& m);   // below
     int  HandToTrafficAI(void* iv); // below
     void Retire(void* iv, bool ai, bool noColl = false); // below
+    // why the other player's cars here lost / got a copy, per cause (logged every 10 s with the lag line)
+    struct CopyCauses { int collStale, collCoast, collJump, modelChanged, expired, gameRemoved, modelFix, starved, built; };
+    CopyCauses g_cc = {};
     void NoteHanded(void* iv);       // below
     void OnTrafficPacket(const TrafficEntry* e, int count, double sendMs) {
         double now = Net::LocalClockMs();
@@ -317,6 +320,7 @@ namespace {
                 bool wasCop = (m->s[m->n - 1].e.flags & 1) != 0;
                 if (m->iv && !wasCop && IsVehicle(m->iv)) {
                     int h = HandToTrafficAI(m->iv);
+                    ++g_cc.modelChanged;
                     if (h != 2 /*HAND_AI_MANAGED*/) Retire(m->iv, h == 1 /*HAND_AI*/); else NoteHanded(m->iv);
                     m->iv = nullptr; m->localSince = m->localUntil = 0; m->localTouched = false;
                 }
@@ -596,6 +600,7 @@ namespace {
     // put back on in every other case - the mirror went, let it go as our own traffic, it was retired, bound to
     // another mirror, or left the world (then once the game uses that car again: RestoreLater's own list here).
     bool IsRetired(void* iv); bool RetiredNoColl(void* iv); void RestoreCollisions(void* iv);   // below
+    bool IsLoadingCar(void* iv);                                                             // below
     bool PeerOnlyWants(void* iv);                                                            // below
     // A car stays in this list until its collisions are back on or the car object is gone (no longer a car).
     // One out of the world stays too: the game may use that car again, then it is put back on.
@@ -681,6 +686,7 @@ namespace {
     // MIRROR_COLL_BACK_MS (no flicker on a choppy link) and the car's box overlaps no car (BoxOverlapsCars).
     // A car our physics moves after a hit (localSince) stays solid.
     int g_lagCollOff = 0, g_lagCollOn = 0, g_lagCollLogs = 0;   // statistics (switches), logged by MirrorLagCollStats
+    int g_lagCollLoading = 0, g_lagLoadingLogs = 0;             // of those: a copy not drawn yet (its model is loading)
     void MirrorLagColl(Mirror& m) {
         if (!m.iv || !m.n) return;
         if (m.collIv != m.iv) {   // another car: solid to start with (it may come from a list of ours that had it off)
@@ -704,16 +710,22 @@ namespace {
         double age = now - m.lastSeen;
         bool relayed = !g_cfg.isHost && m.owner != 0;   // another client's car, through the host
         bool stale = HitUtil::StateHitch(true, age < 0 ? 0u : age > 1e6 ? 1000000u : (unsigned)age, HitUtil::HitchMsFor(relayed));
-        bool lag = stale || m.coasting || jumpHold;
+        // a copy we just built whose model is still loading is not drawn yet (PVehicle::IsLoading 0x6691D0; the
+        // game itself never places a traffic car that is still loading, 0x439A80): no hitting a car nobody sees.
+        // (One of our own cars that shows theirs is long loaded.)
+        bool loading = !m.bound && !m.racer && IsLoadingCar(m.iv);
+        bool lag = stale || m.coasting || jumpHold || loading;
         if (lag) {
             m.collClearSince = 0;
             if (!m.collOff) {
                 m.collOff = true; ++g_lagCollOff;
+                if (!loading) ++(m.coasting ? g_cc.collCoast : jumpHold ? g_cc.collJump : g_cc.collStale);
                 CollOff(m.iv);
-                if (g_lagCollLogs < 8) {
+                if (loading) ++g_lagCollLoading;
+                if (g_lagCollLogs < 8 || (loading && g_lagLoadingLogs++ < 8)) {
                     ++g_lagCollLogs;
                     LOG("Traffic: the other player's car %u (%s) lags (%s) - collisions off", (unsigned)m.id, VehName(m.iv),
-                        m.coasting ? "left their list" : jumpHold ? "jumped off its path" : "no data for a while");
+                        loading ? "its model is still loading" : m.coasting ? "left their list" : jumpHold ? "jumped off its path" : "no data for a while");
                 }
             }
             return;
@@ -727,8 +739,13 @@ namespace {
     void MirrorLagCollStats() {
         static DWORD last = 0;
         if (GetTickCount() - last > 10000) {
-            if (g_lagCollOff || g_lagCollOn) LOG("Traffic: lag - %d time(s) the other player's cars lost their collisions, %d time(s) back on", g_lagCollOff, g_lagCollOn);
-            last = GetTickCount(); g_lagCollOff = g_lagCollOn = 0;
+            if (g_lagCollOff || g_lagCollOn) LOG("Traffic: lag - %d time(s) the other player's cars lost their collisions (%d: a new copy still loading), %d time(s) back on", g_lagCollOff, g_lagCollLoading, g_lagCollOn);
+            const CopyCauses& c = g_cc;
+            if (c.collStale || c.collCoast || c.collJump || c.modelChanged || c.expired || c.gameRemoved || c.modelFix || c.starved || c.built)
+                LOG("Traffic: causes (10 s) - collisions off: no data %d, left their list %d, jumped %d | copies gone: model changed %d, not sent 1.5 s %d, removed by the game %d, wrong model replaced %d, room for the ghost %d | copies built %d",
+                    c.collStale, c.collCoast, c.collJump, c.modelChanged, c.expired, c.gameRemoved, c.modelFix, c.starved, c.built);
+            g_cc = {};
+            last = GetTickCount(); g_lagCollOff = g_lagCollOn = g_lagCollLoading = 0;
         }
     }
 
@@ -867,16 +884,10 @@ namespace {
     HostId   g_hostIds[64];
     uint16_t g_nextHostId = 1;
     uint16_t HostIdFor(void* iv) {
-        for (auto& h : g_hostIds) if (h.iv == iv) return NetUtil::TrafficWireId(h.id, g_cfg.isHost);
-        for (auto& h : g_hostIds) {
-            if (!h.iv || !ListContains(-1, h.iv)) {
-                h.iv = iv; h.id = g_nextHostId;
-                g_nextHostId = NetUtil::NextTrafficLocalId(g_nextHostId);
-                return NetUtil::TrafficWireId(h.id, g_cfg.isHost);
-            }
-        }
-        return 0;
+        uint16_t id = NetUtil::OwnedIdFor(g_hostIds, 64, g_nextHostId, iv, [](void* c) { return ListContains(-1, c); });
+        return id ? NetUtil::TrafficWireId(id, g_cfg.isHost) : (uint16_t)0;
     }
+    int g_putAwaySkipped = 0, g_putAwayIds = 0;   // statistics: cars not sent because the game has put them away / ids given up
 
     uint32_t ModelKeyOf(void* iv) {
         const char* nm = VehName(iv);
@@ -1593,13 +1604,14 @@ static int MaintainMirrors(double now) {
         // its game is paused - alt-tab, map, loading: keep every mirror frozen where it is.)
         // SmoothHandover: a car still on screen here drives on as our own traffic instead of vanishing.
         if (g_lastTrafficPkt - m.lastSeen > 1500) {
+            if (!(NisActive() && !m.racer && !m.bound && m.iv)) ++g_cc.expired;
             // a cutscene's camera may have picked a copy (0x44E9FD): none is deleted while one plays
             if (NisActive() && !m.racer && !m.bound && m.iv) continue;
             if (smooth && !m.racer && !m.bound && m.iv) { int h = 0, mg = 0, co = 0; LetGoOfMirror(m, false, h, mg, co); g_hoKeptOnExpiry += h + co; }
             else RemoveMirror(m);
             continue;
         }
-        if (m.iv && (!ListContains(-1, m.iv) || (!m.bound && !StillOurCar(m.iv)))) { m.iv = nullptr; m.bound = false; m.localSince = m.localUntil = 0; m.localTouched = false; }   // the game removed it (or built another car there)
+        if (m.iv && (!ListContains(-1, m.iv) || (!m.bound && !StillOurCar(m.iv)))) { ++g_cc.gameRemoved; m.iv = nullptr; m.bound = false; m.localSince = m.localUntil = 0; m.localTouched = false; }   // the game removed it (or built another car there)
         // free roam: our own car that showed this host car was un-spawned by the traffic manager (or is gone)
         if (m.bound && m.iv && !SharedRaceTraffic() && (!ListContainsOne(VL_AITRAFFIC, m.iv) || m.iv == LocalVehicle() || !IsActiveCar(m.iv))) { m.iv = nullptr; m.bound = false; }
         // one of our own cars of ANOTHER model shows this host car (the only one in its spot, or nearby while the
@@ -1616,6 +1628,7 @@ static int MaintainMirrors(double now) {
                 ListSize(VL_ALL, &lb) < CopyCarLimit()) {
                 if (g_modelSwaps < 3) LOG("Traffic: host car %u (model %08X) was shown by our %s (%08X) - out of view now, building the right model",
                                           (unsigned)m.id, m.model, VehName(m.iv), ModelKeyOf(m.iv));
+                ++g_cc.modelFix;
                 KillVehicle(m.iv);
                 m.iv = nullptr; m.bound = false; m.groundFix = 0; m.rideKnown = false; m.ownSampled = false;
                 m.localSince = m.localUntil = 0; m.localTouched = false;
@@ -1716,7 +1729,7 @@ static int MaintainMirrors(double now) {
             if (m.iv) ++alive;
             continue;
         }
-        if (g_ghostStarved && m.iv && freed < 2 && !NisActive()) { KillVehicle(m.iv); m.iv = nullptr; m.localSince = m.localUntil = 0; m.localTouched = false; ++freed; continue; }   // (room for the ghost: after a cutscene)
+        if (g_ghostStarved && m.iv && freed < 2 && !NisActive()) { ++g_cc.starved; KillVehicle(m.iv); m.iv = nullptr; m.localSince = m.localUntil = 0; m.localTouched = false; ++freed; continue; }   // (room for the ghost: after a cutscene)
         if (!m.iv && m.n && mayspawn && spawned < 2) {
             const TrafficEntry& e = m.s[m.n - 1].e;
             // never create a car inside a player (it would fling them): wait until it has moved on
@@ -1760,7 +1773,7 @@ static int MaintainMirrors(double now) {
             }
             float dir[3] = { 1, 0, 0 };
             m.iv = SpawnVehicle(e.model, nullptr, e.pos, dir, g_cfg.trafficMirrorClass);
-            ++spawned;
+            ++spawned; if (m.iv) ++g_cc.built;
             if (!m.iv) {   // try again in 1.5 s (as the peer car does), not never
                 ++m.fails; m.noSpawnUntil = Net::LocalClockMs() + 1500.0;
                 if (m.fails <= 3) LOG("Traffic: mirror spawn of %08X failed (%d), retrying in 1.5 s", e.model, m.fails);
@@ -1820,6 +1833,14 @@ static int CollectOwned(std::initializer_list<int> lists, const float* to, Traff
         for (int i = 0; i < cnt && nc < kCand; ++i) {
             void* t = ListGet(list, i);
             if (!t || t == me || IsMirrorCar(t) || IsPeerReservedCar(t)) continue;
+            // a car the game has put away (un-spawned out of our view, still loading at 0,0,0, a sleeping cop) is
+            // not in our world: not sent, and its id is given up - the car the game makes of it next is a new one
+            // for the other game (NetUtil::OwnedCarSendable). Race opponents are always sent.
+            if (!NetUtil::OwnedCarSendable(list == VL_AIRACERS ? 2 : 0, IsActiveCar(t))) {
+                ++g_putAwaySkipped;
+                if (!ListContainsOne(VL_AIRACERS, t) && NetUtil::ReleaseOwnedId(g_hostIds, 64, t)) ++g_putAwayIds;
+                continue;
+            }
             void* rb = RigidBodyOf(t);
             if (!rb) continue;
             cand[nc].iv = t;
@@ -1881,6 +1902,15 @@ static int CollectOwned(std::initializer_list<int> lists, const float* to, Traff
         memcpy(e.angVel, RB_GetVec(rb, RB_GetAngularVelocity), 12);
         if (outIv) outIv[n] = cand[i].iv;
         ++n;
+    }
+    {   // every 30 s while it happens: how many of our cars the game had put away (not sent)
+        static DWORD lastLog = 0; static int packets = 0;
+        ++packets;
+        if (GetTickCount() - lastLog > 30000) {
+            if (g_putAwaySkipped) LOG("Traffic: %d car(s) in the last packet; cars the game has put away (not in our world) were left out %d time(s) in %d packet(s), %d of them had been sent before (gone for the other player now)",
+                                      n, g_putAwaySkipped, packets, g_putAwayIds);
+            lastLog = GetTickCount(); packets = 0; g_putAwaySkipped = g_putAwayIds = 0;
+        }
     }
     return n;
 }

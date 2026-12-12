@@ -261,6 +261,43 @@ TEST(util_traffic_id_allocation_wraps) {
     }
 }
 
+// Cars the game has put away (un-spawned, still loading at the origin, a sleeping cop) are not sent; the
+// car the game makes of one later is a new car for the other game (flicker report, 1.15.0).
+TEST(util_put_away_cars_not_sent_and_get_a_new_id) {
+    CHECK(OwnedCarSendable(0, true));                // traffic in the world
+    CHECK(OwnedCarSendable(1, true));                // a cop in the world
+    CHECK(!OwnedCarSendable(0, false));              // traffic put away: not in the owner's world
+    CHECK(!OwnedCarSendable(1, false));              // a sleeping cop
+    CHECK(OwnedCarSendable(2, false));               // a race opponent is always sent
+    CHECK(OwnedCarSendable(3, false));
+
+    struct Slot { const char* iv; uint16_t id; };
+    Slot s[3] = {};
+    uint16_t next = 1;
+    const char* a = "a"; const char* b = "b"; const char* c = "c"; const char* d = "d";
+    const char* gone = nullptr;                      // the car that left the world
+    auto inWorld = [&](const char* k) { return k != gone; };
+    CHECK_EQ(OwnedIdFor(s, 3, next, a, inWorld), 1);
+    CHECK_EQ(OwnedIdFor(s, 3, next, b, inWorld), 2);
+    CHECK_EQ(OwnedIdFor(s, 3, next, a, inWorld), 1); // a car keeps its id while it is sent
+    CHECK_EQ(next, 3);
+    // put away and used again by the game for a car elsewhere: a new id, so the other game builds a new car
+    // (out of view) instead of moving the old copy across the map
+    CHECK(ReleaseOwnedId(s, 3, a));
+    CHECK(!ReleaseOwnedId(s, 3, a));                 // (already given up: counted once)
+    CHECK_EQ(OwnedIdFor(s, 3, next, b, inWorld), 2); // the others are untouched
+    CHECK_EQ(OwnedIdFor(s, 3, next, a, inWorld), 3);
+    CHECK_EQ(OwnedIdFor(s, 3, next, c, inWorld), 4);
+    CHECK_EQ(OwnedIdFor(s, 3, next, d, inWorld), 0); // full: every slot's car is still in the world
+    gone = b;                                        // deleted by the game: its slot goes to the next car
+    CHECK_EQ(OwnedIdFor(s, 3, next, d, inWorld), 5);
+    CHECK_EQ(OwnedIdFor(s, 3, next, a, inWorld), 3);
+    CHECK(!ReleaseOwnedId(s, 3, b));                 // no id of its own any more
+    int ids = 0;
+    for (auto& x : s) if (x.iv) ++ids;
+    CHECK_EQ(ids, 3);
+}
+
 TEST(util_traffic_role_prefers_racer_over_traffic) {
     CHECK_EQ(TrafficRoleRank(0), 0);
     CHECK_EQ(TrafficRoleRank(1), 1);
