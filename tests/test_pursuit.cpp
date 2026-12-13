@@ -245,6 +245,13 @@ TEST(pursuit_backup_timer_moves_with_the_bars) {
     CHECK_NEAR(OwnGap(7), 1.3125f, 1e-4);
 }
 
+// our COOLDOWN meter: the other players' strips stack up from ours, a gap apart, none on it or under it
+TEST(pursuit_strips_above_our_cooldown) {
+    CHECK_EQ(StripUp(0, kBarGap), 0.f);
+    for (int k = 1; k <= 7; ++k)
+        CHECK_NEAR(StripUp(k - 1, kBarGap) - (StripUp(k, kBarGap) + kBarThinH), kBarGap, 1e-5);
+}
+
 TEST(pursuit_state_fields_round_trip) {
     th::NetFixture f(true);
     th::Connect();

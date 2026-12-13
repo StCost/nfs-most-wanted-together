@@ -56,14 +56,14 @@ The code is in `src/`:
 | `event.inl` | shared event start, roster, co-op rules (speedbreaker, no pause, restart sync) |
 | `coopwin.inl` | shared wins |
 | `bosshelper.inl` | rival races together: the partner's racer slot and the extra AI racer |
-| `pursuit.inl` | each player's own pursuit in one world of cops: their cops spot, ram and bust us, show on the minimap and radar; their bar under ours |
+| `pursuit.inl` | each player's own pursuit in one world of cops: their cops spot, ram and bust us, show on the minimap and radar; their bar under ours (above our COOLDOWN bar) |
 | `follow.inl` | going along to a Blacklist pursuit |
 | `nis.inl`, `story.inl` | cutscene skip voting, story movies and scenes |
 | `profile.inl` | the name you go by: your career profile's alias |
 | `weather.inl` | the same rain on both PCs |
 | `stream.inl` | world streaming around the other player |
 | `minimap.inl`, `worldmap.inl` | player blips |
-| `peerbar.inl` | the partner's pursuit strip: a copy of the game's own, under yours |
+| `peerbar.inl` | the partner's pursuit strip: a copy of the game's own, under yours (above your COOLDOWN bar) |
 | `marker.inl` | the partner's chevron over their car / at the screen edge |
 | `hud.inl` | F1: hide the minimap and the gauges |
 | `nativeui.cpp` | Together in the game's menus (Options and Main menu entries, the settings list, text entry, the profile box) |

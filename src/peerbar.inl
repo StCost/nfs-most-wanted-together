@@ -1,4 +1,4 @@
-// ---- the other players' pursuit bars: copies of the game's own BUSTED / EVADE strip, stacked under ours ----
+// ---- the other players' pursuit bars: copies of the game's own BUSTED / EVADE strip, stacked under ours (above our COOLDOWN bar) ----
 // (speed.exe 1.3; HUD_SingleRace.fng, 640x480 units, origin at the screen centre, +y down.)
 // The meter is drawn by PursuitBoard (Update 0x57AEE0; BustedMeter 0x568EB0 is an empty stub) with FEng
 // objects of the HUD package, all under one parent group (0xAB9C1D4D):
@@ -40,9 +40,9 @@ namespace PB {
                        sFadeIn = 0x5079C8F8, sFadeOut = 0x33113AC, sFlipIn = 0x13F51124;
     // Stacked under ours: only the moving strip (and its ticks), the label panel stays ours alone. With no chase
     // meter of our own up, the first copy shows whole, in our meter's place, and the others under it.
-    // Every count, the same even gaps; our backup timer moves down with them (pursuitutil.h)
+    // Every count, the same even gaps; our backup timer moves down with them (pursuitutil.h). Our COOLDOWN meter: above it
     constexpr float kFull = SharedPursuit::kBarFull, kThinH = SharedPursuit::kBarThinH, kGap = SharedPursuit::kBarGap;
-    using SharedPursuit::StripDown; using SharedPursuit::OwnGap; using SharedPursuit::BackupDown;
+    using SharedPursuit::StripDown; using SharedPursuit::StripUp; using SharedPursuit::OwnGap; using SharedPursuit::BackupDown;
     constexpr int kBars = MAX_PLAYERS - 1;  // every other player
     // [UI] NameTags: the strip's top (our meter's place) and the tags' room beside it (the track: x -108..108)
     // (measured on a 1080p shot: the track runs x -106.7..110.7, so the two sides differ)
@@ -58,9 +58,8 @@ namespace PB {
     // A player's strip: their car colour in place of green / red, and under our own meter thinner and dimmer
     // than it (the user: a name label didn't fit the game's style)
     constexpr float kThin = 0.5f, kDim = 0.6f;
-    // our COOLDOWN meter has its label panel UNDER the strip (y ~201..216; the chase meter's is above it): in our cooldown
-    // the copies go below that panel (12 Dec, the user: our cooldown covered the other players' strips)
-    constexpr float kCoolPanelDown = 17.f;
+    // our COOLDOWN meter has its label panel UNDER the strip (y ~201..216; the chase meter's is above it): in our
+    // cooldown the copies stack up from our strip instead (13 Dec, the user: above it, not under the panel)
     constexpr int kStripMax = 32;
 
     struct Bar {                                                // one copy of the meter
@@ -408,17 +407,17 @@ namespace PB {
             if (n && f != lastFlags) { lastFlags = f; LOG("Pursuit: player bars - our meter %d, chase meter %s, cooldown meter %s -> theirs %s",
                 own, meterHidden ? "hidden" : "up", !g.cool ? "not found" : coolHidden ? "hidden" : "up", gameHides ? "hidden (the game hides ours)" : "shown"); }
         }
-        // our chase meter, or our cooldown meter (the same place, HUD group 0x84A226EC) up: only the strips, under ours
+        // our chase meter, or our cooldown meter (the same place, HUD group 0x84A226EC) up: only the strips, under ours (our cooldown: above ours)
         bool ownUp = (own == 1 || own == 2 || own == 3) && !gameHides;
         int shown = !gameHides ? (n < g.nb ? n : g.nb) : 0;
         int first = ownUp ? 1 : 0;                  // the first copy's place in the stack
-        float gap = ownUp ? OwnGap(shown) : kGap;
-        float coolDown = ownUp && own == 2 ? kCoolPanelDown : 0.f;
-        float backup = ownUp ? BackupDown(shown, gap) : 0.f;             // the panel under the stack, as far as under ours
+        bool above = ownUp && own == 2;
+        float gap = ownUp && !above ? OwnGap(shown) : kGap;
+        float backup = ownUp && !above ? BackupDown(shown, gap) : 0.f;             // the panel under the stack, as far as under ours
         if (DEV_ON(g.forceBackup)) for (int i = 0; i < g.backupN; ++i) Want(g.backup[i], sFadeIn);   // test: shown
         if (DEV_ON(g.backupN && backup != g.loggedBackup)) {   // (dev builds only: the backup timer test reads it)
             g.loggedBackup = backup;
-            LOG("Pursuit: player bars - %d under ours, backup timer moved down %.1f", ownUp ? shown : 0, backup);
+            LOG("Pursuit: player bars - %d under ours, backup timer moved down %.1f", ownUp && !above ? shown : 0, backup);
         }
         for (int i = 0; i < g.backupN; ++i) MoveTo(g.backup[i], g.downBackup[i], backup);
         DWORD now = GetTickCount();
@@ -429,7 +428,8 @@ namespace PB {
             ShowGroup(b.c, on);
             if (!on) { b.shownAt = 0; b.kind = 0; continue; }
             float thin = ownUp || i > 0 ? kThin : 0.f;
-            MoveTo(b.c, b.down, StripDown(i + first, gap) + coolDown);
+            float at = above ? StripUp(i + first, gap) : StripDown(i + first, gap);
+            MoveTo(b.c, b.down, at);
             MakeVisible(b.c, 0);
             for (int k = 0; k < b.hideN; ++k) HideNow(b.hide[k]);   // (made visible above: the backup timer stays hidden)
             ShowLabels(b, thin == 0.f);
@@ -452,7 +452,7 @@ namespace PB {
                 bool left = (i % 2) == 0;
                 t.anchor = left ? Overlay::TagAnchor::Left : Overlay::TagAnchor::Right;
                 t.x = left ? -kTagXL : kTagXR;
-                t.y = kStripY + StripDown(i + first, gap) + coolDown + (thin ? kThinH : kFull) / 2;
+                t.y = kStripY + at + (thin ? kThinH : kFull) / 2;
                 float room = shown > 2 ? 2 * (kThinH + gap) - 1.f : 10.f;    // two rows between tags on one side
                 t.h = room < kTagH ? room : kTagH;
                 int a = -1;     // as see-through as the strip itself (dimmed when thin, the scripts' fades)

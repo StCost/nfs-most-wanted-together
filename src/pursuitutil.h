@@ -125,11 +125,13 @@ namespace SharedPursuit {
     // chase value on the wire (-100 busted .. +100 evade) is -value / 100.
     inline float Clamp(float f, float lo, float hi) { return !(f > lo) ? lo : f > hi ? hi : f; }
     inline float MeterV(int value) { return -Clamp((float)value, -100.f, 100.f) / 100.f; }
-    // The other players' strips stacked under our meter (peerbar.inl; HUD units, +y down, from our strip's top).
+    // The other players' strips stacked under our meter, or above our COOLDOWN meter (peerbar.inl; HUD units, +y down, from our strip's top).
     // Every count, the same even gaps (the strip is kFull high, a thin one kThinH).
     constexpr float kBarFull = 5.f, kBarThinH = 2.5f, kBarGap = 3.f;
     // the k-th strip under our meter's place (0: in it)
     inline float StripDown(int k, float gap) { return k > 0 ? kBarFull + gap + (k - 1) * (kBarThinH + gap) : 0.f; }
+    // the k-th thin strip ABOVE our meter's place (our COOLDOWN meter: its label panel is under the strip), up is minus
+    inline float StripUp(int k, float gap) { return k > 0 ? -k * (kBarThinH + gap) : 0.f; }
     // Our backup timer panel (top kBackupAt under our strip's top) moves down with the stack: it keeps its own
     // distance to the strip above it (1.10.10 moved it only once the stack reached it, so with one or two players
     // it sat between our strip and theirs). At most kBackupRoom (the bottom of the screen); the gaps shrink to fit,
