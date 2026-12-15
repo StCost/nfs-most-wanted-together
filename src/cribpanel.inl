@@ -157,7 +157,7 @@ namespace Crib {
         if (!FECopy::FindParent(top, nullptr, data, &row, 0) || !row) return;
         if (!FECopy::FindParent(top, nullptr, row, &src, 0) || !src) return;
         if (!FECopy::FindParent(top, nullptr, src, &srcParent, 0)) return;
-        if (pkg != g_pkg || src != g_src) { ForgetCards(); g_pkg = pkg; g_src = src; g_srcParent = srcParent; }
+        if (pkg != g_pkg || src != g_src) { ForgetCards(); g_pkg = pkg; g_src = src; g_srcParent = srcParent; g_buildFails = 0; }   // a new visit gets its own tries
         bool visible = !Hidden(src) && !Hidden(data);
         for (void* a = srcParent; visible && a; ) {
             visible = !Hidden(a);
@@ -179,6 +179,7 @@ namespace Crib {
                     LOG("Safehouse panel: could not copy the panel (try %d of %d)", g_buildFails, kMaxTries);
                     continue;
                 }
+                g_buildFails = 0;
                 LOG("Safehouse panel: panel %d added for %s", i + 1, e[i].name);
             }
             Show(c, src, true);

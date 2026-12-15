@@ -1032,7 +1032,7 @@ static void StartSyncTickImpl(bool connected) {
     if (g_stage != 1) g_rollFreezeUsed = false;
     if (g_stage == 1 && mode == 1 && !nis && !g_rollFreeze && !g_rollFreezeUsed && !g_holding && connected && g_cfg.startTogether &&
         parms && ((int(__thiscall*)(void*))0x5FAA20)(parms) == CoopRace::kTypePursuitChallenge &&
-        SlotComing(Net::PrimarySlot(), pr, hash)) {
+        SlotComing(Net::PrimarySlot(), pr, hash) && !(pr.valid && pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0]))) {
         int req = 0;
         if (Mem::Read(0x91CAE4, req)) {
             ++req; Mem::Write(0x91CAE4, req); g_rollFreeze = g_rollFreezeUsed = true; g_rollFreezeSince = now;
@@ -1476,7 +1476,7 @@ bool Game::InstallRestartSync() {
             if (PeerOutOfThisRun(from) && WeStillRace()) LOG("Race: %s restarted from their losing screen - we restart with them", from == Net::PrimarySlot() ? "the other player" : Net::SlotName(from));
             // the start hold freezes our grid (or the intro runs): an ERestartRace queued then crashed both
             // games (0x4E7D40, the intro's sound stream) - the peer is on its own new grid, our hold waits for it
-            if (g_holding || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
+            if (g_holding || g_rollFreeze || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
             g_restartFromPeer = true; g_restartFromPeerAt = 0;
             if (!TriggerRestart()) { g_restartFromPeer = false; LOG("Race: restart failed"); return; }
             g_peerRestart.Ran(from, GetTickCount());
@@ -1491,7 +1491,7 @@ static const char* DebugRestartSafe() {
         int mode = 0; CurrentParms(&mode);
         if (Game::GameFlowState() != 6 || mode != 1) return "not racing";
         if (LocalBustedThisRun()) return "busted - the race-over menu is up, use its Restart (a queued restart crashes there)";
-        if (g_holding || NisActive()) return "on the held grid / intro - a restart now crashes (0x4E7D40)";
+        if (g_holding || g_rollFreeze || NisActive()) return "on the held grid / intro - a restart now crashes (0x4E7D40)";
         return TriggerRestart() ? "restarting the race" : "restart failed";
     } __except (EXCEPTION_EXECUTE_HANDLER) { return "exception"; }
 }

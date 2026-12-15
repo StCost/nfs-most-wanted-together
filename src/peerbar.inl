@@ -313,6 +313,7 @@ namespace PB {
             if (thin != b.thin) SetHeight(o, thin ? b.stripH[i] * thin : b.stripH[i]);
             // (our own alpha only when thin or just back: the scripts' fades and pulses are left alone otherwise)
             int a = thin ? (int)(b.stripA[i] * kDim) : b.thin ? b.stripA[i] : *(int*)(Data(o) + 0x0C);
+            if (o == b.seg[2] && b.kind == 2) a = 0;   // their cooldown has no middle mark (a thin strip's dim must not bring it back)
             if (col && IsSeg(b, o)) ((void(__cdecl*)(void*, uint32_t))0x5157E0)(o, ((uint32_t)a << 24) | col);   // FEngSetColor
             else if (!col && b.tinted && IsSeg(b, o)) {   // no colour of theirs (yet): the game's own again (not the cooldown blue)
                 memcpy(Data(o), b.stripRgb[i], 12); *(int*)(Data(o) + 0x0C) = a; Dirty(o);
