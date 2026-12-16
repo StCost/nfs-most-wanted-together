@@ -270,6 +270,7 @@ namespace {
     int      g_spawnFails = 0;
     DWORD    g_nextSpawnTry = 0;            // backoff between spawn attempts
     void*    g_replacedRacer = nullptr;            // racer built as the peer's car by the factory hook
+    DWORD    g_raceOverAt = 0;                       // when the last event ended: their racer goes back to the game 2 s later
     bool     g_racerReplacedThisLoad = false;
     DWORD    g_ghostYieldUntil = 0;            // event start: our copy of their car may be removed for room
     // that window still open; cleared once it ends (an old value would read as open again when the tick count wraps)
@@ -1569,6 +1570,7 @@ static void* __cdecl hk_VehicleConstruct(SimParam p) {
             g_replacedRacer = ((FindFn)Addr::UCOM_Find)(object, 0x4040E0);
         }
         if (g_replacedRacer) KeepCar(g_replacedRacer);
+        g_raceOverAt = 0;                  // a new race's racer (its event hash comes a moment later)
         LOG("Race: AI racer built as peer car (key %08X) -> %p", vp->carType, g_replacedRacer);
         g_peerSlotValid = vp->initialPos && Mem::SafeRead(vp->initialPos, g_peerSlot, sizeof(g_peerSlot)) &&
                           NetUtil::FiniteWithin(g_peerSlot, 3, NetUtil::MAX_POS) &&
@@ -2668,18 +2670,35 @@ static void GhostModelCheck() {
     }
 }
 
-void Game::UpdateExtras() { if (g_ok) ExtrasTick(); }
-
-std::string Game::UpdateGhost(const Net::Snapshot& latest, const Net::Snapshot& prev, bool enabled) {
-    if (!g_ok) return "game not recognised";
+void Game::UpdateExtras() {
+    if (!g_ok) return;
+    // (here, not in UpdateGhost: that runs only while linked, and a race can end after they left)
     {   // an event is over: the next one (started from free roam, no world load) builds their racer again.
         // (Only reset on a world load, the next event kept "already built" and raced a plain AI in their
         //  slot - an extra opponent - while their car was spawned beside the race.)
-        static uint32_t lastEv = 0;
+        static uint32_t lastEv = 0; static void* raced = nullptr;
         uint32_t ev = CurrentEventHash();
-        if (lastEv && !ev) g_racerReplacedThisLoad = false;
+        if (lastEv && !ev) { g_racerReplacedThisLoad = false; g_raceOverAt = GetTickCount() | 1; raced = g_replacedRacer; }
+        if (ev) g_raceOverAt = 0;
         lastEv = ev;
+        // Their racer goes back to the game once the race is over, as for the 3rd player on: the game clears
+        // the race's cars, and one we kept was taken again minutes later - invisible and with no collision.
+        if (g_raceOverAt && (int)(GetTickCount() - g_raceOverAt) > 2000 && GameFlowState() == 6) {
+            g_raceOverAt = 0;
+            if (raced && raced == g_replacedRacer) {
+                LOG("Race: over - their racer %p goes back to the game, their car is built again", raced);
+                if (g_ghost == raced) ReleaseGhost();
+                if (IsVehicle(raced) && ListContains(-1, raced)) SetCollisions(raced, false);
+                ForgetCar(raced); g_replacedRacer = nullptr;
+            }
+            raced = nullptr;
+        }
     }
+    ExtrasTick();
+}
+
+std::string Game::UpdateGhost(const Net::Snapshot& latest, const Net::Snapshot& prev, bool enabled) {
+    if (!g_ok) return "game not recognised";
     char buf[256] = "";
     if (!UpdateGhostSafe(latest, prev, enabled, buf, sizeof(buf))) {
         LOG("UpdateGhost: exception - releasing ghost");
