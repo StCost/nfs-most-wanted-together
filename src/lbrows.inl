@@ -19,7 +19,7 @@ namespace {
 namespace LbRows {
     constexpr uint32_t kGroup = 0x5ED609A1;
     constexpr uint32_t kData1 = 0x2AF89FD7, kPlace1 = 0x4183E0A1, kIcon1 = 0x51F5B673, kBack1 = 0x4FDDD64C;
-    constexpr uint32_t sInit = 0x1744B3, sHide = 0x16A259, sLit = 0x249DB7B7, sFadeOut = 0x33113AC;
+    constexpr uint32_t sInit = 0x1744B3, sHide = 0x16A259, sLit = 0x249DB7B7, sRollOut = 0x33113AC, sRollIn = 0x5079C8F8;   // the data text's scripts at the name <-> value switch (Update 0x58C1E6 / 0x58C23C): the roll out (squashed to a line) and in ("Appear", up from 10 below), 160 ms each
     constexpr uint32_t kPanels[3] = { 0xEA903012, 0x3F8644CA, 0xD60FC075 };
     // the HUD dump (HUD_SingleRace.fng): the group at (23,-173) in its parent, the panels at y -82 / -47 / -11.8;
     // absolute: the 4th row's bottom -80.2, the panels' -44.9..-12.9, -9.9..22.1, 25.3..57.3, the tach from 71
@@ -61,7 +61,7 @@ namespace LbRows {
     float PosY(void* o) { return *(float*)(Data(o) + 0x20); }     // data +0x1C: the position (x, y, z)
     bool Near(float a, float b) { return a - b < 0.6f && b - a < 0.6f; }
     bool Hidden(void* o) {
-        return (*(uint32_t*)(B(o) + 0x1C) & 1) || ScriptIs(o, sHide) || ScriptIs(o, sFadeOut);
+        return (*(uint32_t*)(B(o) + 0x1C) & 1) || ScriptIs(o, sHide) || ScriptIs(o, sRollOut);
     }
     void SetShown(Row& r, bool on) {
         if (r.shown == on) return;
@@ -238,7 +238,7 @@ namespace LbRows {
         // Its hidden bit is set too while the rows show (slot 2, fix3), so the game's first row (+0x234) decides.
         int why = 0; void* row1 = nullptr;
         Mem::Read((uintptr_t)w + 0x234, row1);
-        if (grp) why = (*(uint32_t*)(B(grp) + 0x1C) & 1) | (ScriptIs(grp, sHide) ? 2 : 0) | (ScriptIs(grp, sFadeOut) ? 4 : 0);
+        if (grp) why = (*(uint32_t*)(B(grp) + 0x1C) & 1) | (ScriptIs(grp, sHide) ? 2 : 0) | (ScriptIs(grp, sRollOut) ? 4 : 0);
         bool rowUp = row1 && Sane(row1) && !(*(uint32_t*)(B(row1) + 0x1C) & 1);
         if (!rowUp) why |= 8;
         bool listUp = grp && count > 1 && rowUp;
@@ -288,6 +288,8 @@ namespace LbRows {
         int rows = Standings::kRows + fit;
         uint8_t gap = 0; Mem::Read((uintptr_t)w + 0x22C, gap);      // the game's rows show the gaps now (every 90 frames)
         void* ourRi = g_localPlace > 0 ? RacerAt(rs, g_localPlace) : nullptr;
+        int untilSwitch = 1; Mem::Read((uintptr_t)w + 0x228, untilSwitch);   // the game's count to the next switch: 0 = fading out
+        bool flipped = g.lastGap != 0xFF && gap != g.lastGap;
         for (int i = 0; i < g.nc * Standings::kRows; ++i) {
             Row& r = g.row[i];
             bool on = i < fit;
@@ -295,6 +297,10 @@ namespace LbRows {
             if (!on) continue;
             int place = Standings::RowPlace(Standings::kRows + i, racers, g_localPlace, rows);
             Fill(r, rs, place, place == g_localPlace, gap != 0, ourRi, gap != g.lastGap ? Standings::kRows + i + 1 : 0);
+            // the game's rows roll their text out, switch, and roll the new one in; ours did switch in place
+            if (flipped) { if (r.data) ((void(__cdecl*)(void*, uint32_t, bool))0x514D10)(r.data, sRollIn, true); }
+            else if (untilSwitch <= 0) Want(r.data, sRollOut);
+            else if (r.data && ScriptIs(r.data, sRollOut)) Want(r.data, sRollIn);   // (a row not there at the switch itself)
         }
         g.lastGap = gap;
         if (fit != g.shown) LOG("Race: standings - %d racers, %d rows (panels down %.1f)", racers, rows, shift);
