@@ -316,10 +316,14 @@ void Game::HornTick(bool linked) {
 
     // theirs: from their car (HornPositional: the direction too, not only the distance)
     float lp[2] = {}, ld[2] = { 1, 0 };
-    bool frame = ListenerFrame(lp, ld);
+    bool frame = false, asked = false;
+    auto listener = [&] {   // read once, and only while a horn needs it (or the trace runs)
+        if (asked) return;
+        asked = true; frame = ListenerFrame(lp, ld);
+    };
     // ahead / right of the listener in the world plane (the game's azimuth: +0x4000 = the view turned -90 deg)
-    const float lf[3] = { ld[0], ld[1], 0 }, lr[3] = { ld[1], -ld[0], 0 };
-    if (g_hornTrace) {   // once in a while: is the conversion right? (the camera should sit near our car)
+    if (g_hornTrace) {
+        listener();   // once in a while: is the conversion right? (the camera should sit near our car)
         static DWORD lastCheck = 0;
         if (now - lastCheck > 3000) {
             lastCheck = now; float mw[2]; PhysToWorld2(me, mw);
@@ -339,6 +343,8 @@ void Game::HornTick(bool linked) {
             float dx = snap->s.pos[0] - me[0], dy = snap->s.pos[1] - me[1], dz = snap->s.pos[2] - me[2];
             d = sqrtf(dx * dx + dy * dy + dz * dz);
             vol = HU::Volume(d);
+            listener();
+            const float lf[3] = { ld[0], ld[1], 0 }, lr[3] = { ld[1], -ld[0], 0 };
             float sw[2]; PhysToWorld2(snap->s.pos, sw);
             const float to[3] = { sw[0] - lp[0], sw[1] - lp[1], 0 };
             v.azimuth = frame && g_cfg.hornPositional ? HU::Azimuth(lf, lr, to) : 0;

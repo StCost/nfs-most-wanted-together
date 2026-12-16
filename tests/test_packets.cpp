@@ -2,6 +2,7 @@
 // the real Net::Send* serializers on one "PC" (host role), then feeds them to the packet handler
 // of the other (client role) and checks what the game layer's callbacks receive.
 #include "net_helpers.h"
+#include "../src/tiresutil.h"
 #include <limits>
 
 using namespace th;
@@ -599,4 +600,31 @@ TEST(packets_cribstats_round_trip_and_validation) {
     CribStatsPacket bad; memcpy(&bad, d[0].data(), sizeof(bad)); bad.pct = 200;
     InjectRaw(&bad, sizeof(bad));
     CHECK_EQ(g_csCalls, 1);
+}
+
+// ---- flat tyres --------------------------------------------------------------------------------
+namespace { int g_ty[3]; int g_tyCalls = 0; }
+TEST(packets_tires_round_trip_and_validation) {
+    uint8_t t[4] = { 0, 1, 0, 2 };
+    uint8_t s = Tires::Pack(t);
+    for (int i = 0; i < 4; ++i) CHECK_EQ(Tires::Get(s, i), t[i]);
+    CHECK(Tires::Valid(s));
+    CHECK(!Tires::Valid(3));
+    CHECK(Tires::Newer(5, 100, false));
+    CHECK(Tires::Newer(100, 100, true));
+    CHECK(!Tires::Newer(99, 100, true));
+    CHECK(Tires::Newer(5, 4294967000u, true));   // the tick counter wrapping
+    Datagrams d = SerializeOnHost([s] { Net::SendTires(s, 1234); });
+    REQUIRE(d.size() == 1);
+    CHECK_EQ(d[0].size(), sizeof(TiresPacket));
+    NetFixture client(false);
+    Connect("Host");
+    g_tyCalls = 0;
+    Net::OnTires = [](int slot, uint8_t state, uint32_t stamp) { ++g_tyCalls; g_ty[0] = slot; g_ty[1] = state; g_ty[2] = (int)stamp; };
+    DeliverToClient(d);
+    REQUIRE(g_tyCalls == 1);
+    CHECK_EQ(g_ty[1], (int)s); CHECK_EQ(g_ty[2], 1234);
+    TiresPacket bad; memcpy(&bad, d[0].data(), sizeof(bad)); bad.state = 0xFF;
+    InjectRaw(&bad, sizeof(bad));
+    CHECK_EQ(g_tyCalls, 1);
 }

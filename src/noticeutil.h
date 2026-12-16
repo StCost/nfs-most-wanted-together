@@ -68,7 +68,5 @@ namespace Notice {
     }
     // true once when `now` goes from false to true
     inline bool Rose(bool& was, bool now) { bool r = now && !was; was = now; return r; }
-    // our tyres: how many are punctured now vs before; a new puncture (count up) is a spike hit
-    inline bool NewPuncture(int& before, int now) { bool r = now > before; before = now; return r; }
     inline bool SpikeHeld(uint32_t nowMs, uint32_t hitMs, bool haveHit) { return haveHit && nowMs - hitMs < SpikeHoldMs; }
 }

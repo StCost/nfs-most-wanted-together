@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "net.h"
+#include "tiresutil.h"
 #include <vector>
 #include <algorithm>
 #include "netutil.h"
@@ -117,7 +118,7 @@ namespace {
     // what the players' games share with the whole group through the host
     bool Grouped(uint8_t type) {
         switch (type) {
-        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS:
+        case PKT_FOLLOW: case PKT_ROADBLOCK: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS: case PKT_TIRES:
         case PKT_RESTART: case PKT_NISSKIP: return true;
         default: return false;
         }
@@ -312,7 +313,7 @@ namespace {
         if (len < (int)sizeof(PacketHeader)) return true;
         switch (((const PacketHeader*)data)->type) {
         case PKT_HELLO: case PKT_STATE: case PKT_PING: case PKT_BYE: case PKT_CAR: case PKT_CARPART:
-        case PKT_WEATHER: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS:
+        case PKT_WEATHER: case PKT_BREAKER: case PKT_RACERDROP: case PKT_CRIBSTATS: case PKT_TIRES:
         case PKT_EVENT: case PKT_ROSTER: case PKT_RACERNAME: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACEPROG:
         case PKT_FOLLOW: case PKT_ROADBLOCK: return false;
         default: return true;
@@ -812,6 +813,13 @@ namespace {
             if (Net::OnCribStats) Net::OnCribStats(PacketSlot(), p->pct, p->bounty, p->cash);
             break;
         }
+        case PKT_TIRES: {
+            if (len < (int)sizeof(TiresPacket)) return;
+            const TiresPacket* p = (const TiresPacket*)buf;
+            if (!Tires::Valid(p->state)) return;
+            if (Net::OnTires) Net::OnTires(PacketSlot(), p->state, p->stamp);
+            break;
+        }
         case PKT_BREAKER: {
             if (len < (int)sizeof(BreakerPacket)) return;
             const BreakerPacket* p = (const BreakerPacket*)buf;
@@ -1043,7 +1051,7 @@ namespace {
         case PKT_CARHIT: case PKT_CARHOLD:      // host: about our own cars - handled as the primary client's
         case PKT_EVENT: case PKT_ROSTER:        // host: an event this player started (we join it and invite the rest)
         case PKT_FOLLOW: case PKT_ROADBLOCK:    // host: the group's (relayed above)
-        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACERDROP: case PKT_CRIBSTATS:
+        case PKT_BREAKER: case PKT_RESTART: case PKT_NISSKIP: case PKT_RACERDROP: case PKT_CRIBSTATS: case PKT_TIRES:
             if (g_cfg.isHost) { g_extraFrom = k; Dispatch(buf, len, from); g_extraFrom = 0; }
             break;
         default: break;   // the extra players don't run traffic for the others
@@ -1617,6 +1625,10 @@ int  Net::PlayerCount() {
 }
 static bool ExtraSlot(int k) { return k >= 1 && k < MAX_PLAYERS && k != Net::PrimarySlot() && k != Net::SelfSlot(); }
 bool Net::ExtraConnected(int k) { return ExtraSlot(k) && g_rem[k].used; }
+uint32_t Net::SlotSince(int k) {
+    if (k == Net::PrimarySlot()) return g_stats.connected ? g_stats.connectedTick : 0;
+    return Net::ExtraConnected(k) ? g_rem[k].connectedTick : 0;
+}
 bool Net::ExtraBecamePrimary(int k) { return k >= 0 && k < MAX_PLAYERS && g_becamePrimary[k] && Tick32() - g_becamePrimaryAt[k] < 2000; }
 const char* Net::ExtraName(int k) { return Net::ExtraConnected(k) ? g_rem[k].name.c_str() : ""; }
 int Net::ExtraPingMs(int k) { return Net::ExtraConnected(k) ? g_rem[k].pingMs : -1; }
@@ -1793,6 +1805,7 @@ void Net::Test_Reset() {
     Net::OnTraffic = nullptr; Net::OnTrailers = nullptr; Net::OnEvent = nullptr; Net::OnRoster = nullptr;
     Net::OnRacerName = nullptr; Net::OnRestart = nullptr; Net::OnNisSkip = nullptr; Net::OnRoadblock = nullptr;
     Net::OnFollow = nullptr; Net::OnBreaker = nullptr; Net::OnRacerDrop = nullptr; Net::OnCribStats = nullptr;
+    Net::OnTires = nullptr;
     g_extraFrom = g_relayFrom = 0;
     g_gridSlotEvent = g_gridSlotTick = 0; memset(g_gridSlot, 0, sizeof(g_gridSlot)); g_gridSlotRacer = false;
     Net::LocalClockMs = &Net::NowMs;
@@ -1933,6 +1946,14 @@ void Net::SendCribStats(int pct, int bounty, int cash) {
     CribStatsPacket p{};
     FillHeader(p.h, PKT_CRIBSTATS);
     p.pct = (uint8_t)pct; p.bounty = bounty; p.cash = cash;
+    SendRaw(&p, sizeof(p));
+}
+void (*Net::OnTires)(int, uint8_t, uint32_t) = nullptr;
+void Net::SendTires(uint8_t state, uint32_t stamp) {
+    if (!g_stats.connected) return;
+    TiresPacket p{};
+    FillHeader(p.h, PKT_TIRES);
+    p.stamp = stamp; p.state = state;
     SendRaw(&p, sizeof(p));
 }
 void (*Net::OnBreaker)(const float*, float) = nullptr;

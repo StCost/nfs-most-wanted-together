@@ -35,7 +35,8 @@ namespace {
     void FollowSenderTick(void* me) {
         static DWORD dialogAt = 0, jumpAt = 0; static float last[3], jumpTo[3]; static bool haveLast = false; static float jumpDist = 0;
         DWORD now = GetTickCount();
-        if (FEScreens::IsPushed("InGameDialog.fng")) dialogAt = now;
+        static uint32_t nextLook = 0;
+        if (Tick::Every(now, nextLook, 100) && FEScreens::IsPushed("InGameDialog.fng")) dialogAt = now;
         void* rb = RigidBodyOf(me);
         if (!rb) { haveLast = false; return; }
         const float* p = RB_GetVec(rb, RB_GetPosition);

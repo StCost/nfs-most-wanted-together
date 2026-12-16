@@ -40,6 +40,7 @@ enum PacketType : uint8_t {
     PKT_BUBBLE  = 31,   // host -> client: whose traffic it shows (BubblePacket); client -> host: "I do traffic bubbles"
     PKT_XFWD    = 32,   // client -> host: a traffic / trailer packet for another client (FwdPacket + the packet)
     PKT_RACERDROP = 33, // "these AI racer slots got no car here (car memory full)": every game knocks them out
+    PKT_TIRES = 35,     // the sender's flat tyres, when they change (grouped: the host relays it)
     PKT_CRIBSTATS = 34, // the sender's career completion / bounty / cash for the others' safehouse panel (grouped: the host relays it)
 };
 
@@ -304,6 +305,12 @@ struct RacerDropPacket {
     uint16_t slots;        // bit n: GRacerInfo slot n
     uint16_t spare;
 };
+struct TiresPacket {
+    PacketHeader h;
+    uint32_t stamp;        // the sender's tick count at this send
+    uint8_t  state;        // tiresutil.h: two bits per tyre
+    uint8_t  pad[3];
+};
 struct CribStatsPacket {
     PacketHeader h;
     int32_t  bounty, cash;
@@ -359,7 +366,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 34;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 35;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -379,6 +386,7 @@ constexpr uint16_t COOP_VERSION = 34;   // 18: shared pursuits (CarState heat100
                                         // 32: CarState pad2[1] horn bit
                                         // 33: CarState pad2[1] spikes-hit bit, pursuitFlags escaped bit 16 (spiked / busted / escaped notices for the others)
                                         // 34: PKT_CRIBSTATS (career %, bounty, cash for the safehouse panel)
+                                        // 35: PKT_TIRES (flat tyres)
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
@@ -483,6 +491,8 @@ namespace Net {
     extern void (*OnBreaker)(const float* pos, float radius);
     void SendRacerDrop(uint32_t eventHash, uint16_t slots);    // sent 3 times (knocking out twice is harmless)
     extern void (*OnRacerDrop)(uint32_t eventHash, uint16_t slots);
+    void SendTires(uint8_t state, uint32_t stamp);              // our flat tyres (grouped, relayed by the host)
+    extern void (*OnTires)(int slot, uint8_t state, uint32_t stamp);
     void SendCribStats(int pct, int bounty, int cash);           // the group's safehouse panels (grouped, relayed by the host)
     extern void (*OnCribStats)(int slot, int pct, int bounty, int cash);
     extern void (*OnFollow)(const float* pos, const float* fwd, const float* right, const float* quat);
@@ -513,6 +523,7 @@ namespace Net {
     int  MaxPlayers();            // host: its MaxPlayers; client: what the host told us (8 before that)
     int  PlayerCount();           // connected players counting us
     bool ExtraConnected(int slot);
+    uint32_t SlotSince(int slot);   // tick the slot's current player connected; 0: nobody there
     bool ExtraBecamePrimary(int slot);                // host: that player just took the primary's place (2 s)
     const char* ExtraName(int slot);                  // "" if none
     int ExtraPingMs(int slot);                        // host: round trip to that player (-1 unknown)

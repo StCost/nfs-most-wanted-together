@@ -19,6 +19,7 @@
 #include "opponentsutil.h"
 #include "standingsutil.h"
 #include "hornutil.h"
+#include "tiresutil.h"
 #include "mem.h"
 #include "log.h"
 #include "config.h"
@@ -470,8 +471,9 @@ std::string Game::DebugNosHeld() { g_debugNosHeld = !g_debugNosHeld; return g_de
 #else
 static const bool g_debugNosHeld = false;
 #endif
+static bool g_nosPressing = false;
 static void AutopilotNos(void* iv, void* hai) {
-    static bool pressing = false;
+    bool& pressing = g_nosPressing;
     static DWORD holdUntil = 0, coolUntil = 0, lastLog = 0;
     void* in = Find(iv, 0x403F90 /*IInput*/);
     if (!in) return;
@@ -547,8 +549,9 @@ static void FinishAutopilotTickImpl() {
 }
 // [Debug] AutoPilot=1: switch the autopilot on whenever we're driving in free roam or a race.
 void Game::AutopilotTick() {
-    if (g_ok && !g_cfg.autoPilot) { __try { FinishAutopilotTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
-    if (g_ok && GameFlowState() == 6 && !NisActive()) {
+    static uint32_t nextFinish = 0;
+    if (g_ok && !g_cfg.autoPilot && Tick::Every(GetTickCount(), nextFinish, 100)) { __try { FinishAutopilotTickImpl(); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    if (g_ok && (g_nosPressing || (g_cfg.autoPilotNos && g_apByUs)) && GameFlowState() == 6 && !NisActive()) {
         __try {
             void* iv = LocalVehicle();
             if (IsVehicle(iv)) AutopilotNos(iv, Find(iv, 0x403770));
@@ -1138,6 +1141,7 @@ static void ApplyPlayerHit(const float* dv, const float* lp, const float* myVel,
     else LOG("Collision: hit by %s, pushed by %.0f km/h", who, mag * k * 3.6f);
 }
 static void InstallRoadblockSync();
+static void InstallTireSync();      // tires.inl
 static void InstallBudgetLog();
 static void InstallLeaderBoardRows();   // lbrows.inl
 static void ForgetNoPerpLogged();       // pursuit.inl: a new world - its cars are new
@@ -1613,6 +1617,7 @@ bool Game::InstallVehicleFactoryHook() {
     InstallBossHelper();
     InstallRivalGate();
     InstallRoadblockSync();
+    InstallTireSync();
     Net::OnHit = [](const float* dv) {
         if (!g_coopLinked) return;
         __try {
@@ -1731,6 +1736,7 @@ void Game::SetDataDir(const char* dir) { strncpy_s(g_dataDir, dir, _TRUNCATE); }
 #include "rivalgate.inl"
 #include "roadblock.inl"
 #include "horn.inl"
+#include "tires.inl"
 
 // A racer still in the race here (not finished, not out) is knocked out. False: nothing done.
 static bool KnockOutRacingRacer(void* iv) {
@@ -1836,7 +1842,7 @@ void Game::ReleaseGhost() {
             // Only touch the car if the game still owns it (it may have been destroyed after a race).
             if (GameFlowState() == 6 && ListContains(g_ghostList, g_ghost)) {
                 if (g_ghostKind == GK_SPAWNED) KillVehicle(g_ghost); // our own car: remove it
-                else SetCollisions(g_ghost, true);                 // borrowed car: give it back
+                else { SetCollisions(g_ghost, true); ClearTires(g_ghost); }   // borrowed car: give it back
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
         __try {
@@ -1912,7 +1918,8 @@ static void HostGridSlotTick(const Net::Snapshot& latest) {
     if (again && g_clientSlotEvent && g_clientSlotEvent == ev) { sendUntil = now + 60000; nextSend = 0; }
     lastRestart = restart;
     if (!ev) return;
-    if (!g_clientSlotEvent) {
+    static uint32_t nextLook = 0;
+    if (!g_clientSlotEvent && Tick::Every(now, nextLook, 100)) {
         bool fromRacer = g_ghostKind == GK_RACER && g_ghost == g_replacedRacer && g_peerSlotValid;
         float along = 0.f, side = 0.f; int n = 0;
         // decided on our first frame on the grid (intro over), standing, with them in this event. It used to
@@ -1955,7 +1962,7 @@ static void HostGridSlotTick(const Net::Snapshot& latest) {
             }
             float racerD = NetUtil::Dist3(lp, g_peerSlot), freeD = haveFree ? NetUtil::Dist3(lp, freeSlot) : 1e9f;
             if (taken || (haveFree && freeD + 1.f < racerD) || !(racerD < 40.f)) {
-                static uint32_t rejectLoggedFor = 0;   // this runs every frame until a slot is decided
+                static uint32_t rejectLoggedFor = 0;   // this runs again and again until a slot is decided
                 if (rejectLoggedFor != ev) {
                     rejectLoggedFor = ev;
                     LOG("Start: the slot our race gave the client's racer is %.1f m from us%s - %s", racerD,
@@ -2010,6 +2017,8 @@ static void HostExtraSlotsTick() {
         if (slotEv[k] == ev && Tick::Before(now, sendUntil[k]) && Tick::Due(now, nextSend[k])) {
             Net::SendGridSlotTo(k, ev, slot[k]); nextSend[k] = now + 500;
         }
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(now, nextLook, 100)) return;
     // decided on a standing grid (as the client's), after the client's slot when they race with us
     if (!Game::GridReadyNow()) {
         void* rs = nullptr; int mode = 0;
@@ -2604,9 +2613,12 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
     }
 
     const char* offWhy = !g_cfg.ghostCollisions ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
-    sprintf_s(out, outLen, "%s  jitter %.1fmm  extrap %.0fms  dist %.0fm  err %.1fm  coll %s%s", g_ghostName, g_jitterMm, g_extrapMs, sep, err,
-              g_ghostCollide ? "on" : "off",
-              g_ghostCollide ? "" : offWhy);
+    static char text[256] = ""; static uint32_t nextText = 0;   // the overlay reads it 5 times a second
+    if (Tick::Every(GetTickCount(), nextText, 200))
+        sprintf_s(text, "%s  jitter %.1fmm  extrap %.0fms  dist %.0fm  err %.1fm  coll %s%s", g_ghostName, g_jitterMm, g_extrapMs, sep, err,
+                  g_ghostCollide ? "on" : "off",
+                  g_ghostCollide ? "" : offWhy);
+    strncpy_s(out, outLen, text, _TRUNCATE);
     (void)prev;
 #undef RET
 }

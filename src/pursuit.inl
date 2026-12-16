@@ -615,20 +615,6 @@ static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     void* me = here ? meAll : nullptr;
     void* pursuit = here ? pursuitAll : nullptr;
 
-    // Our own spike hit: a new punctured tyre (ISpikeable 0x68CC70 holds a byte per tyre at +0x1C, set by
-    // DamageRacer::Puncture 0x69C730, which SpikeStrip::OnCollide calls). The others get it in CarState::pad2[1]
-    {
-        static void* lastCar = nullptr; static int before = 0;
-        int n = 0;
-        if (void* sp = meAll ? Find(meAll, 0x68CC70) : nullptr) {
-            for (int i = 0; i < 4; ++i) if (PRead<uint8_t>(sp, 0x1C + i)) ++n;
-        }
-        if (meAll != lastCar) { lastCar = meAll; before = n; }          // another car: not a hit
-        if (Notice::NewPuncture(before, n)) {
-            g_spikeHitAt = now; g_spikeHave = true;
-            LOG("Spikes: our tyre was punctured (%d of 4) - the others get the notice", n);
-        }
-    }
     // "<name> got busted" / "<name> hit spikes" / "<name> escaped the cops" for every OTHER player's event (never our own: the one it
     // happens to sees no notice)
     static bool wasBusted[MAX_PLAYERS] = {}, wasSpike[MAX_PLAYERS] = {}, wasCool[MAX_PLAYERS] = {};
@@ -892,12 +878,18 @@ static void PeerBarTickImpl(bool connected, const Net::Snapshot& peer) {
     // (1.8.0 asked FEScreens::ListAll for exactly the plain HUD - never true in a pursuit, so it never showed)
     const char* why = forced ? nullptr : !connected || !g_coopLinked ? "not linked"
                     : !n ? "nobody is chased here" : nullptr;
-    if (!why) why = Game::GameFlowState() != 6 || !LocalVehicle() ? "not in the world" : NisActive() ? "a cutscene"
-                    : g_sp.localBusted ? "we are busted"
-                    : !FEScreens::IsPushed("HUD_SingleRace.fng") ? "no HUD"
-                    : GameHudOff() ? "the game's HUD is off (look-back)"
-                    : FEScreens::InGameMenuOpen() ? "a menu is open"
-                    : nullptr;
+    if (!why && (Game::GameFlowState() != 6 || !LocalVehicle())) why = "not in the world";
+    if (!why) {   // asked 10 times a second; the bars themselves are written every frame (the game redraws its HUD)
+        static const char* seen = nullptr; static uint32_t nextLook = 0;
+        if (Tick::Every(GetTickCount(), nextLook, 100))
+            seen = NisActive() ? "a cutscene"
+                 : g_sp.localBusted ? "we are busted"
+                 : !FEScreens::IsPushed("HUD_SingleRace.fng") ? "no HUD"
+                 : GameHudOff() ? "the game's HUD is off (look-back)"
+                 : FEScreens::InGameMenuOpen() ? "a menu is open"
+                 : nullptr;
+        why = seen;
+    }
     if (why && strcmp(why, lastWhy)) { lastWhy = why; if (n) LOG("Pursuit: the other players' bars not shown - %s", why); }
     if (why) n = 0;
     int own = 0;                         // our own meter on screen: 1 the chase, 2 the cooldown, 3 the chase + backup timer

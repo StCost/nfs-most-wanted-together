@@ -170,6 +170,8 @@ namespace {
         bool     racer = false; // a race opponent of the host: drives one of our own racers (no spawn)
         uint32_t wid = 0;       // racer: world id of our racer it drives (a new race may build another car at that address)
         double   unboundSince = 0;   // racer: local ms since it waits for one of our racers
+        uint32_t nextTry = 0;        // tick of the next bind / spawn attempt (10 a second)
+        bool     waitPlace = false;  // its copy waits for a place out of view (counted in the handover line)
         bool     bound = false; // in a race: iv is one of OUR OWN traffic cars following the host's car
                                 // (never killed, its AI is left alone: unbinding just lets it drive on)
         char     name[31] = {};  // its display name on the host (race opponents)
@@ -1061,6 +1063,8 @@ namespace {
     constexpr DWORD RETIRED_COP_MS = 6000;
     bool CarShouldStay(void* iv);                    // below: either player can still see it
     int TickRetired(const NetUtil::CamView& cam) {
+        static uint32_t nextLook = 0;
+        if (!Tick::Every(GetTickCount(), nextLook, 100)) return 0;
         int removed = 0, inWorld = 0;
         Mem::Read(0x92CD24, inWorld);                  // cars in the world (budget.inl CarCountAddr)
         bool tight = inWorld >= CopyCarLimit() - 3;
@@ -1687,7 +1691,7 @@ static int MaintainMirrors(double now) {
             // bind to one of our own AI racers - the same racer slot and role (1.8+ hosts send them), else the
             // same model, else (after a moment) any free one - switch its AI off and drive it. The peer ghost /
             // factory peer racer is never a candidate.
-            if (!m.iv && m.n) {
+            if (!m.iv && m.n && Tick::Every(GetTickCount(), m.nextTry, 100)) {
                 if (!m.unboundSince || m.unboundSince > now) m.unboundSince = now;
                 void** b = nullptr;
                 int cnt = ListSize(VL_AIRACERS, &b);
@@ -1733,13 +1737,19 @@ static int MaintainMirrors(double now) {
                 // the game keeps this pointer after the mirror is gone: point it at a buffer per racer slot
                 static char names[16][32];
                 int slot = RacerSlotOfInfo(ri);
-                if (slot >= 0) { memcpy(names[slot], m.name, sizeof(m.name)); names[slot][sizeof(m.name)] = 0; const char* nm = names[slot]; Mem::Write((uintptr_t)ri + 0x08, nm); }
+                const char* cur = nullptr;   // written only when the game's pointer or the name differs
+                if (slot >= 0 && (!Mem::Read((uintptr_t)ri + 0x08, cur) || cur != names[slot] || memcmp(names[slot], m.name, sizeof(m.name)))) {
+                    memcpy(names[slot], m.name, sizeof(m.name)); names[slot][sizeof(m.name)] = 0; const char* nm = names[slot]; Mem::Write((uintptr_t)ri + 0x08, nm);
+                }
             }
             if (m.iv) ++alive;
             continue;
         }
         if (g_ghostStarved && m.iv && freed < 2 && !NisActive()) { ++g_cc.starved; KillVehicle(m.iv); m.iv = nullptr; m.localSince = m.localUntil = 0; m.localTouched = false; ++freed; continue; }   // (room for the ghost: after a cutscene)
-        if (!m.iv && m.n && mayspawn && spawned < 2 && (!mayspawnChaseOnly || NetUtil::CopCopyMayAppearInView(m.s[m.n - 1].e.flags))) {
+        if (!m.iv && m.waitPlace && !Tick::Due(GetTickCount(), m.nextTry)) ++g_hoWaiting;
+        if (!m.iv && m.n && mayspawn && spawned < 2 && (!mayspawnChaseOnly || NetUtil::CopCopyMayAppearInView(m.s[m.n - 1].e.flags))
+            && Tick::Every(GetTickCount(), m.nextTry, 100)) {
+            m.waitPlace = false;
             const TrafficEntry& e = m.s[m.n - 1].e;
             // never create a car inside a player (it would fling them): wait until it has moved on
             void* lrb = RigidBodyOf(LocalVehicle());
@@ -1770,7 +1780,7 @@ static int MaintainMirrors(double now) {
                 continue; } }
             // SmoothHandover: only where the player can't see it pop in (or one of our cars becomes it)
             bool placed = smooth && !(e.flags & 1);
-            if (placed && !PlaceHostCar(m, cam, lp, gp, own)) { if (!m.iv) ++g_hoWaiting; continue; }
+            if (placed && !PlaceHostCar(m, cam, lp, gp, own)) { if (!m.iv) { ++g_hoWaiting; m.waitPlace = true; } continue; }
             if (!placed && g_cfg.trafficNoSpawnNearPlayers) {
                 if (!viewCamRead) { viewCamRead = true; viewCam = ReadCamera(lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr); }
                 const float* myp = lrb ? RB_GetVec(lrb, RB_GetPosition) : nullptr;
@@ -2406,9 +2416,11 @@ static void TrafficTickImpl(bool connected, const Net::Snapshot& peer) {
     // remove our own (non-mirror) traffic cars, a few per frame. Our own cops stay: they belong to
     // our pursuit and are sent to the host. SmoothHandover: only cars that are off screen (the rest
     // drive on until they leave the view; no new ones spawn here).
-    int ownInView = 0;
-    if (!g_raceEndedTick || GetTickCount() - g_raceEndedTick > 8000) {
+    static int ownInView = 0;
+    static uint32_t nextOwn = 0;
+    if ((!g_raceEndedTick || GetTickCount() - g_raceEndedTick > 8000) && Tick::Every(GetTickCount(), nextOwn, 100)) {
         int killed = 0;
+        ownInView = 0;
         void** b = nullptr;
         int cnt = ListSize(VL_AITRAFFIC, &b);
         for (int i = cnt - 1; i >= 0 && killed < 3; --i) {
@@ -2756,6 +2768,8 @@ static void PeerOnlyCollTick(bool active) {
     const float* gp = RB_GetVec(grb, RB_GetPosition);
     const float* lp = RB_GetVec(lrb, RB_GetPosition);
     if (Dist(gp, lp) < PEER_ONLY_OURS_M - PEER_ONLY_NEAR_M) return;   // next to us: every car near them is near us too
+    static uint32_t nextScan = 0;
+    if (!Tick::Every(tick, nextScan, 50)) return;                     // new cars near theirs: 20 times a second
     // traffic only: our cops must stay solid to their car - a pursuit boxes them in and busts them with its cops
     // (non-solid, ours drove into the spot of their car here and pushed into them as copies there)
     for (int list : { (int)VL_AITRAFFIC }) {

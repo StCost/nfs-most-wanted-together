@@ -8,4 +8,10 @@ namespace Tick {
     inline bool Due(uint32_t now, uint32_t next) { return next == 0 || (int32_t)(now - next) >= 0; }
     // A "hold until" deadline: active only when set and still ahead of now.
     inline bool Before(uint32_t now, uint32_t until) { return until != 0 && (int32_t)(until - now) > 0; }
+    // true when due; the next one `ms` later. For work a few times a second is enough for.
+    inline bool Every(uint32_t now, uint32_t& next, uint32_t ms) {
+        if (!Due(now, next)) return false;
+        next = (now + ms) | 1;
+        return true;
+    }
 }

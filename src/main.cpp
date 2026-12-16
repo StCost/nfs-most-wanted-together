@@ -15,6 +15,7 @@
 #include "hornutil.h"
 #include "modeutil.h"
 #include "noticeutil.h"
+#include "tickutil.h"
 #include "exitutil.h"
 #include "overlay.h"
 #include "together.h"
@@ -345,41 +346,43 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
 #endif
 
         // --- networking ---
-        CarState local{};
-        bool haveLocal = false;
+        static CarState local{};        // built at the send rate; the last one serves the frames between
+        static bool haveLocal = false;
+        if (!g_netOk) { local = CarState{}; haveLocal = false; }
         { Perf::Scope perfNet(Perf::Net);
         if (g_netOk) {
             Game::PlayerNameTick();
             Net::Poll();
             Net::Tick();
 
-            local.gameFlowState = Game::GameFlowState();
             g_coopHere = !g_gameOk || Game::CoopAllowed();
             Game::PrologueState pro = g_gameOk ? Game::PrologueNow() : Game::PrologueState{ true, false, 0 };
             Prologue::Peer peerPro = Prologue::Decode(Net::Latest().valid, Net::Latest().s.prologue);
             g_inPrologue = pro.inPrologue; g_careerStarted = pro.careerStarted; g_noProfile = pro.noProfile; g_prologueStep = pro.step;
-            haveLocal = g_gameOk && Game::ReadLocalCar(local);
-            local.hasCar = (haveLocal && g_coopHere) ? 1 : 0;   // in the prologue the other side shows nothing
-            local.nisHash = g_gameOk ? Game::SceneHash() : 0;      // also during scenes without a car (cutscene or story movie)
-            local.nisVote = g_gameOk ? Game::NisVoteHash() : 0;
-            local.eventHash = g_gameOk ? Game::CurrentEventHash() : 0;
-            local.pad[0] = g_gameOk ? Game::RaceStage() : 0;
-            // co-op allowed here: past the prologue, or in it ([Coop] Prologue) towards a build that knows it
-            // + whether our Blacklist rival's race is open (rivalgateutil.h; only with bit 0 set: older builds test != 0)
-            local.pad[1] = g_gameOk ? Game::RivalGatePad(g_coopHere && Prologue::AllowedHere(pro.careerStarted, pro.inPrologue, g_cfg.coopPrologue, peerPro))
-                                    : RivalGate::Encode(g_coopHere && Prologue::AllowedHere(pro.careerStarted, pro.inPrologue, g_cfg.coopPrologue, peerPro), false, false, 0);
-            local.prologue = Prologue::Encode(pro.inPrologue, pro.step, pro.careerStarted, pro.noProfile);
-            local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
-            local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
-            local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
-            local.pad2[1] = (uint8_t)(((g_gameOk && Game::HornOn()) ? Horn::STATE_BIT : 0) |            // our horn sounds (hornutil.h)
-                                      ((g_gameOk && Game::SpikeHeld()) ? Notice::SpikeStateBit : 0));   // a spike strip just popped our tyre (noticeutil.h)
-            if (g_gameOk) Game::FillSharedPursuit(local);          // our own pursuit flags + bar for the others
-
             static double nextSend = 0;
             double nowMs = Net::NowMs();
             if (nowMs >= nextSend) {
                 nextSend = (nowMs - nextSend > 100 ? nowMs : nextSend) + 1000.0 / g_cfg.sendRateHz;
+                local = CarState{};
+                local.gameFlowState = Game::GameFlowState();
+                haveLocal = g_gameOk && Game::ReadLocalCar(local);
+                local.hasCar = (haveLocal && g_coopHere) ? 1 : 0;   // in the prologue the other side shows nothing
+                local.nisHash = g_gameOk ? Game::SceneHash() : 0;      // also during scenes without a car (cutscene or story movie)
+                local.nisVote = g_gameOk ? Game::NisVoteHash() : 0;
+                local.eventHash = g_gameOk ? Game::CurrentEventHash() : 0;
+                local.pad[0] = g_gameOk ? Game::RaceStage() : 0;
+                // co-op allowed here: past the prologue, or in it ([Coop] Prologue) towards a build that knows it
+                // + whether our Blacklist rival's race is open (rivalgateutil.h; only with bit 0 set: older builds test != 0)
+                local.pad[1] = g_gameOk ? Game::RivalGatePad(g_coopHere && Prologue::AllowedHere(pro.careerStarted, pro.inPrologue, g_cfg.coopPrologue, peerPro))
+                                        : RivalGate::Encode(g_coopHere && Prologue::AllowedHere(pro.careerStarted, pro.inPrologue, g_cfg.coopPrologue, peerPro), false, false, 0);
+                local.prologue = Prologue::Encode(pro.inPrologue, pro.step, pro.careerStarted, pro.noProfile);
+                local.pad[2] = g_gameOk ? Game::CareerBin() : 0;      // career rival number (story scenes the other game may show)
+                local.feMode = g_gameOk ? ModeUtil::FromFeBits(Game::FeGameModeBits()) : 0;   // Career / Challenge / Quick Race
+                local.pad2[0] = (g_gameOk && Game::QrOnCarScreen()) ? 1 : 0;   // on our Quick Race car screen: the starter keeps our pick
+                local.pad2[1] = (uint8_t)(((g_gameOk && Game::HornOn()) ? Horn::STATE_BIT : 0) |            // our horn sounds (hornutil.h)
+                                          ((g_gameOk && Game::SpikeHeld()) ? Notice::SpikeStateBit : 0));   // a spike strip just popped our tyre (noticeutil.h)
+                if (g_gameOk) Game::FillSharedPursuit(local);          // our own pursuit flags + bar for the others
+
                 Net::SendState(local);
             }
         }
@@ -455,6 +458,7 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                 // apart (the win, the rival's screens, the autosave) - said then, it told the player to beat a rival
                 // they had just beaten. So: both in free roam, out of any event, and still different 30 s later.
                 static int toldMine = -1, toldTheirs = -1; static DWORD diffSince = 0;
+                static uint32_t nextLook = 0;
                 const Net::Snapshot& ps = Net::Latest();
                 int mine = g_gameOk ? Game::CareerBin() : 0, theirs = ps.valid ? ps.s.pad[2] : 0;
                 bool calm = g_gameOk && Game::GameFlowState() == 6 && !Game::CurrentEventHash() && ps.valid && ps.s.eventHash == 0 && ps.s.gameFlowState == 6;
@@ -486,11 +490,11 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
         }
         { Perf::Scope perfGhost(Perf::Ghost);
         if (netTicks && g_gameOk) Game::UpdateExtras();
+        if (netTicks && g_gameOk) Game::TiresTick(Game::CurrentEventHash());
         if (g_netOk && g_gameOk && linked) {
             ghostStatus = Game::UpdateGhost(Net::Latest(), Net::Previous(), g_ghostOn && g_cfg.ghostEnabled);
             {   // the log says why the other car isn't there (the overlay may be hidden)
                 static std::string lastGhost; static DWORD lastAt = 0;
-                std::string kind = ghostStatus.substr(0, ghostStatus.find(" ("));
                 if (ghostStatus.rfind("waiting", 0) == 0 && ghostStatus != lastGhost && GetTickCount() - lastAt > 3000) {
                     const Net::Snapshot& ps = Net::Latest();
                     LOG("Ghost: %s | peer state %s, hasCar %d, flow %d, co-op allowed there %d",
@@ -498,7 +502,6 @@ bool        g_noProfile = false;          // no profile loaded yet (title screen
                     lastAt = GetTickCount();
                 }
                 if (ghostStatus != lastGhost) lastGhost = ghostStatus;
-                (void)kind;
             }
         } else if (g_gameOk) {
             Game::ReleaseGhost();

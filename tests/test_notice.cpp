@@ -92,13 +92,6 @@ TEST(notice_edges_for_other_players) {
     CHECK(!Notice::Rose(was, true));      // held: no second notice
     CHECK(!Notice::Rose(was, false));
     CHECK(Notice::Rose(was, true));       // again after it dropped
-    int before = 0;
-    CHECK(!Notice::NewPuncture(before, 0));
-    CHECK(Notice::NewPuncture(before, 1));
-    CHECK(Notice::NewPuncture(before, 3));
-    CHECK(!Notice::NewPuncture(before, 3));
-    CHECK(!Notice::NewPuncture(before, 0));   // repaired: nothing, and the next puncture counts again
-    CHECK(Notice::NewPuncture(before, 1));
     CHECK(!Notice::SpikeHeld(1000, 0, false));
     CHECK(Notice::SpikeHeld(1000, 0, true));
     CHECK(!Notice::SpikeHeld(Notice::SpikeHoldMs + 1, 0, true));

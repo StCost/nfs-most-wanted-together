@@ -6,6 +6,7 @@
 #include "input.h"
 #include "together.h"
 #include "game.h"
+#include "tickutil.h"
 #include <cstdint>
 #include <algorithm>
 #include <cmath>
@@ -556,6 +557,8 @@ namespace {
             LOG("Cursor: subclassed game window %p (orig proc %p)", g_gameWnd, g_origWndProc);
         }
         if (!g_cfg.hideCursor) return;
+        static uint32_t nextLook = 0;
+        if (!Tick::Every(GetTickCount(), nextLook, 100)) return;
         // WM_SETCURSOR only arrives when the mouse moves; also clear it while the game is focused
         // and the pointer is inside its client area (e.g. right after alt-tabbing back).
         // Only when the game is foreground AND the pointer is over the game's client area AND no

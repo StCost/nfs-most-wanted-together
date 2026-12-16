@@ -352,7 +352,8 @@ static void EventTickImpl(bool connected) {
     if (!connected) g_closeMenusUntil = 0;   // a menu-closing timer never outlives the session it was for
     int mode = 0, ctx = 0;
     void* parms = CurrentParms(&mode, &ctx);
-    if (parms && parms == g_lastParms) {   // our run is over: its results are up (a restart starts a new run)
+    static uint32_t nextResults = 0;
+    if (parms && parms == g_lastParms && Tick::Every(GetTickCount(), nextResults, 100)) {   // our run is over: its results are up (a restart starts a new run)
         void* ri = RacerInfoOfLocal(); uint8_t fin = 0;
         bool read = ri && Mem::Read((uintptr_t)ri + 0x21, fin);
         bool results = FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("PostRace_Pursuit.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
@@ -1396,7 +1397,8 @@ void Game::ModeNoticeTick() {
     // (free roam or the menus) for 5 s after a race used them - not in the menus between the brief (or the
     // invitation) and the race, nor on the first frames of the race, before the event is known. Picks no race
     // used end after a minute in free roam.
-    {
+    static uint32_t nextPicks = 0;
+    if (Tick::Every(GetTickCount(), nextPicks, 100)) {
         static DWORD idleSince = 0;
         int flow = Game::GameFlowState();
         DWORD now = GetTickCount();

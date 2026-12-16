@@ -57,6 +57,8 @@ namespace AutoSave {
 void Game::AutoSaveTick() {
     static uint32_t prevEvent = 0; static int prevPursuit = -1; static bool prevRival = false;
     if (GameFlowState() != 6) return;                                  // menus / loading: readings kept, the save waits
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(GetTickCount(), nextLook, 250)) return;
     uint32_t ev = 0; int pursuit = -1; bool rival = false;
     AutoSave::Read(&ev, &pursuit, &rival);
     if (pursuit == -2) return;                                          // not readable this frame
@@ -67,8 +69,9 @@ void Game::AutoSaveTick() {
     if (AutoSaveUtil::PursuitEnded(prevPursuit, pursuit)) AutoSave::Note("a pursuit");
     prevEvent = ev; prevPursuit = pursuit; prevRival = rival;
     DWORD now = GetTickCount();
-    bool nis = NisActive(), prologue = Game::PrologueNow().inPrologue, busy = AutoSave::BusyScreen();
-    bool calm = ev == 0 && pursuit < 0 && !nis && !prologue && !busy;
+    bool due = AutoSave::g_gate.due;                                   // the screens are only asked about when a save waits
+    bool nis = due && NisActive(), prologue = due && Game::PrologueNow().inPrologue, busy = due && AutoSave::BusyScreen();
+    bool calm = due && ev == 0 && pursuit < 0 && !nis && !prologue && !busy;
     static DWORD lastWhy = 0;
     if (AutoSave::g_gate.due && !calm && GetTickCount() - lastWhy > 15000) {   // a save waits: say what for
         lastWhy = GetTickCount();

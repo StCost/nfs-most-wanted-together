@@ -86,6 +86,7 @@ uint32_t Game::NisVoteHash() {
 void Game::NisTick(bool connected) {
     if (!g_ok) return;
     g_nisConnected = connected;
+    if (!g_myVote) { g_peerGoneSince = 0; return; }   // nothing to do until we voted to skip
     __try {
         void* n = Nis();
         uint32_t h = NisScene(n);

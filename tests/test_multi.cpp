@@ -52,6 +52,18 @@ TEST(multi_host_gives_slots) {
     CHECK_STR(Net::ExtraName(3), "C");
 }
 
+// tyre sync forgets a slot's flats when SlotSince changes (tires.inl)
+TEST(multi_slot_since_names_the_players_session) {
+    Multi f(true);
+    CHECK_EQ(Net::SlotSince(1), 0u);
+    CHECK_EQ(Net::SlotSince(2), 0u);
+    Inject(MakeHello("A"));
+    Inject(MakeHello("B"), IP3);
+    CHECK(Net::SlotSince(1) != 0);
+    CHECK(Net::SlotSince(2) != 0);
+    CHECK_EQ(Net::SlotSince(3), 0u);          // nobody there
+}
+
 TEST(multi_host_full_at_max_players) {
     Multi f(true);
     g_cfg.maxPlayers = 3;

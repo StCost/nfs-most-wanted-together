@@ -96,6 +96,8 @@ std::string Game::DebugDragHandling(const char* a) {
 void Game::DragSteerTick() {
     using namespace DragSteer;
     if (DEV_ON(g_kickAt)) YawKickTickSafe();
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(GetTickCount(), nextLook, 250)) return;
     if (!g_handlingTried && GameFlowState() != 6) InstallHandling();
     bool want = g_cfg.freeDragSteering;
     bool inRace = GameFlowState() == 6 && CurrentParms();

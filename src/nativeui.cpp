@@ -9,6 +9,7 @@
 #include <vector>
 #include "nativeui.h"
 #include "nativeutil.h"
+#include "tickutil.h"
 #include "together.h"
 #include "net.h"
 #include "config.h"
@@ -455,6 +456,7 @@ namespace {
     // Pad while typing: A (or Start) keeps, B cancels. The game gets no pad buttons meanwhile
     // (input.cpp asks CapturesPad), so they can't also act on the screen behind the row.
     void EditPadTick() {
+        if (g_editRow < 0 && !g_padSwallow) return;   // the pad is read only while a row is being typed
         WORD b = PadButtons();
         if (g_padSwallow && !b) g_padSwallow = false;
         if (g_editRow < 0) { g_softPadPrev = b; return; }
@@ -1332,7 +1334,9 @@ void NativeUI::Tick() {
 #endif
         }
         // a load straight out of the front end frees the screen without EXITCOMPLETE: forget it
-        if (g_screen) {
+        static uint32_t nextLook = 0;
+        const bool look = Tick::Every(GetTickCount(), nextLook, 100);
+        if (look && g_screen) {
             static DWORD noPkgSince = 0;
             void* fe = FE();
             if (!fe || IsPackagePushed(fe, kOptionsFng) || IsPackagePushed(fe, kPauseOptionsFng)) noPkgSince = 0;
@@ -1346,7 +1350,7 @@ void NativeUI::Tick() {
         }
         // our category lives on in the game's options settings: back to Audio once our screen is gone
         int cat = Category();
-        if (cat == CAT_SETTINGS || cat == CAT_CONNECT) {
+        if (look && (cat == CAT_SETTINGS || cat == CAT_CONNECT)) {
             void* fe = FE();
             static DWORD goneSince = 0;
             bool up = fe && (IsPackagePushed(fe, kOptionsFng) || IsPackagePushed(fe, kPauseOptionsFng)

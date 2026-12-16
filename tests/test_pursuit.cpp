@@ -225,6 +225,17 @@ TEST(tick_deadlines_work_past_24_days_of_uptime) {
 }
 
 
+TEST(tick_every_is_due_once_per_period) {
+    uint32_t next = 0;
+    CHECK(Tick::Every(1000, next, 100));               // the first look at once
+    CHECK(!Tick::Every(1050, next, 100));
+    CHECK(Tick::Every(1101, next, 100));
+    next = 0;
+    CHECK(Tick::Every(0xFFFFFFF0u, next, 100));        // across the wrap
+    CHECK(!Tick::Every(20, next, 100));
+    CHECK(Tick::Every(90, next, 100));
+}
+
 TEST(pursuit_backup_timer_moves_with_the_bars) {
     using namespace SharedPursuit;
     CHECK_NEAR(BackupDown(0, OwnGap(0)), 0.f, 1e-6);             // no other bars: in its own place

@@ -741,6 +741,8 @@ static void OutNoticeTickImpl(bool connected, const Net::Snapshot& peer) {
     }
     TimeLastTick();
     if (!connected || !g_coopLinked || !ev) return;
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(now, nextLook, 100)) return;
     bool weRace = WeStillRace();
     std::string racingNames; int nRacing = 0;
     auto look = [&](int k, const Net::Snapshot& x, bool racedHere, const char* name) {
@@ -815,6 +817,8 @@ static void LoseScreenWinTickImpl() {
         }
     }
     if (!ev || !PeerWonThisEvent()) return;
+    static uint32_t nextOut = 0;
+    if (!Tick::Every(GetTickCount(), nextOut, 100)) return;
     void* ri = RacerInfoOfLocal(); int rank = 0; uint8_t fin = 0; uint32_t outs = 0;
     if (ri) { Mem::Read((uintptr_t)ri + 0x10, rank); Mem::Read((uintptr_t)ri + 0x21, fin); Mem::Read((uintptr_t)ri + 0x1C, outs); }
     {
@@ -898,6 +902,8 @@ static void CarlessRacerTick(bool connected) {
     if (!ev || !RacingMode() || g_oppSlotBase < 0) return;
     uint8_t restart = 0; Mem::Read(0x91CF28, restart);
     if (restart) return;
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(GetTickCount(), nextLook, 250)) return;
     char* rs = nullptr;
     if (!Mem::Read(0x91E000, rs) || !rs) return;
     uint16_t remote = g_dropRemoteEvent == ev ? g_dropRemote : 0;
@@ -1376,6 +1382,8 @@ static void HostOpponentOutTick() {
         return;
     }
     DWORD now = GetTickCount();
+    static uint32_t nextLook = 0;
+    if (!Tick::Every(now, nextLook, 100)) return;
     for (auto& m : g_mirrors) {
         if (!m.used || !m.racer || !m.iv) continue;
         for (auto& h : g_hostProg) {
