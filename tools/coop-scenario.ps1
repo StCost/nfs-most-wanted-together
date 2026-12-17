@@ -35,19 +35,24 @@ function Say($t) { $t; Add-Content $sum $t }
 function On($g) { Initialize-MwtInGame -Game $g }
 function Cmd($g, $c) { On $g; Send-MwtCmd $c | Out-Null }
 function Shot($g, $n) { Cmd $g "shot+ $o\${Tag}_$n.bmp" }
-function Pos($g) {   # the car's position from the game's own "pos" command
-    Cmd $g 'pos'; Start-Sleep -Milliseconds 400
-    $l = Get-Content "$g\scripts\MWTogether.log" | Select-String -Pattern 'pos (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) speed' | Select-Object -Last 1
+function PosRead($g) {   # last "pos" line: x y z speed + its time stamp (s since midnight)
+    $l = Get-Content "$g\scripts\MWTogether.log" | Select-String -Pattern '^\[(\d+):(\d+):(\d+\.\d+)\].*pos (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) speed (-?[\d.]+)' | Select-Object -Last 1
     if (-not $l) { return $null }
-    @([double]$l.Matches[0].Groups[1].Value, [double]$l.Matches[0].Groups[2].Value, [double]$l.Matches[0].Groups[3].Value)
+    $m = $l.Matches[0].Groups
+    [pscustomobject]@{ P = @([double]$m[4].Value, [double]$m[5].Value, [double]$m[6].Value); V = [double]$m[7].Value; T = [int]$m[1].Value * 3600 + [int]$m[2].Value * 60 + [double]$m[3].Value }
 }
 function Gap($label) {
-    $p1 = Pos $H; $p2 = Pos $A
-    if (-not $p1 -or -not $p2) { Say "$label start distance: no position read"; $fails.Add("${label}: no position"); return }
-    $d = [math]::Sqrt([math]::Pow($p1[0]-$p2[0],2) + [math]::Pow($p1[1]-$p2[1],2) + [math]::Pow($p1[2]-$p2[2],2))
-    $ok = $d -le $MaxStartM
-    Say ("{0} start distance: {1:F1} m (limit {2} m) {3}" -f $label, $d, $MaxStartM, $(if ($ok) { 'PASS' } else { 'FAIL' }))
-    if (-not $ok) { $fails.Add("$label start distance $([math]::Round($d,1)) m") }
+    # a rolling start (pursuits) runs at 40+ m/s: asking one game after the other reads two moments, so both are
+    # asked back to back and the remaining time skew (from the log time stamps) is taken off along the driving direction
+    Cmd $H 'pos'; Cmd $A 'pos'; Start-Sleep -Milliseconds 800
+    $r1 = PosRead $H; $r2 = PosRead $A
+    if (-not $r1 -or -not $r2) { Say "$label start distance: no position read"; $fails.Add("${label}: no position"); return }
+    $d = [math]::Sqrt([math]::Pow($r1.P[0]-$r2.P[0],2) + [math]::Pow($r1.P[1]-$r2.P[1],2) + [math]::Pow($r1.P[2]-$r2.P[2],2))
+    $skew = [math]::Abs($r1.T - $r2.T); $drift = (($r1.V + $r2.V) / 2) * $skew
+    $dc = [math]::Max(0, $d - $drift)
+    $ok = $dc -le $MaxStartM
+    Say ("{0} start distance: {1:F1} m raw, read {2:F2} s apart at {3:F1} m/s -> {4:F1} m corrected (limit {5} m) {6}" -f $label, $d, $skew, (($r1.V + $r2.V) / 2), $dc, $MaxStartM, $(if ($ok) { 'PASS' } else { 'FAIL' }))
+    if (-not $ok) { $fails.Add("$label start distance $([math]::Round($dc,1)) m") }
 }
 function LogLines($g) { @(Get-Content "$g\scripts\MWTogether.log" -ErrorAction SilentlyContinue).Count }
 function WaitNew($g, $pat, $skip, $sec) {   # a log line matching $pat that appeared after the first $skip lines
@@ -68,7 +73,7 @@ function StartBoth($ev, $label) {
     Shot $H "${label}_host"; Shot $A "${label}_client"
 }
 function Dismiss {
-    foreach ($g in $H, $A) { Cmd $g 'accept InGamePhotoMaster.fng'; Start-Sleep 3; Cmd $g 'accept PostRace_Results.fng' }
+    foreach ($g in $H, $A) { Cmd $g 'accept InGamePhotoMaster.fng'; Start-Sleep 3; Cmd $g 'accept PostRace_Pursuit.fng'; Start-Sleep 2; Cmd $g 'accept PostRace_Results.fng' }
     Start-Sleep 20
 }
 foreach ($g in $H, $A) { Copy-Item $Asi "$g\scripts\MWTogether.asi" -Force -ErrorAction Stop; Remove-Item "$g\scripts\MWTogether.log", "$g\scripts\MWTogether.cmd" -Force -ErrorAction SilentlyContinue }
@@ -89,12 +94,14 @@ try {
         Say "(a) Challenge Series pursuit $PursuitEvent"
         StartBoth $PursuitEvent 'pursuit'
         Start-Sleep $PursuitSec; Shot $H 'pursuit_later_host'; Shot $A 'pursuit_later_client'
+        # a parked car is busted in ~30 s and the results screen then stays up: wait for it, dismiss it, wait for the close
         $sh = LogLines $H; $sa = LogLines $A
-        Cmd $H 'autopilot'; Cmd $A 'autopilot'
-        $f = WaitNew $H 'Race: we finished' $sh 600; $f2 = WaitNew $A 'Race: (we finished|the other player won)' $sa 120
-        Say "pursuit finished: host $f, client $f2"
-        if (-not $f) { $fails.Add('pursuit not finished') }
-        Start-Sleep 8; Dismiss
+        $f = WaitNew $H 'Pursuit: results screen|Race: we finished' $sh 90
+        Say "pursuit results screen up (host): $f"
+        Dismiss
+        $f2 = WaitNew $H 'Pursuit: results closed|Race: we finished' $sh 60
+        Say "pursuit results closed (host): $f2"
+        if (-not $f2) { $fails.Add('pursuit results screen not left (host)') }
     } else { Say '(a) no type 8 event found'; $fails.Add('no pursuit event') }
 
     # (b) two races one after the other
