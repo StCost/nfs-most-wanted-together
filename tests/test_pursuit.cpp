@@ -236,6 +236,27 @@ TEST(tick_every_is_due_once_per_period) {
     CHECK(Tick::Every(90, next, 100));
 }
 
+TEST(tick_every_first_call_and_wrap) {
+    uint32_t next = 0;
+    CHECK(Tick::Every(0, next, 250));                  // the very first call at tick 0 is due, and arms the timer
+    CHECK(next != 0);                                  // (never 0 again: 0 means "not looked yet")
+    CHECK(!Tick::Every(249, next, 250));
+    CHECK(Tick::Every(251, next, 250));
+    // next armed before the wrap, now after it
+    next = 0;
+    CHECK(Tick::Every(0xFFFFFF00u, next, 250));        // next = 0xFFFFFFFA | 1
+    CHECK(!Tick::Every(0xFFFFFFF0u, next, 250));
+    CHECK(!Tick::Every(0xFFFFFFF8u, next, 250));
+    CHECK(Tick::Every(0xFFFFFFFBu, next, 250));
+    CHECK(!Tick::Every(5, next, 250));                 // wrapped, a new period running
+    CHECK(Tick::Every(0xFFFFFFFAu + 260u, next, 250));
+    // an armed value of exactly 0 after the wrap must not look like "never looked"
+    next = 0; Tick::Every(0xFFFFFF06u, next, 250);     // next would be 0x00000000 | 1
+    CHECK(next == 1u);
+    CHECK(!Tick::Every(0xFFFFFFFFu, next, 250));
+    CHECK(Tick::Every(1, next, 250));
+}
+
 TEST(pursuit_backup_timer_moves_with_the_bars) {
     using namespace SharedPursuit;
     CHECK_NEAR(BackupDown(0, OwnGap(0)), 0.f, 1e-6);             // no other bars: in its own place

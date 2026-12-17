@@ -1,5 +1,6 @@
 #include "quickraceutil.h"
 #include "modeutil.h"
+#include "rollutil.h"
 #include "qrcarutil.h"
 static void QrTakeCars(uint32_t hash);   // (quick race cars, below)
 static void QrRestoreSafe();
@@ -880,15 +881,14 @@ namespace {
     // 3.8 s on the "grid" before the hold let the first player's car roll ~160 m, and the other one started
     // later from the spot (12 Dec). There the world stops at its first frame until we are ready (then the
     // hold takes over, or both go): both cars start from the game's one start spot.
-    bool     g_rollFreeze = false;
-    bool     g_rollFreezeUsed = false;   // once per start (the safety limit must not freeze it again)
-    DWORD    g_rollFreezeSince = 0;
+    RollUtil::Freeze g_roll;     // (rollutil.h: held = our pause request is in; used = once per start)
     void RollFreezeRelease(const char* why) {
-        if (!g_rollFreeze) return;
-        g_rollFreeze = false;
+        if (!g_roll.held) return;
         int req = 0;
-        if (Mem::Read(0x91CAE4, req) && req > 0) { --req; Mem::Write(0x91CAE4, req); }
-        LOG("Start: rolling start let go (%s, held %.1f s)", why, (GetTickCount() - g_rollFreezeSince) / 1000.f);
+        bool have = Mem::Read(0x91CAE4, req);
+        RollUtil::Give(g_roll, req);
+        if (have) Mem::Write(0x91CAE4, req);
+        LOG("Start: rolling start let go (%s, held %.1f s)", why, (GetTickCount() - g_roll.since) / 1000.f);
     }
 
     void ReleaseHold(const char* why) {
@@ -906,7 +906,7 @@ namespace {
     // a fault in the hold tick: let go of the hold all the same, its pause request too (left set, the game stayed paused)
     void ReleaseHoldSafe() {
         __try { ReleaseHold("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_holding = false; }
-        __try { RollFreezeRelease("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_rollFreeze = false; }
+        __try { RollFreezeRelease("hold error"); } __except (EXCEPTION_EXECUTE_HANDLER) { g_roll.held = false; }
     }
 }
 
@@ -1011,8 +1011,8 @@ static void StartSyncTickImpl(bool connected) {
     }
     else if (!restart && lastRestart && g_settleUntil) g_settleUntil = now + 3000;
     lastRestart = restart;
-    if (!hash || Game::GameFlowState() != 6) { g_stage = hash ? 1 : 0; g_stageEvent = hash; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; ReleaseHold("event over"); RollFreezeRelease("event over"); g_rollFreezeUsed = false; return; }
-    if (hash != g_stageEvent) { g_stageEvent = hash; g_stage = 1; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; g_rollFreezeUsed = false; }
+    if (!hash || Game::GameFlowState() != 6) { g_stage = hash ? 1 : 0; g_stageEvent = hash; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; ReleaseHold("event over"); RollFreezeRelease("event over"); RollUtil::NewStart(g_roll); return; }
+    if (hash != g_stageEvent) { g_stageEvent = hash; g_stage = 1; g_sawNis = false; g_modeSince = 0; g_readyAt = 0; RollUtil::NewStart(g_roll); }
     int mode = 0; void* parms = CurrentParms(&mode);
     // (the prologue's events start with a story movie over the world: not on the grid while it plays)
     bool nis = Game::NisSceneHash() != 0 || (Game::PrologueNow().inPrologue && Game::SceneHash() != 0);
@@ -1030,19 +1030,25 @@ static void StartSyncTickImpl(bool connected) {
     if (g_settleUntil && (int)(now - g_settleUntil) < 0 && mode == 1 && !nis) SnapToGroundSafe("settling", 0.25f);
     else if (g_settleUntil && (int)(now - g_settleUntil) >= 0) { g_settleUntil = 0; g_guessSnapped = false; }
     // a rolling (pursuit challenge) start: stop the world at its first frame while another player is coming
-    if (g_stage != 1) g_rollFreezeUsed = false;
-    if (g_stage == 1 && mode == 1 && !nis && !g_rollFreeze && !g_rollFreezeUsed && !g_holding && connected && g_cfg.startTogether &&
-        parms && ((int(__thiscall*)(void*))0x5FAA20)(parms) == CoopRace::kTypePursuitChallenge &&
-        SlotComing(Net::PrimarySlot(), pr, hash) && !(pr.valid && pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0]))) {
-        int req = 0;
-        if (Mem::Read(0x91CAE4, req)) {
-            ++req; Mem::Write(0x91CAE4, req); g_rollFreeze = g_rollFreezeUsed = true; g_rollFreezeSince = now;
-            LOG("Start: rolling start - our car held at its first frame");
+    if (g_stage != 1) RollUtil::NewStart(g_roll);
+    {
+        RollUtil::FreezeIn fin;
+        fin.stage = g_stage; fin.racingMode = mode == 1; fin.nis = nis; fin.holding = g_holding; fin.connected = connected; fin.startTogether = g_cfg.startTogether;
+        fin.pursuitChallenge = fin.peerComing = true;           // (the game is asked below, only once the cheap conditions hold)
+        if (parms && RollUtil::ShouldFreeze(g_roll, fin)) {
+            fin.pursuitChallenge = ((int(__thiscall*)(void*))0x5FAA20)(parms) == CoopRace::kTypePursuitChallenge;
+            fin.peerComing = SlotComing(Net::PrimarySlot(), pr, hash);
+            fin.peerOnGrid = pr.valid && pr.s.eventHash == hash && CoopRace::OnGridStage(pr.s.pad[0]);
+            int req = 0;
+            if (RollUtil::ShouldFreeze(g_roll, fin) && Mem::Read(0x91CAE4, req)) {
+                RollUtil::Take(g_roll, req, now); Mem::Write(0x91CAE4, req);
+                LOG("Start: rolling start - our car held at its first frame");
+            }
         }
     }
-    if (g_rollFreeze && (g_stage != 1 || !connected || now - g_rollFreezeSince > 15000))
-        RollFreezeRelease(g_stage != 1 ? "ready" : !connected ? "the other player is gone" : "safety limit");
-    else if (g_rollFreeze) { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { req = 1; Mem::Write(0x91CAE4, req); } }   // a closed menu took ours
+    RollUtil::Release rel = RollUtil::ReleaseWhy(g_roll, g_stage, connected, now);
+    if (rel != RollUtil::Keep) RollFreezeRelease(rel == RollUtil::Ready ? "ready" : rel == RollUtil::PeerGone ? "the other player is gone" : "safety limit");
+    else if (g_roll.held) { int req = 0; if (Mem::Read(0x91CAE4, req) && req <= 0) { RollUtil::Refresh(g_roll, req); Mem::Write(0x91CAE4, req); } }   // a closed menu took ours
     if (g_stage == 1 && ready) {
         g_stage = 2;
         SnapToGroundSafe("before the start hold");
@@ -1267,7 +1273,7 @@ const char* Game::StartStatus() { return g_startStatus; }
 // screen, a lost packet), their state says it too: they are in this same event again, racing from the
 // start, after we saw them out of it - then we press Restart on our results screen ourselves.
 static bool PressRestartOnResults();
-namespace { uint32_t g_peerOutOf[MAX_PLAYERS] = {}, g_peerOutGen[MAX_PLAYERS] = {}; DWORD g_peerBackAt[MAX_PLAYERS] = {}; bool g_peerBackPressed[MAX_PLAYERS] = {}; }
+namespace { RollUtil::PeerBack g_peerBack[MAX_PLAYERS]; }
 static void PeerRestartByState(bool connected) {
     int mode = 0;
     void* parms = CurrentParms(&mode);
@@ -1276,27 +1282,28 @@ static void PeerRestartByState(bool connected) {
     for (int k = 0; k < MAX_PLAYERS; ++k) {
         bool primary = k == Net::PrimarySlot();
         if (k == Net::SelfSlot() && !primary) continue;
-        if (!primary && !Net::ExtraConnected(k)) { g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }   // (a new player in this slot starts over)
+        RollUtil::PeerBack& pb = g_peerBack[k];
+        if (!primary && !Net::ExtraConnected(k)) { pb = RollUtil::PeerBack(); continue; }   // (a new player in this slot starts over)
         const Net::Snapshot& pr = primary ? Net::Latest() : Net::ExtraLatest(k);
-        if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { if (!h) g_peerOutOf[k] = 0; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue; }
-        bool peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
-        bool peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
+        if (!connected || !g_coopLinked || !h || !pr.valid || pr.s.eventHash != h) { RollUtil::Reset(pb, h); continue; }
+        RollUtil::BackIn in;
+        in.event = h;
+        in.peerOut = pr.s.finished || pr.s.pad[0] == 3;                 // on their results screen / out of the race
+        in.peerFresh = !pr.s.finished && (pr.s.pad[0] == 1 || pr.s.pad[0] == CoopRace::kStageLoadHeld || (pr.s.pad[0] == 2 && pr.s.inRace));
         // (just after a restart here their last run's "out" may still come in a packet or two: not a new one)
-        if (peerOut && g_restartHereAt && GetTickCount() - g_restartHereAt < 3000) { g_peerBackAt[k] = 0; continue; }
-        if (peerOut) {
-            if (g_peerOutOf[k] != h) LOG("Race: %s is out of this run (finished / out) - their restart is looked for", primary ? "the other player" : Net::SlotName(k));
-            g_peerOutOf[k] = h; g_peerOutGen[k] = g_restartGen; g_peerBackAt[k] = 0; g_peerBackPressed[k] = false; continue;
-        }
-        if (g_peerOutOf[k] != h || !peerFresh || g_peerBackPressed[k]) continue;
-        bool ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
+        in.justRestarted = g_restartHereAt && GetTickCount() - g_restartHereAt < 3000;
+        in.restartGen = g_restartGen;
+        bool wasOut = pb.outOf == h;
         // we restarted with them already - or we still race this run (their loss doesn't end it): their new run
         // waits for our finish, then we press Restart here too
-        // (12 Dec, Challenge #29: the wait below started at a restart, while our results screen was still up, and
+        // (12 Dec, Challenge #29: the wait started at a restart, while our results screen was still up, and
         //  was never cleared - our next finish pressed Restart at once, though the other player was just racing on)
-        if (!ourOver) { g_peerBackAt[k] = 0; if (g_restartGen != g_peerOutGen[k]) g_peerOutOf[k] = 0; continue; }
-        if (!g_peerBackAt[k]) { g_peerBackAt[k] = GetTickCount(); LOG("Race: our run is over and %s races this event from the start - Restart here in 1.5 s unless their message comes (out flags %d, results %d, photo %d)", primary ? "the other player" : Net::SlotName(k), (int)LocalRacerOut(), (int)FEScreens::IsPushed("PostRace_Results.fng"), (int)FEScreens::IsPushed("InGamePhotoMaster.fng")); continue; }
-        if (GetTickCount() - g_peerBackAt[k] < 1500) continue;             // their message may still come
-        for (bool& b : g_peerBackPressed) b = true;                         // one press for everyone
+        in.ourOver = LocalRacerOut() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng");
+        RollUtil::Step st = RollUtil::Advance(pb, in, GetTickCount());
+        if (in.peerOut && !in.justRestarted && !wasOut) LOG("Race: %s is out of this run (finished / out) - their restart is looked for", primary ? "the other player" : Net::SlotName(k));
+        if (st == RollUtil::Started) { LOG("Race: our run is over and %s races this event from the start - Restart here in 1.5 s unless their message comes (out flags %d, results %d, photo %d)", primary ? "the other player" : Net::SlotName(k), (int)LocalRacerOut(), (int)FEScreens::IsPushed("PostRace_Results.fng"), (int)FEScreens::IsPushed("InGamePhotoMaster.fng")); continue; }
+        if (st != RollUtil::Press) continue;
+        for (RollUtil::PeerBack& o : g_peerBack) o.pressed = true;           // one press for everyone
         if (PressRestartOnResults()) { g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(k, GetTickCount()); LOG("Race: %s is racing this event again (no restart message came) - pressing Restart on our results screen too", primary ? "the other player" : Net::SlotName(k)); }
         else { LOG("Race: %s is racing this event again, but no results screen is up here - Restart there to join", primary ? "the other player" : Net::SlotName(k)); g_restartIgnoredNotice = true; g_restartNoticeFrom = primary ? -1 : k; }
         return;
@@ -1358,7 +1365,7 @@ void Game::PauseRuleTick(bool connected) {
     __try {
         StartSyncTickImpl(connected);
         // while we wait on the grid, or a story scene holds / plays over the world, the pause must bite
-        SetNoPause(connected && g_cfg.noPause && !g_holding && !g_rollFreeze && !Game::StoryPauseWanted());
+        SetNoPause(connected && g_cfg.noPause && !g_holding && !g_roll.held && !Game::StoryPauseWanted());
         RestartTickImpl(connected);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
@@ -1468,7 +1475,7 @@ bool Game::InstallRestartSync() {
                 // busted in this run (also when the other player's bust busted us): the race-over menu is up, and the
                 // same ERestartRace would crash there - the player presses Restart on it
                 if (fin || LocalBustedThisRun() || FEScreens::IsPushed("PostRace_Results.fng") || FEScreens::IsPushed("InGamePhotoMaster.fng")) {
-                    if (PressRestartOnResults()) { for (bool& b : g_peerBackPressed) b = true; g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(from, GetTickCount()); LOG("Race: peer restarted - pressing Restart on our results screen too"); }
+                    if (PressRestartOnResults()) { for (RollUtil::PeerBack& o : g_peerBack) o.pressed = true; g_restartFromPeer = true; g_restartFromPeerAt = GetTickCount(); g_peerRestart.Ran(from, GetTickCount()); LOG("Race: peer restarted - pressing Restart on our results screen too"); }
                     else { LOG("Race: peer restarted, but our race is already over and no results screen is up - Restart there to join"); g_restartIgnoredNotice = true; g_restartNoticeFrom = from; }
                     return;
                 }
@@ -1478,7 +1485,7 @@ bool Game::InstallRestartSync() {
             if (PeerOutOfThisRun(from) && WeStillRace()) LOG("Race: %s restarted from their losing screen - we restart with them", from == Net::PrimarySlot() ? "the other player" : Net::SlotName(from));
             // the start hold freezes our grid (or the intro runs): an ERestartRace queued then crashed both
             // games (0x4E7D40, the intro's sound stream) - the peer is on its own new grid, our hold waits for it
-            if (g_holding || g_rollFreeze || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
+            if (g_holding || g_roll.held || NisActive()) { LOG("Race: peer restarted while our grid is held / the intro runs - not restarted here"); return; }
             g_restartFromPeer = true; g_restartFromPeerAt = 0;
             if (!TriggerRestart()) { g_restartFromPeer = false; LOG("Race: restart failed"); return; }
             g_peerRestart.Ran(from, GetTickCount());
@@ -1493,7 +1500,7 @@ static const char* DebugRestartSafe() {
         int mode = 0; CurrentParms(&mode);
         if (Game::GameFlowState() != 6 || mode != 1) return "not racing";
         if (LocalBustedThisRun()) return "busted - the race-over menu is up, use its Restart (a queued restart crashes there)";
-        if (g_holding || g_rollFreeze || NisActive()) return "on the held grid / intro - a restart now crashes (0x4E7D40)";
+        if (g_holding || g_roll.held || NisActive()) return "on the held grid / intro - a restart now crashes (0x4E7D40)";
         return TriggerRestart() ? "restarting the race" : "restart failed";
     } __except (EXCEPTION_EXECUTE_HANDLER) { return "exception"; }
 }
