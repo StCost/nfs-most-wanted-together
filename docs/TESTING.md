@@ -298,3 +298,14 @@ A pass looks like this (both PCs on fresh careers, linked):
 - `event` starts any event regardless of career progress; real play goes through the game's menus.
 - A parked car in a pursuit is busted in about 30 seconds, so pursuit scenarios are short.
 - Only one copy of the game can run per PC, so co-op always needs two PCs.
+
+## Scenario run K1 (17-18 Dec 2026, dev build 3bc1629, `tools/coop-scenario.ps1`)
+
+Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output was `dist/scenario/K1_summary.txt` (ignored by git).
+
+- Challenge Series pursuit 19.8.1 start: both games started it. Start distance between the two cars **14.3 m** (limit 5 m) - FAIL, not yet explained. An earlier run read 0.1 m but measured it after a 90 s wait, so that value is void.
+- Two races in a row: **not tested**. The pursuit is busted in about 30 s and its results screen stays up; the `event 13.5.1` command is then ignored, so the races never started. The script still needs a step that leaves the pursuit event before the races.
+- Free roam traffic, 10 min (both on autopilot), per 10 s: host removed by the game avg 0.0 max 0, built avg 1.3 max 4 (3 windows); client removed by the game avg 0.0 max 0, built avg 4.8 max 11 (9 windows). Both within the placeholder bound of 12 per 10 s (bound not yet agreed). No crash or exception lines on either side.
+- Invisible peer car: not shown in this run (screenshots only for the pursuit start and traffic; no check was made of the peer car in them).
+- Rolling-start freeze / restart-by-state refactor (rollutil.h): the pursuit start logged `rolling start - our car held at its first frame` and a let-go line on both games; no behaviour difference seen. Not a full proof.
+- Not yet done: horn envelope, `AutoPilot=1`, autosave after an event, drag-steer before/after logs.
