@@ -24,6 +24,10 @@ if (-not $DryRun) {
     if ($LASTEXITCODE -ne 0) { throw "The GitHub CLI isn't logged in - run 'gh auth login' first." }
     git fetch origin --quiet
     if (-not (git branch -r --contains HEAD)) { throw "HEAD is not pushed yet - push it first (the release is tagged on it)." }
+    # the tag points to a version-only commit: one that changes nothing under src/ (v1.15.1 - v1.16.0 sat on feature commits,
+    # so "the code of v1.16.0" was a feature commit and not a release point). Commit the notes / docs first, then release.
+    $srcTouched = @(git diff-tree --no-commit-id --name-only -r HEAD -- src | Where-Object { $_ })
+    if ($srcTouched.Count -gt 0) { throw "HEAD ($(git rev-parse --short HEAD)) changes src/ ($($srcTouched -join ', ')) - tag a version-only commit: make a separate commit (release notes / docs) on top, push it, then release." }
 }
 
 # 1. build with the version stamped in; MWT_RELEASE leaves the test commands and debug tools out
