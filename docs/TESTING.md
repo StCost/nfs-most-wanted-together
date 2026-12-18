@@ -317,3 +317,12 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - Free-roam traffic, one 10 s window only (the run ran out of time): client built 19 (limit 12 is a placeholder, not agreed).
 - Throttle checks "after": AutoPilot=1 drives (81.4 m/s, no command) - PASS. Horn: `horn on` logs "not linked: nothing sounds" on a single copy, so no envelope trace; needs the two-copy harness. Race and drag did not start (event command did not take on that screen). No crash lines.
 - No before run done. Nothing pushed.
+
+### Slot part 2 (18 Dec 2026): throttle checks before/after, scenario K3
+
+- Before = build of 8b84c7d (just before the throttle commit), after = dev build of the working tree. Same script, one copy each.
+- AutoPilot=1: before 81.7 m/s, after 83.2 m/s, both PASS (no regression).
+- Horn release: both "no trace" - on one copy the horn is not linked ("nothing sounds"), so the envelope needs the two-copy harness. Not proven either way.
+- Race 13.5.1 + autosave, drag 12.7.3: before and after behave alike (race not finished in 420 s in both reruns, drag did not start). Cause is the script: with `[Debug] AutoPilot=1` its `autopilot` command toggles the autopilot OFF in the race (log: "autopilot off"). The first run (race finished in 96 s) got no AutoSave line either, not even "save due" - unproven, needs a rerun with the toggle fixed.
+- Scenario K3: pursuit start 0.0 m corrected, PASS. The scenario's key presses to leave the busted pursuit did not reach the game (no `Command 'key'` lines), so both race commands were refused ("already in an event"). Needs a test command that leaves the current event.
+- Traffic (3 min): host built max 1, client built max 14 (placeholder bound 12, not agreed).
