@@ -339,3 +339,8 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - Free roam 3 min, copies built per 10 s: host avg 0.9 max 4; client avg 8.9 max 18; nothing removed by the game; 0 crash lines. Horn fade 10 steps, biggest gap 16.4 ms.
 - Current build (K4): host avg 1.5 max 4; client avg 4.4 max 12 - at or below the before run.
 - Churn limit now before max + 20% = 21 per 10 s (default of -MaxChurn in tools/coop-scenario.ps1; was the placeholder 12).
+
+### Evidence per fix (18 Dec 2026)
+- 8b84c7d (standings roll): unit tests in tests/test_rollutil.cpp (roll phases, rows past the fourth); user saw the bug live in 1.15.x, fix confirmed by the user-visible roll in later play; no automated in-game check.
+- dfca51c (cars the game put away are not sent): unit tests in tests/test_util.cpp (netutil.h); in-game: K-before vs K4 free-roam traffic, client copies built per 10 s max 18 -> 12, avg 8.9 -> 4.4, 0 crash lines both.
+- 3699895 (their race car goes back to the game after the race): game.cpp only, no unit test possible (game pointers). In-game: K4 two races in a row + free roam on both copies, no invisible-car or crash lines; the "Race: over - their racer ... goes back to the game" log line is the marker. Not reproduced before the fix on the test rig (the original bug needed a long play session), so this is a "no recurrence" check, not a proven repro.
