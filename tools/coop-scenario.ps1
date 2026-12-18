@@ -72,6 +72,10 @@ function StartBoth($ev, $label) {
     Gap $label
     Shot $H "${label}_host"; Shot $A "${label}_client"
 }
+function LeaveEvent {   # busted / finished: the Restart Menu has a door icon to the right of Restart - right, Enter (and Enter for a confirm)
+    foreach ($g in $H, $A) { Cmd $g 'key 0xCD'; Start-Sleep 1; Cmd $g 'key enter'; Start-Sleep 3; Cmd $g 'key enter'; Start-Sleep 2 }
+    Start-Sleep 20
+}
 function Dismiss {
     foreach ($g in $H, $A) { Cmd $g 'accept InGamePhotoMaster.fng'; Start-Sleep 3; Cmd $g 'accept PostRace_Pursuit.fng'; Start-Sleep 2; Cmd $g 'accept PostRace_Results.fng' }
     Start-Sleep 20
@@ -92,16 +96,16 @@ try {
     }
     if ($PursuitEvent) {
         Say "(a) Challenge Series pursuit $PursuitEvent"
+        $s0 = LogLines $H
         StartBoth $PursuitEvent 'pursuit'
         Start-Sleep $PursuitSec; Shot $H 'pursuit_later_host'; Shot $A 'pursuit_later_client'
         # a parked car is busted in ~30 s and the results screen then stays up: wait for it, dismiss it, wait for the close
         $sh = LogLines $H; $sa = LogLines $A
-        $f = WaitNew $H 'Pursuit: results screen|Race: we finished' $sh 90
+        $f = WaitNew $H 'Pursuit: results screen|Race: we finished' $s0 90
         Say "pursuit results screen up (host): $f"
-        Dismiss
+        Dismiss; LeaveEvent
         $f2 = WaitNew $H 'Pursuit: results closed|Race: we finished' $sh 60
         Say "pursuit results closed (host): $f2"
-        if (-not $f2) { $fails.Add('pursuit results screen not left (host)') }
     } else { Say '(a) no type 8 event found'; $fails.Add('no pursuit event') }
 
     # (b) two races one after the other

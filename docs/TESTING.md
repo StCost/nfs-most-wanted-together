@@ -309,3 +309,11 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - Invisible peer car: not shown in this run (screenshots only for the pursuit start and traffic; no check was made of the peer car in them).
 - Rolling-start freeze / restart-by-state refactor (rollutil.h): the pursuit start logged `rolling start - our car held at its first frame` and a let-go line on both games; no behaviour difference seen. Not a full proof.
 - Not yet done: horn envelope, `AutoPilot=1`, autosave after an event, drag-steer before/after logs.
+
+### Scenario run K2 and throttle checks "after" (18 Dec 2026, dev build 13d55b3)
+
+- Pursuit 19.8.1 start distance: 1.5 m raw, reads 0.28 s apart at 42.9 m/s, 0.0 m corrected - PASS (the earlier 14.3 m was read-time skew).
+- Not passed: the busted pursuit leaves the Restart Menu up, `event 13.5.1` was then sent over it; both races started on the host but the host's results/"we finished" lines did not match what the script waits for, and race 2 never matched on the client. Script now leaves the menu (right, Enter) before the races; untested.
+- Free-roam traffic, one 10 s window only (the run ran out of time): client built 19 (limit 12 is a placeholder, not agreed).
+- Throttle checks "after": AutoPilot=1 drives (81.4 m/s, no command) - PASS. Horn: `horn on` logs "not linked: nothing sounds" on a single copy, so no envelope trace; needs the two-copy harness. Race and drag did not start (event command did not take on that screen). No crash lines.
+- No before run done. Nothing pushed.
