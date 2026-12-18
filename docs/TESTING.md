@@ -334,3 +334,8 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - Pursuit 19.8.1 run last: FAIL for the start-distance check only: by then the autopilot cars are far apart (76 m), so the <5 m criterion fits only a pursuit started first (K2/K3: 0.0 m). Leaving a busted pursuit still needs a test command; the pursuit therefore goes first for the distance check and its results screen blocks later events.
 - Throttle checks one copy: AutoPilot=1 83.1 m/s PASS; race 13.5.1 finished and the autosave line appeared PASS; drag 12.7.3 finished (free-steering patch line not logged); horn trace needs two copies (see above); 0 crash lines.
 - No regression found; "before" run not needed.
+
+### K-before (18 Dec 2026): traffic churn baseline, old build 8b84c7d
+- Free roam 3 min, copies built per 10 s: host avg 0.9 max 4; client avg 8.9 max 18; nothing removed by the game; 0 crash lines. Horn fade 10 steps, biggest gap 16.4 ms.
+- Current build (K4): host avg 1.5 max 4; client avg 4.4 max 12 - at or below the before run.
+- Churn limit now before max + 20% = 21 per 10 s (default of -MaxChurn in tools/coop-scenario.ps1; was the placeholder 12).

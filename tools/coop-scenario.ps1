@@ -19,7 +19,7 @@ param(
     [string]$RaceEvent = '13.5.1',
     [int]$TrafficMinutes = 10,
     [double]$MaxStartM = 5,
-    [int]$MaxChurn = 12,
+    [int]$MaxChurn = 21,
     [int]$PursuitSec = 40
 )
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
