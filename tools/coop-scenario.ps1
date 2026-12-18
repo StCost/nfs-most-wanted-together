@@ -76,6 +76,24 @@ function LeaveEvent {   # busted / finished: the Restart Menu has a door icon to
     foreach ($g in $H, $A) { Cmd $g 'key 0xCD'; Start-Sleep 1; Cmd $g 'key enter'; Start-Sleep 3; Cmd $g 'key enter'; Start-Sleep 2 }
     Start-Sleep 20
 }
+function AutoOn($g) {   # the autopilot command toggles: make sure it ends up ON (the [Debug] ini switch may already have engaged it)
+    Cmd $g 'autopilot'; Start-Sleep 1
+    $l = Get-Content "$g\scripts\MWTogether.log" -Tail 30 | Select-String -Pattern "Command 'autopilot': autopilot (ON|off)" | Select-Object -Last 1
+    if ($l -and $l.Matches[0].Groups[1].Value -eq 'off') { Cmd $g 'autopilot' }
+}
+function HornCheck {   # the horn's release must step the volume every frame (a gap over 40 ms = throttled)
+    Cmd $H 'horntrace'; Start-Sleep 1; $n0 = LogLines $H
+    Cmd $H 'horn on'; Start-Sleep 2; $n1 = LogLines $H; Cmd $H 'horn off'; Start-Sleep 2
+    $t = @(Get-Content "$H\scripts\MWTogether.log" | Select-Object -Skip $n1 | Select-String -Pattern 'Horn trace: .* (set|stop) volume (\d+) .* at ([\d.]+) ms' | ForEach-Object { [double]$_.Matches[0].Groups[3].Value })
+    Cmd $H 'horntrace'
+    $link = Get-Content "$H\scripts\MWTogether.log" | Select-Object -Skip $n0 | Select-String -Pattern "Command 'horn on': .*" | Select-Object -First 1
+    if ($t.Count -ge 2) {
+        $mx = (1..($t.Count - 1) | ForEach-Object { $t[$_] - $t[$_ - 1] } | Measure-Object -Maximum).Maximum
+        $ok = $t.Count -ge 6 -and $mx -le 40
+        Say ("horn release: {0} volume steps, biggest gap {1:F1} ms (need >= 6 steps, gap <= 40 ms) - {2}" -f $t.Count, $mx, $(if ($ok) { 'PASS' } else { 'FAIL' }))
+        if (-not $ok) { $fails.Add("horn release steps $($t.Count), gap $([math]::Round($mx,1)) ms") }
+    } else { Say ("horn release: no trace lines ({0}) - FAIL" -f $link.Line); $fails.Add('no horn trace lines') }
+}
 function Dismiss {
     foreach ($g in $H, $A) { Cmd $g 'accept InGamePhotoMaster.fng'; Start-Sleep 3; Cmd $g 'accept PostRace_Pursuit.fng'; Start-Sleep 2; Cmd $g 'accept PostRace_Results.fng' }
     Start-Sleep 20
@@ -88,7 +106,28 @@ try {
     On $H; Start-MwtGame -KeepRunning | Out-Null; On $A; Start-MwtGame -KeepRunning | Out-Null
     On $H; Say ("host sees client car: " + (Wait-MwtLog 'Ghost acquired' 120)); Start-Sleep 6
 
-    # (a) Challenge Series pursuit start
+    HornCheck
+
+    # (b) two races one after the other
+    foreach ($n in 1, 2) {
+        Say "(b) race $n ($RaceEvent)"
+        StartBoth $RaceEvent "race$n"
+        $sh = LogLines $H; $sa = LogLines $A
+        AutoOn $H; AutoOn $A
+        $f = WaitNew $H 'Race: we finished' $sh 420; $f2 = WaitNew $A 'Race: (we finished|we.re over the line|the other player won)' $sa 90
+        Say "race $n finished: host $f, client $f2"
+        if (-not ($f -and $f2)) { $fails.Add("race $n not finished on both") }
+        Start-Sleep 8; Shot $H "race${n}_results_host"; Cmd $H 'autopilot'; Cmd $A 'autopilot'; Dismiss
+    }
+
+    # (c) traffic in free roam
+    $tC = Get-Date -Format 'HH:mm:ss'
+    Say "(c) free roam traffic for $TrafficMinutes min (both on autopilot)"
+    AutoOn $H; AutoOn $A
+    Start-Sleep ($TrafficMinutes * 60)
+    Shot $H 'traffic_host'; Shot $A 'traffic_client'
+
+    # (a) Challenge Series pursuit start (last: a busted pursuit leaves the game in its event, and the races would be refused)
     if (-not $PursuitEvent) {
         Cmd $H 'events'; Start-Sleep 3
         $m = Get-Content "$H\scripts\MWTogether.log" | Select-String -Pattern 'Events:\s+(\S+)\s+type 8 car' | Select-Object -First 1
@@ -107,25 +146,6 @@ try {
         $f2 = WaitNew $H 'Pursuit: results closed|Race: we finished' $sh 60
         Say "pursuit results closed (host): $f2"
     } else { Say '(a) no type 8 event found'; $fails.Add('no pursuit event') }
-
-    # (b) two races one after the other
-    foreach ($n in 1, 2) {
-        Say "(b) race $n ($RaceEvent)"
-        StartBoth $RaceEvent "race$n"
-        $sh = LogLines $H; $sa = LogLines $A
-        Cmd $H 'autopilot'; Cmd $A 'autopilot'
-        $f = WaitNew $H 'Race: we finished' $sh 420; $f2 = WaitNew $A 'Race: (we finished|we.re over the line|the other player won)' $sa 90
-        Say "race $n finished: host $f, client $f2"
-        if (-not ($f -and $f2)) { $fails.Add("race $n not finished on both") }
-        Start-Sleep 8; Shot $H "race${n}_results_host"; Dismiss
-    }
-
-    # (c) traffic in free roam
-    $tC = Get-Date -Format 'HH:mm:ss'
-    Say "(c) free roam traffic for $TrafficMinutes min (both on autopilot)"
-    Cmd $H 'autopilot'; Cmd $A 'autopilot'
-    Start-Sleep ($TrafficMinutes * 60)
-    Shot $H 'traffic_host'; Shot $A 'traffic_client'
 } catch { Say "ERR $_"; $fails.Add("script error: $_") }
 finally {
     foreach ($p in $ph, $pa) { taskkill /PID $p.Id /T /F 2>$null | Out-Null }

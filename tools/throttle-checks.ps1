@@ -83,10 +83,12 @@ try {
     foreach ($ev in @(@($RaceEvent, 'race'), @($DragEvent, 'drag'))) {
         $e = $ev[0]; $what = $ev[1]; $s = Lines
         Send-MwtCmd "event $e" | Out-Null
-        $go = WaitNew 'Start: go \(' $s 180
+        $go = WaitNew 'Start: (go \(|on the grid - no wait)' $s 180
         if (-not $go) { Say "${what} $e : did not start - FAIL"; $fails.Add("$what did not start"); continue }
         if ($what -eq 'drag') { Say ("drag {0}: free steering patch {1}" -f $e, $(if (Get-Content $logf | Select-Object -Skip $s | Select-String 'drag races steer freely' -Quiet) { 'on' } else { 'not logged' })) }
-        Send-MwtCmd 'autopilot' | Out-Null
+        Send-MwtCmd 'autopilot' | Out-Null; Start-Sleep 1
+        $ap = Get-Content $logf -Tail 30 | Select-String -Pattern "Command 'autopilot': autopilot (ON|off)" | Select-Object -Last 1
+        if ($ap -and $ap.Matches[0].Groups[1].Value -eq 'off') { Send-MwtCmd 'autopilot' | Out-Null }   # the command toggles; the ini switch may have it on already
         $fin = WaitNew 'Race: we finished' $s 420
         Say "$what ${e}: finished $fin"
         if (-not $fin) { $fails.Add("$what not finished"); continue }
