@@ -614,6 +614,15 @@ TEST(packets_tires_round_trip_and_validation) {
     CHECK(Tires::Newer(100, 100, true));
     CHECK(!Tires::Newer(99, 100, true));
     CHECK(Tires::Newer(5, 4294967000u, true));   // the tick counter wrapping
+    // send decisions: a change goes out once and is repeated once; a flat tyre is resent every FlatMs; no peers or no car: nothing
+    CHECK_EQ(Tires::SendKind(true, false, true, true, 5000, 0, 0), 1);
+    CHECK_EQ(Tires::SendKind(true, false, false, true, 5000, 0, 0), 0);
+    CHECK_EQ(Tires::SendKind(true, false, true, false, 5000, 0, 0), 0);
+    CHECK_EQ(Tires::SendKind(false, false, true, true, 5900, 5000, 6000), 0);       // repeat not due yet
+    CHECK_EQ(Tires::SendKind(false, false, true, true, 6000, 5000, 6000), 2);       // repeat due
+    CHECK_EQ(Tires::SendKind(false, true, true, true, 5500, 5000, 0), 0);           // flat look, but sent <1 s ago
+    CHECK_EQ(Tires::SendKind(false, true, true, true, 6000, 5000, 0), 2);           // flat resend
+    CHECK_EQ(Tires::SendKind(false, false, true, true, 10, 4294967000u, 4294967290u), 2);  // tick counter wrapped
     Datagrams d = SerializeOnHost([s] { Net::SendTires(s, 1234); });
     REQUIRE(d.size() == 1);
     CHECK_EQ(d[0].size(), sizeof(TiresPacket));

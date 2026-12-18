@@ -16,4 +16,11 @@ namespace Tires {
     inline bool Valid(uint8_t state) { for (int i = 0; i < 4; ++i) if (Get(state, i) == 3) return false; return true; }
     // a packet that arrived late (stamp: the sender's tick count at the change) doesn't undo a newer one
     inline bool Newer(uint32_t stamp, uint32_t last, bool haveLast) { return !haveLast || (int32_t)(stamp - last) >= 0; }
+    // what the owner sends this tick: 0 nothing, 1 a change (repeated once after RepeatMs), 2 a plain resend
+    inline int SendKind(bool resync, bool flat, bool peers, bool me, uint32_t now, uint32_t stamp, uint32_t repeatAt) {
+        if (resync && peers && me) return 1;
+        if (flat && peers && me && now - stamp >= RepeatMs) return 2;
+        if (repeatAt && (int32_t)(now - repeatAt) >= 0) return 2;
+        return 0;
+    }
 }

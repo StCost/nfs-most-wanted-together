@@ -141,9 +141,8 @@ void Game::TiresTick(uint32_t eventHash) {
     // and a player whose game lost the state (packet, short disconnect) gets it again
     bool flat = g_tireMine && Tick::Every(GetTickCount(), g_tireFlatAt, Tires::FlatMs);
     if (me && (resync || flat)) ReadMyTires();                        // sends by itself what changed
-    if (resync && peers && me) SendMyTires(true);
-    else if (flat && peers && me && GetTickCount() - g_tireStamp >= Tires::RepeatMs) SendMyTires(false);
-    else if (g_tireRepeatAt && (int32_t)(GetTickCount() - g_tireRepeatAt) >= 0) SendMyTires(false);
+    int kind = Tires::SendKind(resync, flat, peers, me != nullptr, GetTickCount(), g_tireStamp, g_tireRepeatAt);
+    if (kind) SendMyTires(kind == 1);
     for (int k = 0; k < MAX_PLAYERS; ++k) {
         if (!g_tireHave[k]) continue;
         void* iv = PeerCarOf(k);
