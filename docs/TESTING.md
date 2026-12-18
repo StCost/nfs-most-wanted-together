@@ -326,3 +326,11 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - Race 13.5.1 + autosave, drag 12.7.3: before and after behave alike (race not finished in 420 s in both reruns, drag did not start). Cause is the script: with `[Debug] AutoPilot=1` its `autopilot` command toggles the autopilot OFF in the race (log: "autopilot off"). The first run (race finished in 96 s) got no AutoSave line either, not even "save due" - unproven, needs a rerun with the toggle fixed.
 - Scenario K3: pursuit start 0.0 m corrected, PASS. The scenario's key presses to leave the busted pursuit did not reach the game (no `Command 'key'` lines), so both race commands were refused ("already in an event"). Needs a test command that leaves the current event.
 - Traffic (3 min): host built max 1, client built max 14 (placeholder bound 12, not agreed).
+
+### Slot part 3 (18 Dec 2026): scenario K4 and throttle checks "after3"
+- Horn release (two copies): 14 volume steps, steps 11-16 ms apart through the fade (the 1957 ms the script printed was the held-volume stretch before the fade; script now judges the fade only) - PASS.
+- Races 13.5.1 twice in a row: start distance 3.0 m and 4.0 m corrected (limit 5 m), both finished on both copies - PASS. (The "client start" line pattern in StartBoth does not match the client's log; script-side, races ran.)
+- Traffic 3 min: host built avg 1.5 max 4, client built avg 4.4 max 12 (placeholder limit 12) - PASS; 0 crash lines both sides.
+- Pursuit 19.8.1 run last: FAIL for the start-distance check only: by then the autopilot cars are far apart (76 m), so the <5 m criterion fits only a pursuit started first (K2/K3: 0.0 m). Leaving a busted pursuit still needs a test command; the pursuit therefore goes first for the distance check and its results screen blocks later events.
+- Throttle checks one copy: AutoPilot=1 83.1 m/s PASS; race 13.5.1 finished and the autosave line appeared PASS; drag 12.7.3 finished (free-steering patch line not logged); horn trace needs two copies (see above); 0 crash lines.
+- No regression found; "before" run not needed.

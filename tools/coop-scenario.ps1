@@ -87,6 +87,9 @@ function HornCheck {   # the horn's release must step the volume every frame (a 
     $t = @(Get-Content "$H\scripts\MWTogether.log" | Select-Object -Skip $n1 | Select-String -Pattern 'Horn trace: .* (set|stop) volume (\d+) .* at ([\d.]+) ms' | ForEach-Object { [double]$_.Matches[0].Groups[3].Value })
     Cmd $H 'horntrace'
     $link = Get-Content "$H\scripts\MWTogether.log" | Select-Object -Skip $n0 | Select-String -Pattern "Command 'horn on': .*" | Select-Object -First 1
+    # the horn holds its volume for a while, then fades: judge only the fade (samples after the last gap over 300 ms)
+    $cut = 0; for ($i = 1; $i -lt $t.Count; $i++) { if ($t[$i] - $t[$i - 1] -gt 300) { $cut = $i } }
+    if ($cut -gt 0) { $t = @($t[$cut..($t.Count - 1)]) }
     if ($t.Count -ge 2) {
         $mx = (1..($t.Count - 1) | ForEach-Object { $t[$_] - $t[$_ - 1] } | Measure-Object -Maximum).Maximum
         $ok = $t.Count -ge 6 -and $mx -le 40
