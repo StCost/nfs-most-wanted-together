@@ -53,7 +53,10 @@ static void ExtraCollisions(int k, ExtraGhost& g, void* rb, const Net::Snapshot&
     // seen from a client their states come through the host (relayed): a longer gap before it counts as a hitch
     bool hitch = HitUtil::StateHitch(snap.valid && snap.s.hasCar, now - snap.recvTick,
                                      HitUtil::HitchMsFor(!g_cfg.isHost));
-    bool hold = Tick::Before(now, g.holdUntil) || g_protectHolding || Tick::Before(now, g_noHitUntil);
+    bool peerReset = snap.valid && (snap.s.pad2[0] & 2) != 0;
+    if (peerReset) BlinkCar(k, g.iv);
+    bool resetting = peerReset || ResetBlinking(LocalVehicle());
+    bool hold = resetting || Tick::Before(now, g.holdUntil) || g_protectHolding || Tick::Before(now, g_noHitUntil);
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {
         const float* lp = RB_GetVec(lrb, RB_GetPosition);

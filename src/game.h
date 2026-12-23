@@ -86,6 +86,8 @@ namespace Game {
     std::string DebugRamSpeed(const char* args);  // test: 'ramspeed <km/h>' - the speed of 'ram' / 'ram cop'
     std::string DebugCopWreck();                  // test: 'copwreck' - wreck the nearest of their cops here
     std::string DebugSideShove(bool on);        // test: "sideshove on|off" - the side-by-side push limit
+    bool ResetBlinks();                        // our car is blinking after a reset (CarState::pad2[0] bit 1)
+    std::string DebugReset();                   // test: reset our car onto the road, like the reset key
     std::string DebugRam(bool cop = false);   // test: hit the other player's car (cop: their nearest police car)
     std::string DebugPos();             // test: our position and speed
     std::string DebugStartTrace();      // test: log our car and the start hold every 0.25 s for 60 s

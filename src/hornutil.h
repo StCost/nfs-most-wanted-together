@@ -11,6 +11,7 @@ namespace Horn {
     constexpr float HELD_THRESHOLD = 0.5f;     // a button binding reads 1 held / 0 released
     constexpr uint8_t STATE_BIT = 1;           // CarState::pad2[1] bit 0: the sender's horn sounds
     constexpr int MAX_VOLUME = 0x7FFF;
+    constexpr int HORN_VOLUME = MAX_VOLUME / 2;   // the players' horns play at half the sound system's full volume
     constexpr int PITCH_1 = 0x1000;            // 4.12 fixed point: 1.0 = the sample's own pitch
     constexpr int MAX_SAMPLE = 50;             // the sample bank's last index
     constexpr float FULL_VOLUME_M = 10.f;      // closer than this: as loud as our own
@@ -53,14 +54,14 @@ namespace Horn {
         return false;
     }
 
-    // the volume (0..MAX_VOLUME) of another player's horn `distM` metres away: full up to FULL_VOLUME_M,
+    // the volume (0..HORN_VOLUME) of another player's horn `distM` metres away: full up to FULL_VOLUME_M,
     // then falling off (squared) to nothing at SILENT_M
     inline int Volume(float distM) {
         if (!(distM >= 0.f)) return 0;                  // NaN / negative: not heard
-        if (distM <= FULL_VOLUME_M) return MAX_VOLUME;
+        if (distM <= FULL_VOLUME_M) return HORN_VOLUME;
         if (distM >= SILENT_M) return 0;
         float t = (SILENT_M - distM) / (SILENT_M - FULL_VOLUME_M);
-        return (int)(MAX_VOLUME * t * t + 0.5f);
+        return (int)(HORN_VOLUME * t * t + 0.5f);
     }
 
     inline int ClampSample(int s) { return s < 0 ? 0 : s > MAX_SAMPLE ? MAX_SAMPLE : s; }

@@ -305,7 +305,7 @@ void Game::HornTick(bool linked) {
     bool key = g_cfg.noSpeedbreaker && HU::OwnSounds(HornBindHeld(iv), now, g_hornTapAt, g_hornHaveTap);
     bool want = key || g_hornTestActive;
     bool ownStarted = !g_ownHorn.blk;
-    HornVoiceDrive(g_ownHorn, want, want && !g_ownHorn.blk ? HornSample() : g_ownHorn.sample, HU::MAX_VOLUME, dtMs);
+    HornVoiceDrive(g_ownHorn, want, want && !g_ownHorn.blk ? HornSample() : g_ownHorn.sample, HU::HORN_VOLUME, dtMs);
     if (want != g_hornOwnOn) {
         g_hornOwnOn = want;
         if (want) {

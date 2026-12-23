@@ -19,6 +19,7 @@
 #include "opponentsutil.h"
 #include "standingsutil.h"
 #include "hornutil.h"
+#include "hookutil.h"
 #include "tiresutil.h"
 #include "mem.h"
 #include "log.h"
@@ -92,7 +93,7 @@ enum IV { IV_GetSimable = 1, IV_IsSpooled = 16, IV_GetVehicleName = 19, IV_GetVe
           IV_SetDriverClass = 21, IV_GetDriverClass = 22, IV_IsLoading = 23, IV_GetCustomizations = 50 };
 enum DriverClassE { DRV_HUMAN = 0, DRV_TRAFFIC = 1, DRV_COP = 2, DRV_RACER = 3, DRV_NONE = 4, DRV_NIS = 5, DRV_REMOTE = 6 };
 // IRBVehicle slots
-enum IRBV { IRBV_EnableObjectCollisions = 3 };
+enum IRBV { IRBV_EnableObjectCollisions = 3, IRBV_GetInvulnerability = 5 };
 
 static bool IsExtraGhost(void* iv);   // extras.inl: the cars of the players beyond the partner
 
@@ -215,6 +216,48 @@ namespace {
         if (!r) return;
         using Fn = void(__thiscall*)(void*, bool);
         VCall<Fn>(r, IRBV_EnableObjectCollisions)(r, on);
+    }
+
+    // Making another player's car here blink: DrawCar::OnService (0x6B6FB0) flashes a car whose
+    // IRBVehicle::GetInvulnerability says 1 or 2. Their copy often has the remote-player body, where the
+    // state is never kept, so that slot is answered by us for as long as their reset lasts.
+    using GetInvulnFn = int(__thiscall*)(void*);
+    static HookUtil::VtableOriginals<GetInvulnFn> g_invulnOrig;
+    static struct { void* irbv; DWORD until; bool drawn; } g_blink[MAX_PLAYERS];
+    static int __fastcall BlinkInvulnHook(void* self, void*) {
+        for (auto& b : g_blink)
+            if (b.irbv == self && Tick::Before(GetTickCount(), b.until)) {
+                if (!b.drawn) { b.drawn = true; LOG("Ghost: their car blinks (asked by the renderer)"); }
+                return 2;
+            }
+        GetInvulnFn orig = g_invulnOrig.Find(*(void**)self);
+        return orig ? orig(self) : 0;
+    }
+    // every frame while player `k` (their Net slot) is resetting; false: their car here cannot blink
+    bool BlinkCar(int k, void* iv) {
+        if (k < 0 || k >= MAX_PLAYERS || !IsVehicle(iv)) return false;
+        void* r = Find(iv, Addr::H_IRBVehicle);
+        uintptr_t vt = r ? VTable(r) : 0;
+        if (!vt) return false;
+        GetInvulnFn hook = (GetInvulnFn)(void*)&BlinkInvulnHook;
+        if (!g_invulnOrig.Has((void*)vt)) {
+            uintptr_t f = 0;
+            if (!Mem::Read(vt + IRBV_GetInvulnerability * 4, f) || !g_invulnOrig.Add((void*)vt, (GetInvulnFn)f, hook)) return false;
+            Mem::PatchPointer((void*)(vt + IRBV_GetInvulnerability * 4), (void*)&BlinkInvulnHook);
+        }
+        if (!Tick::Before(GetTickCount(), g_blink[k].until)) g_blink[k].drawn = false;
+        g_blink[k].irbv = r; g_blink[k].until = GetTickCount() + 200;
+        return true;
+    }
+
+    // The car is in the game's post-reset state (RBVehicle::GetInvulnerability 1 = the player's reset,
+    // 2 = the game's own): it blinks and drives through cars. Only RBVehicle keeps it.
+    bool ResetBlinking(void* iv) {
+        void* r = RBVehicleOf(iv);
+        uintptr_t f = 0;
+        if (!r || !Mem::Read(VTable(r) + IRBV_GetInvulnerability * 4, f) || (f != 0x6B7CD0 && f != (uintptr_t)&BlinkInvulnHook)) return false;
+        int t = VCall<int(__thiscall*)(void*)>(r, IRBV_GetInvulnerability)(r);
+        return t == 1 || t == 2;
     }
 
     // IRigidBody::GetDimension (slot 18): the collision box's half-extents in local X/Y/Z.
@@ -2520,6 +2563,18 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         g_ghostJumpHold = jumpAt && nowTick - jumpAt < HitUtil::GHOST_JUMP_HOLD_MS;
     }
     bool hitch = HitUtil::StateHitch(latest.valid && latest.s.hasCar, nowTick - latest.recvTick) || g_ghostJumpHold;
+    // either of us just reset onto the road (blinking): no collisions between us. Only our own reset also
+    // drops our hit handling (theirs can be anywhere on the map: our cop / traffic hits go on)
+    bool peerReset = latest.valid && (latest.s.pad2[0] & 2) != 0;
+    bool ownReset = ResetBlinking(LocalVehicle());
+    bool resetting = peerReset || ownReset;
+    if (ownReset) { g_noHitUntil = nowTick + 500; g_pushFrom = 0; }
+    {   // their car blinks here too
+        static bool was = false;
+        bool blinks = peerReset && BlinkCar(Net::PrimarySlot(), g_ghost);
+        if (peerReset && !was) LOG("Ghost: the other player reset their car%s", blinks ? "" : " (their car here cannot blink)");
+        was = peerReset;
+    }
     float sep = -1.f;
     bool tooClose = false;
     if (void* lrb = RigidBodyOf(LocalVehicle())) {
@@ -2598,11 +2653,11 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         }
         memcpy(prevV, lv, 12); prevT = tnow;
     }
-    bool wantCollide = HitUtil::WantPlayerCollide(g_cfg.ghostCollisions, hitch, g_protectHolding, tooClose, g_ghostCollide);
+    bool wantCollide = HitUtil::WantPlayerCollide(g_cfg.ghostCollisions, hitch, g_protectHolding || resetting, tooClose, g_ghostCollide);
     if (wantCollide != g_ghostCollide) {
         SetCollisions(g_ghost, wantCollide);
         g_ghostCollide = wantCollide;
-        const char* why = wantCollide ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
+        const char* why = wantCollide ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : resetting ? " (reset)" : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
         LOG("Ghost collisions %s%s", wantCollide ? "ON" : "OFF", why);
     } else if (!g_ghostCollide) {
         // keep them off: a race's start (grid placement, reset to the start positions, the countdown)
@@ -2612,7 +2667,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         if (GetTickCount() - lastOff > 200) { lastOff = GetTickCount(); SetCollisions(g_ghost, false); }
     }
 
-    const char* offWhy = !g_cfg.ghostCollisions ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
+    const char* offWhy = !g_cfg.ghostCollisions ? "" : hitch ? (g_ghostJumpHold ? " (jump)" : " (hitch)") : resetting ? " (reset)" : g_protectHolding ? " (teleport)" : tooClose ? " (overlap)" : "";
     static char text[256] = ""; static uint32_t nextText = 0;   // the overlay reads it 5 times a second
     if (Tick::Every(GetTickCount(), nextText, 200))
         sprintf_s(text, "%s  jitter %.1fmm  extrap %.0fms  dist %.0fm  err %.1fm  coll %s%s", g_ghostName, g_jitterMm, g_extrapMs, sep, err,

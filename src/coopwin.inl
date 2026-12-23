@@ -1103,6 +1103,18 @@ static void CopWreckSafe(char* out, size_t n) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "copwreck: exception"); }
 }
 std::string Game::DebugCopWreck() { char b[96] = "not in game"; if (g_ok && GameFlowState() == 6) CopWreckSafe(b, sizeof(b)); return b; }
+bool Game::ResetBlinks() { return g_ok && ResetBlinking(LocalVehicle()); }
+
+// test: IResetable (handle 0x620250) slot 2, ResetVehicle(bool manual) = ResetCar 0x6B08C0
+std::string Game::DebugReset() {
+    void* iv = g_ok && GameFlowState() == 6 ? LocalVehicle() : nullptr;
+    void* r = iv ? Find(iv, 0x620250) : nullptr;
+    uintptr_t f = 0;
+    if (!r || !Mem::Read(VTable(r) + 2 * 4, f) || f != 0x6B08C0) return "reset: no car";
+    bool ok = VCall<bool(__thiscall*)(void*, bool)>(r, 2)(r, true);
+    return ok ? "reset: done" : "reset: the game refused";
+}
+
 std::string Game::DebugRam(bool cop) { char b[96] = "not in game"; if (g_ok && GameFlowState() == 6) RamSafe(b, sizeof(b), cop); return b; }
 // Test: `ram side` - put our car beside the other player's moving car (2.6 m to its right, same heading and
 // speed) drifting into it at 3 m/s: the side-by-side touch. Both cars driving (autopilot), within 30 m (a longer

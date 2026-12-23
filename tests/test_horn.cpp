@@ -15,16 +15,17 @@ TEST(horn_bind_held) {
 }
 
 TEST(horn_volume_by_distance) {
-    CHECK_EQ(Volume(0.f), MAX_VOLUME);
-    CHECK_EQ(Volume(FULL_VOLUME_M), MAX_VOLUME);
+    CHECK_EQ(HORN_VOLUME, MAX_VOLUME / 2);
+    CHECK_EQ(Volume(0.f), HORN_VOLUME);
+    CHECK_EQ(Volume(FULL_VOLUME_M), HORN_VOLUME);
     CHECK_EQ(Volume(SILENT_M), 0);
     CHECK_EQ(Volume(1000.f), 0);
     CHECK_EQ(Volume(-1.f), 0);
     CHECK_EQ(Volume(NAN), 0);
-    int prev = MAX_VOLUME;
+    int prev = HORN_VOLUME;
     for (float d = FULL_VOLUME_M; d < SILENT_M; d += 5.f) { int v = Volume(d); CHECK(v <= prev); CHECK(v >= 0); prev = v; }
     int mid = Volume((FULL_VOLUME_M + SILENT_M) / 2);
-    CHECK(mid > MAX_VOLUME / 5 && mid < MAX_VOLUME / 3);   // squared falloff: a quarter at half way
+    CHECK(mid > HORN_VOLUME / 5 && mid < HORN_VOLUME / 3);   // squared falloff: a quarter at half way
 }
 
 TEST(horn_sample_clamped) {

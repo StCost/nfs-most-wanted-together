@@ -117,7 +117,7 @@ struct CarState {
     uint8_t  pursuitBarKind;
     uint8_t  unused2[2];    // (summed cop counts on the pursuit board before 30) 0
     uint8_t  feMode;        // the part of the game the sender is in: ModeUtil::Mode (modeutil.h), 0 = main menu / unknown
-    uint8_t  pad2[3];       // [0] bit 0: on the Quick Race car screen (the car sent now is our pick, qrcarutil.h)
+    uint8_t  pad2[3];       // [0] bit 0: on the Quick Race car screen (the car sent now is our pick, qrcarutil.h); bit 1: just reset, blinking
                             // [1] bit 0: the sender's horn sounds (hornutil.h); bit 1: a spike strip popped a tyre of theirs in the last
                             //     few seconds (noticeutil.h)
 };
@@ -366,7 +366,7 @@ struct TrailerPacket {
 #pragma pack(pop)
 
 constexpr uint32_t COOP_MAGIC   = 0x4F43574D; // "MWCO"
-constexpr uint16_t COOP_VERSION = 35;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
+constexpr uint16_t COOP_VERSION = 36;   // 18: shared pursuits (CarState heat100 / pursuitFlags / bustSeq / coolLeft10)
                                         // 19: pursuit flags READY / EVADED / HIDING (an 18 build drops states carrying them)
                                         // 20: one cooldown for both, the other player's pursuit bar (CarState pursuitBar)
                                         // 21: a bust in a shared free-roam pursuit busts both; the bar is the game's meter value
@@ -387,6 +387,7 @@ constexpr uint16_t COOP_VERSION = 35;   // 18: shared pursuits (CarState heat100
                                         // 33: CarState pad2[1] spikes-hit bit, pursuitFlags escaped bit 16 (spiked / busted / escaped notices for the others)
                                         // 34: PKT_CRIBSTATS (career %, bounty, cash for the safehouse panel)
                                         // 35: PKT_TIRES (flat tyres)
+                                        // 36: CarState pad2[0] reset-blink bit (no collisions with that player)
 
 // The mod version (release builds stamp it: build.bat / tools\release.ps1)
 #ifndef MWT_VERSION
