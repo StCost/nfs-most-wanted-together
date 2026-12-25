@@ -36,9 +36,9 @@ bool Game::InstallWeatherSync() {
 // host: send the weather a few times a second
 void Game::WeatherTick(bool connected) {
     static DWORD next = 0, nextLog = 0;
-    if (!g_ok || !connected || !g_cfg.syncWeather || !g_cfg.isHost || GetTickCount() < next) return;
+    if (!g_ok || !connected || !g_cfg.syncWeather || !g_cfg.isHost || !Tick::Due(GetTickCount(), next)) return;
     next = GetTickCount() + 200;
     float cloud = g_myRain > 0 ? g_myRain : g_myCloud;        // when it rains the game uses the rain value for both
     Net::SendWeather(g_myRain, cloud);
-    if (GetTickCount() >= nextLog) { nextLog = GetTickCount() + 60000; LOG("Weather: sending rain %.2f cloud %.2f", g_myRain, cloud); }
+    if (Tick::Due(GetTickCount(), nextLog)) { nextLog = GetTickCount() + 60000; LOG("Weather: sending rain %.2f cloud %.2f", g_myRain, cloud); }
 }

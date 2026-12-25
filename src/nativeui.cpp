@@ -34,10 +34,9 @@ namespace {
                        DECLINE_EDITED = 0xC9D30688, LEAVE_SCREEN = 0x587C018B, PC_DISPLAY = 0x9CDD83CA;
     constexpr uint32_t PAD_ACCEPT = 0x406415E3;
     constexpr uint32_t PAD_UP = 0x72619778, PAD_DOWN = 0x911C0A4B;
-    constexpr uint32_t PROFILE_NAME = 0xB514E2D8;          // MainMenu.fng: the profile box
     constexpr uint32_t HEADER_TEXT = 0x42ADB44C, HEADER_ICON = 0x08007B4C;
     constexpr uint32_t LANG_ON = 0x417B2604, LANG_OFF = 0x70DFE5C2;        // the game's own "On" / "Off"
-    constexpr uint32_t TEX_ONLINE = 0x5A5E5137, TEX_PLAYER = 0xD708EFEF, TEX_LAN = 0xD13A2E66;
+    constexpr uint32_t TEX_PLAYER = 0xD708EFEF, TEX_LAN = 0xD13A2E66;
     // the game's package names (its own strings: QueuePackageSwitch keeps the pointer)
     const char* const kOptionsFng = (const char*)0x89E55C, *const kPauseOptionsFng = (const char*)0x897450,
               *const kPauseMainFng = (const char*)0x897464, *const kMainMenuFng = (const char*)0x89AE54,
@@ -113,7 +112,6 @@ namespace {
     char g_title[W_COUNT][48], g_value[W_COUNT][96];
     std::vector<StringRec> g_ours;
     StringRec* g_table = nullptr; int g_tableN = 0;      // our merged copy (what RecordTable points at)
-    const StringRec* g_gameTable = nullptr;              // the game's table it was made from
 
     void InitStrings() {
         g_ours = {
@@ -139,7 +137,6 @@ namespace {
         if (!t) return;
         memcpy(t, v.data(), v.size() * sizeof(StringRec));
         StringRec* old = g_table;
-        g_gameTable = cur;
         g_table = t; g_tableN = (int)v.size();
         Mem::Write(kRecordTable, t);
         Mem::Write(kNumRecords, g_tableN);
@@ -168,9 +165,8 @@ namespace {
     int      g_editRow = -1;
     // Options.fng / Pause_Options.fng treat ACCEPT as "keep and go back" (a package response).
     // Enter on a Together row must stay: we don't forward ACCEPT to the widget menu, and we drop
-    // LEAVE_SCREEN for this package while g_stayOnAccept is set. Reopen is only a fallback.
+    // LEAVE_SCREEN for this package. Reopen is only a fallback.
     DWORD    g_acceptAt = 0;              // when ACCEPT reached the screen
-    bool     g_stayOnAccept = false;      // this ACCEPT is an in-place row action: do not leave
     int      g_reopenRow = -1;            // fallback: open again on this row if the package still left
     bool     g_reopening = false;         // ... keeping the edits not saved yet
     // Pause_Options.fng may leave first and send ACCEPT after: where to go is decided a moment later
@@ -654,7 +650,6 @@ namespace {
         if (!w || *(void**)w != g_widgetVt) return false;
         g_acceptAt = GetTickCount();
         g_reopenRow = -1;
-        g_stayOnAccept = true;
         WidgetAct(w, nullptr, PkgName(g_screen), BUTTON_PRESSED);
         LOG("Native: Enter handled in place (before FEng)");
         return true;
@@ -839,7 +834,6 @@ namespace {
             case PAD_BACK:
                 if (g_editRow >= 0) { FinishEdit(false); return; }
                 if (Capturing() || GetTickCount() - g_editEnd < 300) return;
-                g_stayOnAccept = false;
                 WidgetMenuNotify(s, msg, obj, p1, p2);
                 if (SaveOnLeave()) {
                     g_allowLeave = true;
@@ -853,7 +847,7 @@ namespace {
                 }
                 break;
             case PAD_ACCEPT: {                              // the rows' own action; stay on this screen
-                g_acceptAt = GetTickCount(); g_reopenRow = -1; g_stayOnAccept = true;
+                g_acceptAt = GetTickCount(); g_reopenRow = -1;
                 uint8_t* w = *(uint8_t**)(s + 0x34);          // pCurrentOption
                 if (w && *(void**)w == g_widgetVt) WidgetAct(w, nullptr, PkgName(s), BUTTON_PRESSED);
                 return; }
@@ -880,7 +874,6 @@ namespace {
                     WidgetMenuNotify(s, msg, obj, p1, p2);
                     g_leftScreen = s; g_leftAt = GetTickCount(); if (!g_leftAt) g_leftAt = 1;
                     g_leftCat = cat; g_leftPause = *(s + 0x124) != 0;
-                    g_stayOnAccept = false;
                     g_reopenRow = keep; g_acceptAt = GetTickCount();
                     g_editOnOpen = typing;
                     g_screen = nullptr;
@@ -889,7 +882,6 @@ namespace {
                 WidgetMenuNotify(s, msg, obj, p1, p2);
                 g_leftScreen = s; g_leftAt = GetTickCount(); if (!g_leftAt) g_leftAt = 1;
                 g_leftCat = cat; g_leftPause = *(s + 0x124) != 0;
-                g_stayOnAccept = false;
                 g_screen = nullptr;
                 return;     // LeftTick: open again, or back to the menu it came from
             }
@@ -914,7 +906,7 @@ namespace {
             if (!o) return;
             if (mainMenu) IconOptionCtor(o, TEX_LAN, S_MAIN_NAME, S_MAIN_DESC);
             else {
-                // Pause Options does not add the game's Online entry, so TEX_ONLINE is
+                // Pause Options does not add the game's Online entry, so its icon is
                 // often missing there (a blank icon at the end of the list). TEX_PLAYER
                 // is already used by a standard options category and by our header.
                 IconOptionCtor(o, TEX_PLAYER, S_OPT_NAME, S_OPT_DESC);
@@ -974,7 +966,7 @@ namespace {
         return "tree logged";
     }
     // ---- the main menu: the other players' names stacked above our profile box, each in a copy of it ----
-    // the box (a top-level group) and its name string: UIMain::UpdateProfileData prints into PROFILE_NAME, the group
+    // the box (a top-level group) and its name string: UIMain::UpdateProfileData prints into B514E2D8, the group
     // in the box that holds this string (FETREE: FB80CDAC > B514E2D8 > EB406FEC)
     constexpr uint32_t kProfileBox = 0xFB80CDAC, kProfileText = 0xEB406FEC;
     constexpr float kStackStep = 40.f;    // one box up: its panel and header are 34.5 high

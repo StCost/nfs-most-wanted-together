@@ -1,5 +1,11 @@
 #pragma once
+#include <cstdint>
 #include <cstring>
+
+// The game's name hash (bStringHash 0x460BF0): x = x * 33 + c, from 0xFFFFFFFF.
+namespace FeUtil {
+    inline uint32_t BinHash(const char* s) { uint32_t h = 0xFFFFFFFFu; while (s && *s) h = h * 33u + (uint8_t)*s++; return h; }
+}
 
 // In-game front-end overlays that must be closed (PAD_BACK, as if Back was pressed) before a
 // remote-started race / event or a teleport. The driving HUD, loading screens, movies and the

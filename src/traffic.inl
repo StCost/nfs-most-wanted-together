@@ -271,7 +271,6 @@ namespace {
         ((void(__thiscall*)(void*))PVehicleDeactivateFn)(iv);
     }
 
-    using NetUtil::CLIENT_ID_BIT;   // ids of cars owned by the client (its pursuit cops), see netutil.h
 
     double g_lastTrafficPkt = 0;   // local ms of the owner's last traffic packet
 
@@ -1823,7 +1822,7 @@ static int MaintainMirrors(double now) {
     if (freed) LOG("Traffic: removed %d mirror cars to make room for the other player's car", freed);
     {   // the other player's cops whose copy is not here yet (every 5 s while it happens)
         static DWORD nextCopLog = 0;
-        if ((g_copRoomWaits || g_copViewWaits) && (int)(GetTickCount() - nextCopLog) >= 0) {
+        if ((g_copRoomWaits || g_copViewWaits) && Tick::Due(GetTickCount(), nextCopLog)) {
             nextCopLog = GetTickCount() + 5000;
             LOG("Cops: copies of the other player's cops waiting - %d frame(s) at the 20-car limit, %d frame(s) out of view (patrol)",
                 g_copRoomWaits, g_copViewWaits);

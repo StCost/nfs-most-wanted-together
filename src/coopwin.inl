@@ -712,7 +712,7 @@ static void KnockOutOutPlayersRacer(int k, const char* name) {
     void* car = k == Net::PrimarySlot() ? ((g_ghost && g_ghostKind == GK_RACER) ? g_ghost : nullptr)
               : (k >= 0 && k < MAX_PLAYERS ? g_xRacerIv[k] : nullptr);
     static DWORD nextTry[MAX_PLAYERS] = {};
-    if (k < 0 || k >= MAX_PLAYERS || (int)(GetTickCount() - nextTry[k]) < 0) return;
+    if (k < 0 || k >= MAX_PLAYERS || !Tick::Due(GetTickCount(), nextTry[k])) return;
     nextTry[k] = GetTickCount() + 500;
     if (!car || !KnockOutRacingRacer(car)) return;
     // its race time last: at the race's end the game marks every racer finished and sorts them by time. Its

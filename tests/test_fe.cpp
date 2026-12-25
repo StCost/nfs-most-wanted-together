@@ -178,3 +178,9 @@ TEST(exit_stack_call_recognition) {
     uint8_t none[7] = {}; CHECK(!LooksAfterCall(none));
     uint8_t jump[7] = {0x90,0x90,0x90,0x90,0x90,0xFF,0xE0}; CHECK(!LooksAfterCall(jump));
 }
+
+TEST(fe_bin_hash_is_the_games_name_hash) {
+    CHECK_EQ(FeUtil::BinHash("PAD_ACCEPT"), 0x406415E3u);
+    CHECK_EQ(FeUtil::BinHash(""), 0xFFFFFFFFu);
+    CHECK_EQ(FeUtil::BinHash(nullptr), 0xFFFFFFFFu);
+}

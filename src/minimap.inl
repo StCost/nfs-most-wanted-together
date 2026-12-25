@@ -102,7 +102,7 @@ namespace {
         uint32_t want = extraColor ? extraColor : (isPeer && Game::PeerBlipColor()) ? Game::PeerBlipColor() : g_slotOrig[slot];
         ((void(__cdecl*)(void*, uint32_t))0x5157E0)(icon, want);                    // FEngSetColor
     }
-    uint32_t FEngNameHash(const char* s) { uint32_t h = 0xFFFFFFFF; for (; *s; ++s) h = h * 33 + (uint8_t)*s; return h; }
+    uint32_t FEngNameHash(const char* s) { return FeUtil::BinHash(s); }
     void* FindHudObject(const char* pkgName, const char* objName) {
         void* fe = nullptr;
         Mem::Read(0x91CADC, fe);
@@ -206,7 +206,7 @@ namespace {
     DWORD g_iconsUntil = 0;
     template <int I>
     void __fastcall hk_DrawIconLog(void* mm, void*, float* pos, float* dir, void* icon, bool pin) {
-        if (GetTickCount() < g_iconsUntil && pos)
+        if (Tick::Before(GetTickCount(), g_iconsUntil) && pos)
             LOG("Icons: site %06X icon %p pos %.1f %.1f pin %d", (unsigned)kDrawIconSites[I], icon, pos[0], pos[1], (int)pin);
         ((void(__thiscall*)(void*, float*, float*, void*, bool))0x5675D0)(mm, pos, dir, icon, pin);
     }

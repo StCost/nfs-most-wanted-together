@@ -15,7 +15,7 @@ namespace {
     constexpr uintptr_t AddPlayerIconFn = 0x530F40;
     constexpr uintptr_t AddPlayerIconCall1 = 0x55B335, AddPlayerIconCall2 = 0x55BB90;
 
-    uint32_t FEngHash(const char* s) { uint32_t h = 0xFFFFFFFF; for (; *s; ++s) h = h * 33 + (uint8_t)*s; return h; }
+    uint32_t FEngHash(const char* s) { return FeUtil::BinHash(s); }
 
     void* FindMapObject(void* map, const char* name) {
         void* pkgName = nullptr;

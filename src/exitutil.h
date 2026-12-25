@@ -1,5 +1,5 @@
 #pragma once
-// Why the game quit (tests\test_exit.cpp). speed.exe v1.3 quits through one flag, ExitTheGameFlag
+// Why the game quit (tests\test_fe.cpp). speed.exe v1.3 quits through one flag, ExitTheGameFlag
 // (0x9257EC): the main loop (main 0x6665FC / 0x66663A) leaves when it is set, and
 // __DeInitializeEverything (0x6DFA80, the only caller of DestroyWindow) then destroys the window -
 // the WM_DESTROY our window hook logs. Nothing else in the exe calls DestroyWindow, so a WM_DESTROY

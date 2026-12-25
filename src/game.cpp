@@ -78,7 +78,7 @@ namespace Addr {
     constexpr uintptr_t VT_PVehicle_ISimable = 0x8AA940; // slot 2 = Kill (0x6851D0, deferred delete)
 }
 
-enum VehicleList { VL_ALL = 0, VL_PLAYERS = 1, VL_AI = 2, VL_AIRACERS = 3, VL_AICOPS = 4, VL_AITRAFFIC = 5 };
+enum VehicleList { VL_ALL = 0, VL_PLAYERS = 1, VL_AIRACERS = 3, VL_AICOPS = 4, VL_AITRAFFIC = 5 };
 
 // IRigidBody vtable slots (verified)
 enum RB {
@@ -89,9 +89,9 @@ enum RB {
     RB_SetOrientationQuat = 29,
 };
 // IVehicle slots
-enum IV { IV_GetSimable = 1, IV_IsSpooled = 16, IV_GetVehicleName = 19, IV_GetVehicleKey = 20,
+enum IV { IV_GetSimable = 1, IV_GetVehicleName = 19, IV_GetVehicleKey = 20,
           IV_SetDriverClass = 21, IV_GetDriverClass = 22, IV_IsLoading = 23, IV_GetCustomizations = 50 };
-enum DriverClassE { DRV_HUMAN = 0, DRV_TRAFFIC = 1, DRV_COP = 2, DRV_RACER = 3, DRV_NONE = 4, DRV_NIS = 5, DRV_REMOTE = 6 };
+enum DriverClassE { DRV_TRAFFIC = 1, DRV_COP = 2, DRV_RACER = 3, DRV_NIS = 5, DRV_REMOTE = 6 };
 // IRBVehicle slots
 enum IRBV { IRBV_EnableObjectCollisions = 3, IRBV_GetInvulnerability = 5 };
 
@@ -104,7 +104,6 @@ namespace {
     bool g_ok = false;
     bool g_coopLinked = true;   // co-op is active right now: connected, and both players are past the prologue
 
-    struct Vec3 { float x, y, z; };
     struct Quat { float x, y, z, w; };
 
     // ---- raw helpers ----
@@ -345,7 +344,6 @@ namespace {
     bool     PeerRosterFresh() { return g_peerRosterN > 0 && GetTickCount() - g_peerRosterAt < 5000; }
     uint32_t g_joiningEvent = 0;             // event hash we're joining because the peer started it (event.inl)
     DWORD    g_joinStartedAt = 0;
-    bool   g_aiPatched = false;
     bool   g_ghostCollide = false;  // collisions currently enabled on the ghost
     DWORD  g_hitContactAt = 0;      // last time the ghost was next to us (local contact for applying a received hit)
     char   g_ghostName[48] = "";
@@ -411,7 +409,6 @@ namespace {
     }    void PatchRacerAI(bool disable) {   // the ghost racer only
         if (disable) { if (g_ghost) DisableAI(g_ghost); }
         else if (g_ghost) RestoreAI(g_ghost);
-        g_aiPatched = disable;
     }
 
     Quat Nlerp(Quat a, Quat b, float t) {
@@ -608,7 +605,7 @@ void Game::AutopilotTick() {
     if (flow != lastFlow || mode != lastMode) g_apUserOff = false;   // new world or race: auto again
     lastFlow = flow; lastMode = mode;
     static DWORD next = 0;
-    if (flow != 6 || g_apUserOff || NisActive() || GetTickCount() < next) return;
+    if (flow != 6 || g_apUserOff || NisActive() || !Tick::Due(GetTickCount(), next)) return;
     next = GetTickCount() + 1000;
     __try {
         void* iv = LocalVehicle();
@@ -1858,7 +1855,7 @@ static void DroppedRacerTick() {
         g_replacedRacer = nullptr;
     }
     static DWORD nextTry = 0;
-    if ((int)(GetTickCount() - nextTry) < 0) return;
+    if (!Tick::Due(GetTickCount(), nextTry)) return;
     nextTry = GetTickCount() + 500;
     if (KnockOutRacingRacer(iv)) LOG("Race: the race restarted while the player who dropped is still gone - their racer is knocked out again");
 }
@@ -1868,7 +1865,7 @@ static void ForgetDroppedRacer() { g_droppedRacer = nullptr; }
 static void GoneExtraRacersTick() {
     if (Game::GameFlowState() != 6 || !Game::CurrentEventHash()) return;
     static DWORD nextTry = 0;
-    if ((int)(GetTickCount() - nextTry) < 0) return;
+    if (!Tick::Due(GetTickCount(), nextTry)) return;
     nextTry = GetTickCount() + 500;
     for (int k = 1; k < MAX_PLAYERS; ++k) {
         void* xr = g_xRacerIv[k];
@@ -1924,7 +1921,7 @@ static void PeerRacerInfoTick() {
     float used = 0;
     if (!WritePeerProgress(ri, &used)) return;
     static DWORD nextLog = 0;
-    if (GetTickCount() >= nextLog) {
+    if (Tick::Due(GetTickCount(), nextLog)) {
         nextLog = GetTickCount() + 5000;
         const CarState& ls = Net::Latest().s;
         int rank = 0; Mem::Read((uintptr_t)ri + 0x10, rank);
@@ -2306,7 +2303,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
 
 
     // Using a borrowed traffic car but a spawn retry is due: give it back and try spawning the real car.
-    if (g_ghost && g_ghostKind == GK_TRAFFIC && Net::PeerCar() && GetTickCount() >= g_nextSpawnTry) Game::ReleaseGhost();
+    if (g_ghost && g_ghostKind == GK_TRAFFIC && Net::PeerCar() && Tick::Due(GetTickCount(), g_nextSpawnTry)) Game::ReleaseGhost();
 
     // An event started (from free roam): the race built a racer as the peer's car. Use that one and
     // drop our free-roam copy, or the race would have the peer twice (one of them AI-driven).
@@ -2373,9 +2370,9 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         if (iv) {
             g_ghostList = VL_AIRACERS;
             g_ghostKind = GK_RACER;
-        } else if (GetTickCount() < g_noSpawnUntil) {
+        } else if (Tick::Before(GetTickCount(), g_noSpawnUntil)) {
             RET("event starting...");
-        } else if (pc && GetTickCount() >= g_nextSpawnTry) {
+        } else if (pc && Tick::Due(GetTickCount(), g_nextSpawnTry)) {
             // 2) free roam: spawn the peer's own car (their model + tuning) where they are
             float dir[3] = { 1, 0, 0 };
             float vlen = sqrtf(latest.s.linVel[0] * latest.s.linVel[0] + latest.s.linVel[2] * latest.s.linVel[2]);
@@ -2517,7 +2514,7 @@ static void UpdateGhostImpl(const Net::Snapshot& latest, const Net::Snapshot& pr
         memcpy(lastTarget, s.pos, 12);
         if (lpos) memcpy(lastLocal, lpos, 12);
         haveLast = true;
-        g_protectHolding = GetTickCount() < holdUntil;
+        g_protectHolding = Tick::Before(GetTickCount(), holdUntil);
     }
 
     // Hard-set the exact interpolated transform + velocities every frame. Because consecutive targets
@@ -2724,8 +2721,8 @@ static void GhostModelCheck() {
     if (!g_ghost || (g_ghostKind != GK_SPAWNED && g_ghostKind != GK_RACER)) { checked = nullptr; return; }   // (racers too: a body kit lost in a race)
     DWORD now = GetTickCount();
     if (checked != g_ghost) { checked = g_ghost; firstType = -9; since = now; next = now + 1500; }
-    if (now >= nextNear) { nextNear = now + 5000; LogCarsOnGhostSafe(); }
-    if (now < next) return;
+    if (Tick::Due(now, nextNear)) { nextNear = now + 5000; LogCarsOnGhostSafe(); }
+    if (!Tick::Due(now, next)) return;
     next = now + 1000;
     int type = GhostRenderTypeSafe(g_ghost);
     if (type == -3 || type == -2) return;

@@ -31,7 +31,6 @@ static int PeerCareerBin(int k = -1) {
 namespace {
     void*    g_lastParms = nullptr;          // race parameters we last saw on this machine
     uint32_t g_handledHash = 0; DWORD g_handledAt = 0;   // invitation we already acted on (repeats are ignored)
-    DWORD    g_followStartAt = 0;            // when we started an event the peer started (before the game's call)
     uint32_t g_curEventHash = 0;             // event we are in (0 = none), sent with our state
     char     g_curEventId[40] = ""; int g_curEventCtx = 0; bool g_curEventOver = false;   // ...its context, and our run of it is over (finished / results up)
     // the event we left last after our run of it was over (finished, results up): a partner's restart of it pulls us back,
@@ -261,7 +260,6 @@ namespace {
             void* gm = nullptr;
             Mem::Read(0x91E00C, gm);
             if (!gm) { LOG("Event: no GManager"); return false; }
-            g_followStartAt = fromPeer ? (GetTickCount() | 1) : 0;
             ((void(__thiscall*)(void*, uint32_t))0x5FDCB0)(gm, eventHash);
             sprintf_s(g_eventStatus, "starting %s (free roam)", eventId);
             LOG("Event: starting %s from free roam (GManager 0x5FDCB0)", eventId);
@@ -269,7 +267,6 @@ namespace {
         } else if (flow == 3) {
             void* c = ((void*(__thiscall*)(void*, void*))0x603440)(db, parms);
             if (!c) { LOG("Event: could not create the race for %s", eventId); return false; }
-            g_followStartAt = fromPeer ? (GetTickCount() | 1) : 0;
             // challenge events and quick races use context 0 (the world load then builds the preset car), career 2
             uint8_t qr[QuickRace::kSize];
             if (fromPeer && sentContext == 0 && !IsChallengeEvent(parms) && Net::ReceivedQuickRace(eventHash, qr)) {

@@ -55,10 +55,9 @@ namespace {
     int  g_rbForce = 0;              // test: 1 force a plain roadblock, 2 one with spike strips
 
     struct RbOurs { bool used; void* rb; Roadblock::Desc d; DWORD lastSend; int removalLeft; };
-    // IRoadBlock slot 8 / 9: the game's "dodged" flag (+0x2C). UpdateRoadBlocks 0x439EE0 counts a roadblock
+    // IRoadBlock slot 9: the game's "dodged" flag (+0x2C). UpdateRoadBlocks 0x439EE0 counts a roadblock
     // only while it is clear and sets it at the dodge, so one roadblock counts once.
     bool RbIsDodged(void* rb) { return rb && VCall<bool(__thiscall*)(void*)>(rb, 0x24 / 4)(rb); }
-    void RbSetDodged(void* rb) { if (rb) VCall<void(__thiscall*)(void*, bool)>(rb, 0x20 / 4)(rb, true); }
     RbOurs g_rbOurs[Roadblock::MAX_OURS] = {};
     uint32_t g_rbNextId = 0;
 

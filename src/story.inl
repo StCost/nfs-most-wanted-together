@@ -69,7 +69,7 @@ namespace {
     uint32_t g_movieHashes[kMovies], g_nisHashes[kNis * 3];
     bool     g_hashesReady = false;
 
-    uint32_t BHash(const char* s) { uint32_t h = 0xFFFFFFFFu; while (*s) h = h * 33 + (uint8_t)*s++; return h; }
+    uint32_t BHash(const char* s) { return FeUtil::BinHash(s); }
     void InitStoryHashes() {
         if (g_hashesReady) return;
         for (int i = 0; i < kMovies; ++i) g_movieHashes[i] = BHash(kStoryMovies[i]);

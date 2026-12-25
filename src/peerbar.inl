@@ -37,7 +37,7 @@ namespace PB {
                        kEvadeFar = 0x30F39A6F, kTrack = 0x988B8325, kBackupPanel = 0x8C20A763, kBackupText = 0x6A144066;
     // script names (FEHashUpper): INIT, SHOW, HIDE, PULSE, ALERT; the two fades are not in the exe by name
     constexpr uint32_t sInit = 0x1744B3, sShow = 0x1CA7C0, sHide = 0x16A259, sPulse = 0x3826A28, sAlert = 0x26DED57,
-                       sFadeIn = 0x5079C8F8, sFadeOut = 0x33113AC, sFlipIn = 0x13F51124;
+                       sFadeIn = 0x5079C8F8, sFadeOut = 0x33113AC;
     // Stacked under ours: only the moving strip (and its ticks), the label panel stays ours alone. With no chase
     // meter of our own up, the first copy shows whole, in our meter's place, and the others under it.
     // Every count, the same even gaps; our backup timer moves down with them (pursuitutil.h). Our COOLDOWN meter: above it
@@ -98,7 +98,7 @@ namespace PB {
 
     // the shared helpers (fecopy.h): object fields, lists, the copy's shape
     using FECopy::B; using FECopy::Type; using FECopy::Hash; using FECopy::Data; using FECopy::Next;
-    using FECopy::FirstChild; using FECopy::ChildCount; using FECopy::Sane; using FECopy::InList;
+    using FECopy::FirstChild; using FECopy::ChildCount; using FECopy::Sane;
     using FECopy::IsChild; using FECopy::FindParent; using FECopy::Dirty; using FECopy::SameShape;
     using FECopy::CloneGroup;
 

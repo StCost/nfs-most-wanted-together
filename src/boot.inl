@@ -484,8 +484,7 @@ std::string Game::FEPad(const char* args) {
     if (sscanf_s(args, "%15s %95s", name, (unsigned)sizeof(name), pkg, (unsigned)sizeof(pkg)) != 2) return "usage: fe <accept|back|left|right|up|down> <screen.fng>";
     std::string msg = "PAD_";
     for (const char* c = name; *c; ++c) msg += (char)toupper((unsigned char)*c);
-    uint32_t h = 0xFFFFFFFF;
-    for (char c : msg) h = h * 33 + (uint8_t)c;
+    uint32_t h = FeUtil::BinHash(msg.c_str());
     void* fe = nullptr;
     if (!g_ok || !Mem::Read(0x91CADC, fe) || !fe) return "no front end";
     ((void(__thiscall*)(void*, uint32_t, const char*, uint32_t))0x516C50)(fe, h, pkg, 0xFF);

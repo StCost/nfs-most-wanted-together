@@ -309,9 +309,6 @@ namespace {
         void* rs = nullptr; int mode = 0;
         return !(Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1960, mode) && mode == 1);
     }
-    bool PeerInFreeRoam(const Net::Snapshot& p) {
-        return p.valid && p.s.hasCar && p.s.gameFlowState == 6 && p.s.eventHash == 0 && !p.s.inRace;
-    }
     // Free roam on both sides, or both in the same event (see SharedPursuit::SharedPlace)
     SharedPursuit::Place SharedPlaceNow(const Net::Snapshot& p) {
         SharedPursuit::Where me{ Game::GameFlowState() == 6, Game::CurrentEventHash(), !FreeRoamHere() && Game::CurrentEventHash() == 0 };

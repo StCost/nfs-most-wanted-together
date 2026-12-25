@@ -8,7 +8,6 @@
 // of our pursuit go after whichever chased player is closer. A free player sees the others' chases on the
 // minimap and gets the "spotted" notice; their pursuit bars show once we are chased too.
 #include <cstdint>
-#include "net.h"
 
 namespace SharedPursuit {
     // The game's own limit: a pursuit sees its perpetrator while some cop saw them in the last 7 s
