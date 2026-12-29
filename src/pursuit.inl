@@ -494,6 +494,7 @@ static void ForgetNoPerpLogged() {
     g_noPerpNext = 0;
 }
 
+static bool LocalChased() { return (g_sp.flags & PURSUIT_ACTIVE) != 0; }
 static void SharedPursuitTickImpl(bool connected, const Net::Snapshot& peer) {
     using namespace SharedPursuit;
     DWORD now = GetTickCount();

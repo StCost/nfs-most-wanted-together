@@ -20,6 +20,8 @@
 //   opens the race sheet (ERaceSheetOn) for a boss race; GManager::RefreshEngageTriggerIcons 0x602840
 //   shows a race trigger's icon (GTrigger+0xC0 GIcon, flags +2: 1 world, 2 map) while its race is
 //   unlocked and not completed. UISafehouseRaceSheet starts races at 0x55172B (StartRaceFromInGame).
+//  Police chase: while any player (we too) is in a pursuit nobody starts the rival race, through the same
+//  gate. The start would pull the chased player out of their chase into the race.
 // ---------------------------------------------------------------------------
 namespace {
     constexpr uintptr_t RgIsAvailCall = 0x52F1B8, RgIsAvailFn = 0x5FD160;
@@ -45,6 +47,8 @@ namespace {
     int      g_rgBin = 0;
     uint32_t g_rgBoss[8] = {}; int g_rgBossN = 0;
     bool     g_rgGated = false;            // our rival race waits for the other player
+    int      g_rgCops = -1;                // ... or for a police chase: the chased player's slot, MAX_PLAYERS = us, -1 none
+    bool     RgBlocked() { return g_rgGated || g_rgCops >= 0; }
     bool     g_rgSheetGated = false;       // the Blacklist screen's last UpdateInfo turned the button off
     void*    g_rgStr[6] = {}; uint32_t g_rgLabel[6] = {}; int g_rgStrN = 0;   // button strings we wrote
     DWORD    g_rgNoticeAt = 0;
@@ -64,15 +68,29 @@ namespace {
         for (int i = 0; i < g_rgBossN; ++i) if (g_rgBoss[i] == h) return true;
         return false;
     }
-    bool RgGatedHash(uint32_t h) { return g_rgGated && RgOurBoss(h); }
-    bool RgGatedParms(void* parms) { return g_rgGated && parms && RgOurBoss(RgEventHash(parms)); }
+    bool RgGatedHash(uint32_t h) { return RgBlocked() && RgOurBoss(h); }
+    bool RgGatedParms(void* parms) { return RgBlocked() && parms && RgOurBoss(RgEventHash(parms)); }
+    std::string RgCopsText() {
+        return (g_rgCops == MAX_PLAYERS ? std::string("You are") : RgSlotName(g_rgCops == Net::PrimarySlot() ? -1 : g_rgCops) + " is")
+               + " in a police chase - the rival race waits";
+    }
+    // who is being chased (their own pursuit, running or cooling down): us first
+    int RgChasedPlayer() {
+        if (g_sp.flags & PURSUIT_ACTIVE) return MAX_PLAYERS;
+        auto chased = [](const Net::Snapshot& s) { return s.valid && (s.s.pursuitFlags & PURSUIT_ACTIVE) && s.s.gameFlowState == 6; };
+        if (chased(Net::Latest())) return Net::PrimarySlot();
+        for (int k = 0; k < MAX_PLAYERS; ++k)
+            if (k != Net::SelfSlot() && k != Net::PrimarySlot() && Net::ExtraConnected(k) && chased(Net::ExtraLatest(k))) return k;
+        return -1;
+    }
 
     void RgRefusedNotice(const char* where) {
         DWORD now = GetTickCount();
         if (now - g_rgNoticeAt < 4000) return;
         g_rgNoticeAt = now;
-        Game::QueueNotice(RgPeerName() + " is not ready for the rival race yet", true);
-        LOG("Rival: %s refused - the other player is not ready for the rival race", where);
+        std::string why = g_rgCops >= 0 ? RgCopsText() : RgPeerName() + " is not ready for the rival race yet";
+        Game::QueueNotice(why, true);
+        LOG("Rival: %s refused - %s", where, why.c_str());
     }
 
     // our current rival: its boss races, and the first one open in the career
@@ -94,6 +112,34 @@ namespace {
             if (!g_rgReady && parms && ((bool(__thiscall*)(void*, int))RgIsAvailFn)(parms, 2)) { g_rgReady = true; g_rgIdx = (int)i; }
         }
         g_rgKnown = true;
+    }
+
+    // Softlock repair. All the rival's races marked complete while the career still stands at that rival
+    // leaves nothing to race: no marker, no "Challenge Rival" (seen in a co-op career at Blacklist #4, after
+    // wins counted for a player who was behind or out). Reopened as the game itself does when a rival series
+    // is abandoned (GRaceStatus::RaceAbandoned 0x603220: GRaceDatabase 0x5DCBB0 clears "complete" for each).
+    // Only a career that loads that way (no rival race of this bin open at any time since): a series won now
+    // shows the same for a while, on the screens before the career moves to the next rival.
+    // Not at #1, where beating the rival leads to the final pursuit instead.
+    void RgRefreshIcons();
+    void RgRepairStuck(DWORD now) {
+        static DWORD since = 0; static int openSeen = 0;   // the bin we saw a rival race open at
+        if (Game::GameFlowState() == 3) openSeen = 0;      // the front end: the next career load starts over
+        if (g_rgKnown && g_rgReady) openSeen = g_rgBin;
+        void* rs = nullptr; void* gp = nullptr; int ctx = 0;
+        bool stuck = g_rgKnown && !g_rgReady && openSeen != g_rgBin && g_rgBin > 1 && g_rgBossN > 0 && Game::GameFlowState() == 6 &&
+                     !Game::CurrentEventHash() && Mem::Read(0x91E000, rs) && rs && Mem::Read((uintptr_t)rs + 0x1964, ctx) &&
+                     ctx == 2 && Mem::Read(0x91E004, gp) && gp;
+        for (int i = 0; stuck && i < g_rgBossN; ++i)
+            stuck = g_rgBoss[i] && ((bool(__thiscall*)(void*, uint32_t))0x50DF90)(gp, g_rgBoss[i]);   // complete
+        if (!stuck) { since = 0; return; }
+        if (!since) since = now ? now : 1;
+        if (now - since < 15000) return;
+        since = 0;
+        for (int i = 0; i < g_rgBossN; ++i) ((void(__thiscall*)(void*, uint32_t))0x5DCBB0)(gp, g_rgBoss[i]);
+        LOG("Rival: Blacklist #%d was stuck - all %d rival races marked complete, the rival not beaten; reopened", g_rgBin, g_rgBossN);
+        Game::QueueNotice("The rival races were stuck - they are open again", false);
+        RgRefreshIcons();
     }
 
     // hide (or leave alone) the world / map icons of our rival's races
@@ -123,9 +169,15 @@ namespace {
             t = next;
         } while (t != head && ++guard < 4096);
     }
-    void RgRefreshIcons() {
+    // Kept until it can run: a gate that opens in a menu or a load would leave the marker hidden.
+    bool g_rgRefresh = false;
+    void RgRefreshIcons() { g_rgRefresh = true; }
+    void RgRefreshNow() {
         void* gm = nullptr; Mem::Read(0x91E00C, gm);
-        if (gm && Game::GameFlowState() == 6) ((void(__thiscall*)(void*))0x602840)(gm);   // GManager::RefreshEngageTriggerIcons
+        if (!g_rgRefresh || RgBlocked() || !gm || Game::GameFlowState() != 6) return;
+        g_rgRefresh = false;
+        ((void(__thiscall*)(void*))0x602840)(gm);   // GManager::RefreshEngageTriggerIcons
+        LOG("Rival: the rival race marker is shown again");
     }
 
     // ---- hooks ----
@@ -166,7 +218,7 @@ namespace {
             // the button fits ~15 characters: "StGrikus not ready" showed as "StGrikus not re" (reported, 1.9.7)
             std::string who = RgPeerName();
             if (who.size() > 9) who = who.substr(0, 8) + ".";
-            std::string text = "Wait: " + who;
+            std::string text = g_rgCops >= 0 ? std::string("Wait: police") : "Wait: " + who;
             ((int(__cdecl*)(const char*, uint32_t, const char*, ...))0x5252D0)(pkg, RgChallengeButton, "%s", text.c_str());   // FEPrintf
             ((void(__cdecl*)(void*))0x514CC0)(btn);                                     // FEngSetVisible
             LOG("Rival: Blacklist - Challenge Rival off, \"%s\"", text.c_str());
@@ -185,7 +237,7 @@ namespace {
     }
 
     void __fastcall hk_RgSheetNotify(void* sheet, void*, uint32_t msg, void* obj, uint32_t a, uint32_t b) {
-        if (msg == RgMsgAccept && g_rgGated) {
+        if (msg == RgMsgAccept && RgBlocked()) {
             bool refuse = false;
             __try {
                 uint8_t post = 1; Mem::Read((uintptr_t)sheet + 0x2D, post);
@@ -199,7 +251,7 @@ namespace {
         o_RgSheetNotify(sheet, msg, obj, a, b);
     }
     void __fastcall hk_RgZoneInfo(void* zone, void*, int arg) {
-        if (g_rgGated) {
+        if (RgBlocked()) {
             bool refuse = false;
             __try {
                 void* act = nullptr; Mem::Read((uintptr_t)zone + 0x18, act);
@@ -223,12 +275,24 @@ namespace {
         if (now - nextScan < 0x80000000u) {
             nextScan = now + 500;
             RgScan();
+            RgRepairStuck(now);
             const Net::Snapshot& p = Net::Latest();
             RivalGate::Peer peer = RivalGate::Decode(p.valid, p.s.pad[1]);
             int peerBin = p.valid ? p.s.pad[2] : 0;
             bool on = linked && Net::Stats().connected && g_rgKnown;
             g_rgGated = RivalGate::Gated(on, g_rgBin, g_rgReady, g_rgIdx, peerBin, peer);
             if (g_rgForce) g_rgGated = g_rgKnown && g_rgBossN > 0;
+            const int cops = on ? RgChasedPlayer() : -1;
+            if ((cops >= 0) != (g_rgCops >= 0)) {
+                g_rgCops = cops;
+                if (cops >= 0) {
+                    LOG("Rival: rival race #%d waits - police chase (%s)", g_rgBin, cops == MAX_PLAYERS ? "ours" : "the other player's");
+                    if (g_rgReady && cops != MAX_PLAYERS) Game::QueueNotice(RgCopsText(), false);
+                } else {
+                    LOG("Rival: rival race #%d open again - the police chase is over", g_rgBin);
+                    RgRefreshIcons();
+                }
+            } else g_rgCops = cops;
             bool waits = RivalGate::PartnerWaits(on, g_rgBin, g_rgReady, g_rgIdx, peerBin, peer);
             // 3+: the rival race waits for every player; any one's race waiting for us counts too
             int waitsWho = -1, waitsBin = peerBin;
@@ -294,7 +358,8 @@ namespace {
                 }
             }
         }
-        if (g_rgGated && Game::GameFlowState() == 6 && now - nextHide < 0x80000000u) { nextHide = now + 250; RgHideIcons(); }
+        RgRefreshNow();
+        if (RgBlocked() && Game::GameFlowState() == 6 && now - nextHide < 0x80000000u) { nextHide = now + 250; RgHideIcons(); }
     }
 }
 

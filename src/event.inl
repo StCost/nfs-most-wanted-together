@@ -4,6 +4,7 @@
 #include "qrcarutil.h"
 static void QrTakeCars(uint32_t hash);   // (quick race cars, below)
 static void QrRestoreSafe();
+static bool LocalChased();   // (our own pursuit is running; pursuit.inl)
 // Included from game.cpp (uses its vehicle helpers).
 // ---------------------------------------------------------------------------
 // Shared event start
@@ -193,6 +194,13 @@ namespace {
             // isn't at: winning it here would count for the wrong rival
             static DWORD lastLog = 0;
             if (GetTickCount() - lastLog > 10000) { lastLog = GetTickCount(); LOG("Event: %s is a rival event of another Blacklist rival than ours (#%d) - not joined", eventId, (int)Game::CareerBin()); }
+            return false;
+        }
+        // a rival race never pulls us out of a police chase (the sender's rival gate blocks it; this covers a
+        // chase that began while their invitation was on its way)
+        if (fromPeer && LocalChased() && ((bool(__thiscall*)(void*))0x5FBD90)(parms)) {
+            NoticeOnce(eventHash, 4, "Your partner started the rival race - you're in a police chase, so you stay", true);
+            LOG("Event: %s not joined - we're in a police chase", eventId);
             return false;
         }
         // a Challenge Series event (needs its preset car, which only a start from the menu builds) or a
