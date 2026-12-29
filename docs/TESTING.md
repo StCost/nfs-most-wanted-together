@@ -345,3 +345,7 @@ Two copies on one PC (host `MWT-release-test`, client `MWT-test-2`). Full output
 - 8b84c7d (standings roll): unit tests in tests/test_rollutil.cpp (roll phases, rows past the fourth); user saw the bug live in 1.15.x, fix confirmed by the user-visible roll in later play; no automated in-game check.
 - dfca51c (cars the game put away are not sent): unit tests in tests/test_util.cpp (netutil.h); in-game: K-before vs K4 free-roam traffic, client copies built per 10 s max 18 -> 12, avg 8.9 -> 4.4, 0 crash lines both.
 - 3699895 (their race car goes back to the game after the race): game.cpp only, no unit test possible (game pointers). In-game: K4 two races in a row + free roam on both copies, no invisible-car or crash lines; the "Race: over - their racer ... goes back to the game" log line is the marker. Not reproduced before the fix on the test rig (the original bug needed a long play session), so this is a "no recurrence" check, not a proven repro.
+
+### 1.16.1 (29 Dec 2026)
+- Rival race during a police chase: tools/boss-chase-check.ps1, two copies. Old build: the host's chase ended and the host was pulled into the client's rival race. New build: "not joined - we're in a police chase", the client's gate closed for the chase and opened again when it ended.
+- Softlock (all rival races complete, rival not beaten): tools/boss-stuck-check.ps1 on the affected player's save. Old build: no rival race open. New build: reopened 15 s after loading, marker shown. Winning the reopened races up to the next rival was not run.
